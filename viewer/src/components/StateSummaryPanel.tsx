@@ -11,28 +11,23 @@ export function StateSummaryPanel({ rows, loadingHistorical }: StateSummaryPanel
   const maxRate = Math.max(1, ...rows.map((r) => r.rate));
 
   return (
-    <section className="hud-panel rounded-[0.5rem] px-[1.05rem] py-[0.7rem] w-[35.5rem]">
-      <div className="flex items-baseline justify-between pb-[0.38rem] mb-[0.35rem] border-b hud-divider">
-        <h2 className="font-display font-bold tracking-[0.07em] text-[1.12rem] uppercase text-[#f4f8fd] leading-none">
-          BGP State Summary
-        </h2>
-        {loadingHistorical && (
-          <span className="font-mono-num text-[0.72rem] font-semibold tracking-[0.06em] text-[#d6b3ff]">
-            SYNCING
-          </span>
-        )}
-      </div>
-
-      {/* Column Headers */}
-      <div className="grid grid-cols-[1.35rem_1fr_4.5rem_4.1rem_4.4rem_4.4rem_4.4rem] items-end gap-x-[0.35rem] font-mono-num text-[0.72rem] font-semibold text-[#a4bcd5] pb-[0.32rem]">
-        <span />
-        <span />
-        <span />
-        <span />
-        <span className="col-span-2 text-center border-b border-[rgba(136,184,234,0.22)] pb-[0.12rem] mb-[0.14rem] text-[#c7daf0]">
+    <section className="hud-panel rounded-[0.5rem] px-[1.05rem] py-[0.55rem] w-[35.5rem]">
+      {/* Title + Column Headers */}
+      <div className="grid grid-cols-[1.35rem_1fr_4.5rem_4.1rem_4.4rem_4.4rem_4.4rem] items-end gap-x-[0.35rem] font-mono-num text-[0.72rem] font-semibold text-[#a4bcd5] pb-[0.24rem] mb-[0.16rem] border-b hud-divider">
+        <div className="col-span-4 flex items-baseline gap-[0.55rem] pb-[0.14rem]">
+          <h2 className="font-display font-bold tracking-[0.07em] text-[1.05rem] uppercase text-[#f4f8fd] leading-none">
+            BGP State Summary
+          </h2>
+          {loadingHistorical && (
+            <span className="font-mono-num text-[0.68rem] font-semibold tracking-[0.06em] text-[#d6b3ff] leading-none">
+              SYNCING
+            </span>
+          )}
+        </div>
+        <span className="col-span-2 text-center border-b border-[rgba(136,184,234,0.22)] pb-[0.1rem] mb-[0.12rem] text-[#c7daf0] leading-none">
           IPv4
         </span>
-        <span className="text-center border-b border-[rgba(136,184,234,0.22)] pb-[0.12rem] mb-[0.14rem] text-[#c7daf0]">
+        <span className="text-center border-b border-[rgba(136,184,234,0.22)] pb-[0.1rem] mb-[0.12rem] text-[#c7daf0] leading-none">
           IPv6
         </span>
 
@@ -46,7 +41,7 @@ export function StateSummaryPanel({ rows, loadingHistorical }: StateSummaryPanel
       </div>
 
       {/* Data Rows */}
-      <div className="flex flex-col gap-[0.14rem]">
+      <div className="flex flex-col gap-[0.08rem]">
         {rows.map((row) => {
           const active = row.rate > 0 || row.ipv4Count > 0n || row.ipv6PrefixCount > 0;
           const barPct = active
@@ -56,7 +51,7 @@ export function StateSummaryPanel({ rows, loadingHistorical }: StateSummaryPanel
           return (
             <div
               key={row.type}
-              className="relative grid grid-cols-[1.35rem_1fr_4.5rem_4.1rem_4.4rem_4.4rem_4.4rem] items-center gap-x-[0.35rem] py-[0.13rem] rounded-[0.22rem]"
+              className="relative grid grid-cols-[1.35rem_1fr_4.5rem_4.1rem_4.4rem_4.4rem_4.4rem] items-center gap-x-[0.35rem] py-[0.1rem] rounded-[0.22rem]"
               style={{ opacity: active ? 1 : 0.42 }}
             >
               {barPct > 0 && (

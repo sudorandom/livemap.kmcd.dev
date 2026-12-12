@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastGlobalStats, BroadcastTitleBadge } from './components/BroadcastHeader';
 import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { LeftFeedPanel } from './components/LeftFeedPanel';
+import { PacificCaption } from './components/PacificCaption';
 import { PipMinimap } from './components/PipMinimap';
 import { RpkiStatusBar } from './components/RpkiStatusBar';
 import { StateSummaryPanel } from './components/StateSummaryPanel';
@@ -307,6 +308,15 @@ export function App() {
         <CloudflareOutageOverlay
           outages={telemetry.cloudflareOutages}
           anomalies={telemetry.anomalies}
+          camera={cameraState}
+          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+          aspect={aspect}
+        />
+      )}
+
+      {/* Subtle rotating poetic explainer anchored in the open Eastern Pacific */}
+      {!hideUi && !minimalUi && (
+        <PacificCaption
           camera={cameraState}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
