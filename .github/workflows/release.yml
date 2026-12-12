@@ -53,6 +53,7 @@ jobs:
     needs: build-viewer
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
@@ -79,12 +80,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup mise
-        uses: jdx/mise-action@v2
-
-      - name: Add Rust target
-        shell: bash
-        run: mise exec -- rustup target add ${{ matrix.rust_target }}
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Install Linux dependencies (x86_64)
         if: runner.os == 'Linux' && !matrix.cross
@@ -135,7 +134,7 @@ jobs:
             export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
             export PKG_CONFIG_ALLOW_CROSS=1
           fi
-          mise exec -- cargo build --release --target ${{ matrix.rust_target }} --bin bgp-collector --bin bgp-indexer
+          cargo build --release --target ${{ matrix.rust_target }} --bin bgp-collector --bin bgp-indexer
           mkdir -p build
           cp target/${{ matrix.rust_target }}/release/bgp-collector${{ matrix.ext }} build/
           cp target/${{ matrix.rust_target }}/release/bgp-indexer${{ matrix.ext }} build/
