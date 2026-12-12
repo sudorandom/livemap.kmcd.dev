@@ -8,10 +8,12 @@ use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type SharedStr = Arc<String>;
 
+#[derive(Clone)]
 pub struct DiskTrie {
     tree: sled::Tree,
 }
@@ -20,15 +22,18 @@ impl DiskTrie {
     pub fn new(tree: sled::Tree) -> Self {
         Self { tree }
     }
-    fn make_key_v4(ip: std::net::Ipv4Addr, prefix_len: u8) -> Vec<u8> {
+    #[inline]
+    fn make_key_v4(ip: std::net::Ipv4Addr, prefix_len: u8) -> [u8; 6] {
         let octets = ip.octets();
-        vec![4, octets[0], octets[1], octets[2], octets[3], prefix_len]
+        [4, octets[0], octets[1], octets[2], octets[3], prefix_len]
     }
-    fn make_key_v6(ip: std::net::Ipv6Addr, prefix_len: u8) -> Vec<u8> {
+    #[inline]
+    fn make_key_v6(ip: std::net::Ipv6Addr, prefix_len: u8) -> [u8; 18] {
         let octets = ip.octets();
-        let mut key = vec![6];
-        key.extend_from_slice(&octets);
-        key.push(prefix_len);
+        let mut key = [0u8; 18];
+        key[0] = 6;
+        key[1..17].copy_from_slice(&octets);
+        key[17] = prefix_len;
         key
     }
     pub fn insert(&self, prefix: IpNet, value: &[u8]) -> sled::Result<()> {
@@ -45,31 +50,61 @@ impl DiskTrie {
         Ok(())
     }
     pub fn lookup_lpm_v4(&self, ip: std::net::Ipv4Addr) -> sled::Result<Option<(u8, Vec<u8>)>> {
-        for len in (0..=32).rev() {
-            let mask = !((1u64 << (32 - len)) - 1) as u32;
-            let masked_ip = std::net::Ipv4Addr::from(u32::from(ip) & mask);
-            let key = Self::make_key_v4(masked_ip, len as u8);
-            if let Some(val) = self.tree.get(key)? {
-                return Ok(Some((len as u8, val.to_vec())));
+        let mut cur = u32::from(ip);
+        let mut high_len: u8 = 32;
+        loop {
+            let low_len: u8 = if cur == 0 {
+                0
+            } else {
+                32 - cur.trailing_zeros() as u8
+            };
+            let octets = cur.to_be_bytes();
+            let upper = [4, octets[0], octets[1], octets[2], octets[3], high_len + 1];
+            if let Some((k, v)) = self.tree.get_lt(upper)?
+                && k.len() == 6
+                && k[0] == 4
+                && k[1..5] == octets
+                && k[5] >= low_len
+                && k[5] <= high_len
+            {
+                return Ok(Some((k[5], v.to_vec())));
             }
+            if low_len == 0 {
+                break;
+            }
+            high_len = low_len - 1;
+            cur &= cur - 1;
         }
         Ok(None)
     }
     pub fn lookup_lpm_v6(&self, ip: std::net::Ipv6Addr) -> sled::Result<Option<(u8, Vec<u8>)>> {
-        let ip_u128 = u128::from_be_bytes(ip.octets());
-        for len in (0..=128).rev() {
-            let mask = if len == 0 {
+        let mut cur = u128::from_be_bytes(ip.octets());
+        let mut high_len: u8 = 128;
+        loop {
+            let low_len: u8 = if cur == 0 {
                 0
-            } else if len == 128 {
-                u128::MAX
             } else {
-                !((1u128 << (128 - len)) - 1)
+                128 - cur.trailing_zeros() as u8
             };
-            let masked_ip = std::net::Ipv6Addr::from(ip_u128 & mask);
-            let key = Self::make_key_v6(masked_ip, len as u8);
-            if let Some(val) = self.tree.get(key)? {
-                return Ok(Some((len as u8, val.to_vec())));
+            let octets = cur.to_be_bytes();
+            let mut upper = [0u8; 18];
+            upper[0] = 6;
+            upper[1..17].copy_from_slice(&octets);
+            upper[17] = high_len + 1;
+            if let Some((k, v)) = self.tree.get_lt(upper)?
+                && k.len() == 18
+                && k[0] == 6
+                && k[1..17] == octets
+                && k[17] >= low_len
+                && k[17] <= high_len
+            {
+                return Ok(Some((k[17], v.to_vec())));
             }
+            if low_len == 0 {
+                break;
+            }
+            high_len = low_len - 1;
+            cur &= cur - 1;
         }
         Ok(None)
     }
@@ -204,6 +239,18 @@ pub struct PrefixState {
     pub lon: f32,
     pub city: Option<SharedStr>,
     pub country: Option<SharedStr>,
+    #[serde(skip)]
+    pub cached_bogon: Option<(u64, bool)>,
+    #[serde(skip)]
+    pub last_pruned_minute_ts: i64,
+    #[serde(skip)]
+    pub last_historical_check_ts: i64,
+    #[serde(skip)]
+    pub last_country_recorded_ts: i64,
+    #[serde(skip)]
+    pub last_country_recorded: Option<SharedStr>,
+    #[serde(skip)]
+    pub last_db_persist_ts: i64,
 }
 
 impl Default for PrefixState {
@@ -232,6 +279,12 @@ impl Default for PrefixState {
             lon: 0.0,
             city: None,
             country: None,
+            cached_bogon: None,
+            last_pruned_minute_ts: 0,
+            last_historical_check_ts: 0,
+            last_country_recorded_ts: 0,
+            last_country_recorded: None,
+            last_db_persist_ts: 0,
         }
     }
 }
@@ -240,9 +293,13 @@ pub struct MessageContext {
     pub now: i64,
     pub host: SharedStr,
     pub peer: SharedStr,
+    pub session_key: SharedStr,
     pub is_withdrawal: bool,
     pub path_str: SharedStr,
+    pub raw_path: Vec<u32>,
     pub comm_str: SharedStr,
+    pub is_ddos_community: bool,
+    pub prefix_net: Option<IpNet>,
     pub origin_asn: u32,
     pub path_len: usize,
     pub source: String,
@@ -251,6 +308,8 @@ pub struct MessageContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingEvent {
     pub prefix: String,
+    #[serde(skip)]
+    pub prefix_net: Option<IpNet>,
     pub asn: u32,
     pub as_name: String,
     pub peer_ip: String,
@@ -270,9 +329,13 @@ pub struct PendingEvent {
     pub num_flaps: u32,
 }
 
+const AS_FLAG_TIER1: u8 = 1 << 0;
+const AS_FLAG_LARGE: u8 = 1 << 1;
+
 pub struct BgpkitCache {
     pub as2org: dashmap::DashMap<u32, Option<String>>,
     pub as2name: dashmap::DashMap<u32, Option<String>>,
+    pub as_flags: dashmap::DashMap<u32, u8>,
     pub rpki_cache: dashmap::DashMap<(u32, String), i32>,
 }
 
@@ -281,6 +344,7 @@ impl Default for BgpkitCache {
         Self {
             as2org: dashmap::DashMap::new(),
             as2name: dashmap::DashMap::new(),
+            as_flags: dashmap::DashMap::new(),
             rpki_cache: dashmap::DashMap::new(),
         }
     }
@@ -291,13 +355,15 @@ pub struct Classifier {
     pub seen_db: Option<DiskTrie>,
     pub state_db: Option<Arc<Db>>,
     pub bgpkit: RwLock<Option<bgpkit_commons::BgpkitCommons>>,
+    pub bgpkit_version: AtomicU64,
     pub bgpkit_cache: BgpkitCache,
-    pub provider_db: Mutex<HashMap<u32, HashSet<u32>>>,
+    pub provider_db: dashmap::DashMap<(u32, u32), ()>,
     pub country_total_prefixes: dashmap::DashMap<String, parking_lot::RwLock<HashMap<String, i64>>>,
     pub country_anomalous_prefixes:
         dashmap::DashMap<String, parking_lot::RwLock<HashMap<String, i64>>>,
     pub upstream_transits: dashmap::DashMap<u32, std::sync::atomic::AtomicU64>,
     pub max_prepended_path: parking_lot::RwLock<Option<PrependingRecord>>,
+    pub max_prepended_len: AtomicU32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,11 +383,8 @@ pub struct AggregatedStats {
     pub path_len_inc: u32,
     pub path_len_dec: u32,
     pub total_flaps: u32,
-    pub unique_peers: HashSet<SharedStr>,
-    pub unique_hosts: HashSet<SharedStr>,
-    pub all_unique_hosts: HashSet<SharedStr>,
-    pub withdrawn_peers: HashSet<SharedStr>,
-    pub peer_attrs_values: Vec<LastAttrs>,
+    pub unique_peers_count: usize,
+    pub withdrawn_peers_count: usize,
 }
 
 impl AggregatedStats {
@@ -335,18 +398,109 @@ impl AggregatedStats {
             path_len_inc: 0,
             path_len_dec: 0,
             total_flaps: 0,
-            unique_peers: HashSet::new(),
-            unique_hosts: HashSet::new(),
-            all_unique_hosts: HashSet::new(),
-            withdrawn_peers: HashSet::new(),
-            peer_attrs_values: Vec::new(),
+            unique_peers_count: 0,
+            withdrawn_peers_count: 0,
         }
+    }
+}
+
+#[derive(Default)]
+struct FnvHasher(u64);
+
+impl std::hash::Hasher for FnvHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf29ce484222325
+        } else {
+            self.0
+        };
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+}
+
+type FastStrSet<'a> = HashSet<&'a str, std::hash::BuildHasherDefault<FnvHasher>>;
+
+#[inline]
+fn has_at_least_n_hosts(
+    peer_last_attrs: &HashMap<SharedStr, LastAttrs>,
+    now: i64,
+    active_only: bool,
+    target_n: usize,
+) -> bool {
+    if target_n == 0 {
+        return true;
+    }
+    let cutoff = now - 3600;
+    let mut small: [&str; 16] = [""; 16];
+    let mut small_len = 0usize;
+
+    for attr in peer_last_attrs.values() {
+        if attr.withdrawn && (active_only || attr.last_update_ts < cutoff) {
+            continue;
+        }
+        let h = attr.host.as_str();
+        if !small[..small_len].contains(&h) {
+            small[small_len] = h;
+            small_len += 1;
+            if small_len >= target_n {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[inline]
+fn count_unique_hosts(
+    peer_last_attrs: &HashMap<SharedStr, LastAttrs>,
+    now: i64,
+    active_only: bool,
+) -> usize {
+    let cutoff = now - 3600;
+    let mut small: [&str; 32] = [""; 32];
+    let mut small_len = 0usize;
+    let mut set: Option<FastStrSet<'_>> = None;
+
+    for attr in peer_last_attrs.values() {
+        if attr.withdrawn && (active_only || attr.last_update_ts < cutoff) {
+            continue;
+        }
+        let h = attr.host.as_str();
+        if let Some(ref mut s) = set {
+            s.insert(h);
+        } else if !small[..small_len].contains(&h) {
+            if small_len < small.len() {
+                small[small_len] = h;
+                small_len += 1;
+            } else {
+                let mut s = FastStrSet::with_capacity_and_hasher(64, Default::default());
+                for &existing in &small {
+                    s.insert(existing);
+                }
+                s.insert(h);
+                set = Some(s);
+            }
+        }
+    }
+
+    match set {
+        Some(s) => s.len(),
+        None => small_len,
     }
 }
 
 impl Classifier {
     pub fn new(capacity: usize, seen_db: Option<DiskTrie>, state_db: Option<Arc<Db>>) -> Self {
-        let num_shards = 16;
+        let num_shards = 64;
         let shard_capacity = (capacity / num_shards).max(1);
         let mut shards = Vec::with_capacity(num_shards);
         for _ in 0..num_shards {
@@ -359,21 +513,25 @@ impl Classifier {
             seen_db,
             state_db,
             bgpkit: RwLock::new(None),
+            bgpkit_version: AtomicU64::new(1),
             bgpkit_cache: BgpkitCache::default(),
-            provider_db: Mutex::new(HashMap::new()),
+            provider_db: dashmap::DashMap::new(),
             country_total_prefixes: dashmap::DashMap::new(),
             country_anomalous_prefixes: dashmap::DashMap::new(),
             upstream_transits: dashmap::DashMap::new(),
             max_prepended_path: parking_lot::RwLock::new(None),
+            max_prepended_len: AtomicU32::new(0),
         }
     }
 
+    #[inline]
     fn get_shard(&self, prefix: &str) -> &Mutex<LruCache<String, PrefixState>> {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
-        prefix.hash(&mut hasher);
-        let index = (hasher.finish() as usize) % self.shards.len();
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for &b in prefix.as_bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let index = (hash as usize) & (self.shards.len() - 1);
         &self.shards[index]
     }
 
@@ -386,62 +544,113 @@ impl Classifier {
         city: Option<SharedStr>,
         country: Option<SharedStr>,
     ) -> (Option<PendingEvent>, bool) {
+        // Resolve raw AS path once (preferring pre-parsed Vec<u32> from bgpkit-parser)
+        let parsed_fallback;
+        let raw_path: &[u32] = if !ctx.raw_path.is_empty() {
+            &ctx.raw_path
+        } else if !ctx.is_withdrawal && !ctx.path_str.is_empty() {
+            parsed_fallback = ctx
+                .path_str
+                .split_whitespace()
+                .filter_map(|s| s.parse().ok())
+                .collect::<Vec<u32>>();
+            &parsed_fallback
+        } else {
+            &[]
+        };
+
+        if !ctx.is_withdrawal && raw_path.len() >= 2 {
+            self.update_provider_info(raw_path);
+        }
+
+        let session_key_fallback;
+        let session_key: &SharedStr = if !ctx.session_key.is_empty() {
+            &ctx.session_key
+        } else {
+            session_key_fallback = Arc::new(format!("{}:{}", ctx.host, ctx.peer));
+            &session_key_fallback
+        };
+
         let shard = self.get_shard(&prefix);
-
-        let mut state_opt = {
-            let mut states = shard.lock();
-            states.get(&prefix).cloned()
-        };
-
-        if state_opt.is_none()
-            && let Some(ref db) = self.state_db
-            && let Some(data) = db.get_prefix_state(&prefix)
-        {
-            state_opt = serde_json::from_str(&data).ok();
-        }
-
-        let mut historical_origin_asn = 0;
-        if let Some(s) = &state_opt {
-            historical_origin_asn = s.historical_origin_asn;
-        }
-
-        if historical_origin_asn == 0 {
-            historical_origin_asn = self.get_historical_asn(&prefix);
-        }
-
         let mut states = shard.lock();
-        let mut state = if let Some(s) = states.get(&prefix) {
-            s.clone()
-        } else {
-            state_opt.unwrap_or_default()
+
+        // Check if we can stay on the fast path (already cached in LRU and no external DB lookup needed)
+        let need_cold_load = match states.peek(&prefix) {
+            Some(s) => {
+                s.historical_origin_asn == 0
+                    && self.seen_db.is_some()
+                    && (s.last_historical_check_ts == 0
+                        || ctx.now - s.last_historical_check_ts >= 5)
+            }
+            None => true,
         };
 
-        if state.historical_origin_asn == 0 {
-            state.historical_origin_asn = historical_origin_asn;
-        } else {
-            historical_origin_asn = state.historical_origin_asn;
+        if need_cold_load {
+            let was_cached = states.contains(&prefix);
+            drop(states);
+
+            let mut loaded_opt = None;
+            if !was_cached
+                && let Some(ref db) = self.state_db
+                && let Some(data) = db.get_prefix_state(&prefix)
+            {
+                loaded_opt = serde_json::from_str::<PrefixState>(&data).ok();
+            }
+
+            let mut hist = loaded_opt
+                .as_ref()
+                .map(|s| s.historical_origin_asn)
+                .unwrap_or(0);
+            let mut checked_hist = false;
+            if hist == 0 && self.seen_db.is_some() {
+                hist = self.get_historical_asn(&prefix, ctx.prefix_net);
+                checked_hist = true;
+            }
+
+            states = shard.lock();
+            if let Some(s) = states.get_mut(&prefix) {
+                if s.historical_origin_asn == 0 && hist != 0 {
+                    s.historical_origin_asn = hist;
+                }
+                if checked_hist {
+                    s.last_historical_check_ts = ctx.now;
+                }
+            } else {
+                let mut new_state = loaded_opt.unwrap_or_default();
+                if new_state.historical_origin_asn == 0 && hist != 0 {
+                    new_state.historical_origin_asn = hist;
+                }
+                if checked_hist {
+                    new_state.last_historical_check_ts = ctx.now;
+                }
+                states.put(prefix.clone(), new_state);
+            }
         }
+
+        let state = states.get_mut(&prefix).unwrap();
+        let historical_origin_asn = state.historical_origin_asn;
 
         let old_classified_type = state.classified_type;
+        let prev_update_ts = state.last_update_ts;
         state.last_update_ts = ctx.now;
         let minute_ts = (ctx.now / 60) * 60;
-        state.buckets.retain(|&ts, _| ts >= ctx.now - 600);
-        state
-            .peer_last_attrs
-            .retain(|_, attr| !attr.withdrawn || attr.last_update_ts >= ctx.now - 3600);
+        if state.last_pruned_minute_ts != minute_ts {
+            state.buckets.retain(|&ts, _| ts >= ctx.now - 600);
+            state
+                .peer_last_attrs
+                .retain(|_, attr| !attr.withdrawn || attr.last_update_ts >= ctx.now - 3600);
+            state.last_pruned_minute_ts = minute_ts;
+        }
         state.buckets.entry(minute_ts).or_default().total_messages += 1;
 
         if ctx.is_withdrawal {
             state.buckets.entry(minute_ts).or_default().withdrawals += 1;
-            let session_key: SharedStr = format!("{}:{}", ctx.host, ctx.peer).into();
-            if let Some(last) = state.peer_last_attrs.get_mut(&session_key) {
+            if let Some(last) = state.peer_last_attrs.get_mut(session_key.as_ref()) {
                 last.withdrawn = true;
                 last.last_update_ts = ctx.now;
             } else {
                 // Cap peers even for withdrawals if they are new
-                if state.peer_last_attrs.len() >= 100
-                    && !state.peer_last_attrs.contains_key(&session_key)
-                {
+                if state.peer_last_attrs.len() >= 100 {
                     let key_to_remove = state
                         .peer_last_attrs
                         .iter()
@@ -454,9 +663,9 @@ impl Classifier {
                 }
 
                 state.peer_last_attrs.insert(
-                    session_key,
+                    session_key.clone(),
                     LastAttrs {
-                        path: Arc::new("".to_string()),
+                        path: Arc::new(String::new()),
                         last_path_len: 0,
                         origin_asn: 0,
                         med: None,
@@ -471,15 +680,9 @@ impl Classifier {
                 state.classified_time_ts = ctx.now;
             }
         } else {
-            self.update_announcement_stats(&mut state, minute_ts, ctx);
+            self.update_announcement_stats(state, minute_ts, ctx, session_key);
             if ctx.origin_asn != 0 {
                 state.last_origin_asn = ctx.origin_asn;
-                if let Some(ref db) = self.state_db
-                    && let Ok(net) = IpNet::from_str(&prefix)
-                    && historical_origin_asn == 0
-                {
-                    db.record_seen(net, ctx.origin_asn);
-                }
             }
         }
 
@@ -496,11 +699,6 @@ impl Classifier {
             }
         }
 
-        if !ctx.is_withdrawal {
-            let path = self.parse_path(&ctx.path_str);
-            self.update_provider_info(&path);
-        }
-
         let resolved_asn = if ctx.origin_asn != 0 {
             ctx.origin_asn
         } else if state.last_origin_asn != 0 {
@@ -508,41 +706,39 @@ impl Classifier {
         } else {
             historical_origin_asn
         };
-        if !ctx.is_withdrawal {
-            self.record_path_stats(&ctx.path_str, &prefix, resolved_asn);
-        }
-        if let Some(ref c) = country {
+
+        let should_record_country_total = if let Some(ref c) = country {
             if !c.is_empty() {
-                let country_code = c.as_str();
-                if let Some(map) = self.country_total_prefixes.get(country_code) {
-                    let should_update = {
-                        let r = map.read();
-                        match r.get(prefix.as_str()) {
-                            Some(&last_ts) => ctx.now - last_ts > 300,
-                            None => true,
-                        }
-                    };
-                    if should_update {
-                        map.write().insert(prefix.clone(), ctx.now);
-                    }
+                let same_country = state
+                    .last_country_recorded
+                    .as_ref()
+                    .is_some_and(|prev| prev.as_str() == c.as_str());
+                if !same_country || ctx.now - state.last_country_recorded_ts > 300 {
+                    state.last_country_recorded_ts = ctx.now;
+                    state.last_country_recorded = Some(c.clone());
+                    true
                 } else {
-                    let map = parking_lot::RwLock::new(HashMap::new());
-                    map.write().insert(prefix.clone(), ctx.now);
-                    self.country_total_prefixes.insert((**c).clone(), map);
+                    false
                 }
+            } else {
+                false
             }
-        }
+        } else {
+            false
+        };
+
         state.lat = lat;
         state.lon = lon;
         state.city = city.clone();
         state.country = country.clone();
 
-        let (mut result, needs_timer, transition_count) = self.evaluate_prefix_state(
+        let (mut result, needs_timer, transition_count, has_active) = self.evaluate_prefix_state(
             &prefix,
-            &mut state,
+            state,
             historical_origin_asn,
             resolved_asn,
             ctx,
+            raw_path,
             lat,
             lon,
             city.clone(),
@@ -554,24 +750,13 @@ impl Classifier {
             && state.classified_type != ClassificationType::None
             && state.classified_type != ClassificationType::Discovery;
 
-        if is_new_anomaly_transition || transition_count > 0 {
-            if let Some(ref c) = country {
-                if !c.is_empty() {
-                    let country_code = c.as_str();
-                    if let Some(map) = self.country_anomalous_prefixes.get(country_code) {
-                        map.write().insert(prefix.clone(), ctx.now);
-                    } else {
-                        let map = parking_lot::RwLock::new(HashMap::new());
-                        map.write().insert(prefix.clone(), ctx.now);
-                        self.country_anomalous_prefixes.insert((**c).clone(), map);
-                    }
-                }
-            }
-        }
+        let should_record_country_anomalous = (is_new_anomaly_transition || transition_count > 0)
+            && country.as_ref().is_some_and(|c| !c.is_empty());
 
         if result.is_none() && state.classified_type != old_classified_type {
             result = Some(PendingEvent {
                 prefix: prefix.clone(),
+                prefix_net: ctx.prefix_net,
                 asn: resolved_asn,
                 as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
                 peer_ip: ctx.peer.to_string(),
@@ -619,7 +804,8 @@ impl Classifier {
             };
 
             result = Some(PendingEvent {
-                prefix: prefix.to_string(),
+                prefix: prefix.clone(),
+                prefix_net: ctx.prefix_net,
                 asn: resolved_asn,
                 as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
                 peer_ip: ctx.peer.to_string(),
@@ -655,9 +841,13 @@ impl Classifier {
             });
         }
 
+        let mut should_record_seen =
+            !ctx.is_withdrawal && historical_origin_asn == 0 && ctx.origin_asn != 0;
+
         if result.is_none() && !ctx.is_withdrawal && historical_origin_asn == 0 {
             result = Some(PendingEvent {
-                prefix: prefix.to_string(),
+                prefix: prefix.clone(),
+                prefix_net: ctx.prefix_net,
                 asn: resolved_asn,
                 as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
                 peer_ip: ctx.peer.to_string(),
@@ -679,15 +869,11 @@ impl Classifier {
                 country: country.as_ref().map(|s: &SharedStr| s.to_string()),
                 num_flaps: transition_count,
             });
-            if let Some(ref db) = self.state_db
-                && let Ok(net) = IpNet::from_str(&prefix)
-                && historical_origin_asn == 0
-            {
-                db.record_seen(net, ctx.origin_asn);
-            }
+            should_record_seen = true;
         } else if result.is_none() && transition_count > 0 {
             result = Some(PendingEvent {
-                prefix: prefix.to_string(),
+                prefix: prefix.clone(),
+                prefix_net: ctx.prefix_net,
                 asn: resolved_asn,
                 as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
                 peer_ip: ctx.peer.to_string(),
@@ -711,30 +897,79 @@ impl Classifier {
             });
         }
 
+        let db_op = if self.state_db.is_some() {
+            let class_changed = state.classified_type != old_classified_type;
+            let withdrawal_persist_due =
+                ctx.is_withdrawal && ctx.now - state.last_db_persist_ts >= 30;
+            if !has_active && ctx.now - prev_update_ts > 86400 {
+                Some((None, 0i64, 0i32, 0u32))
+            } else if class_changed || withdrawal_persist_due {
+                state.last_db_persist_ts = ctx.now;
+                serde_json::to_string(&*state).ok().map(|data| {
+                    let p_asn = if ctx.origin_asn != 0 {
+                        ctx.origin_asn
+                    } else if state.last_origin_asn != 0 {
+                        state.last_origin_asn
+                    } else {
+                        state.historical_origin_asn
+                    };
+                    (
+                        Some(data),
+                        state.last_update_ts,
+                        state.classified_type as i32,
+                        p_asn,
+                    )
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // Release shard lock before external map/DB operations
+        drop(states);
+
         if let Some(ref db) = self.state_db {
-            let has_active = state.peer_last_attrs.values().any(|attr| !attr.withdrawn);
-            if !has_active && ctx.now - state.last_update_ts > 86400 {
-                db.delete_prefix(&prefix);
-            } else if (ctx.is_withdrawal || state.classified_type != old_classified_type)
-                && let Ok(data) = serde_json::to_string(&state)
+            if should_record_seen
+                && let Some(net) = ctx.prefix_net.or_else(|| IpNet::from_str(&prefix).ok())
             {
-                let p_asn = if ctx.origin_asn != 0 {
-                    ctx.origin_asn
-                } else if state.last_origin_asn != 0 {
-                    state.last_origin_asn
-                } else {
-                    state.historical_origin_asn
-                };
-                db.upsert_prefix_state(
-                    &prefix,
-                    &data,
-                    state.last_update_ts,
-                    state.classified_type as i32,
-                    p_asn,
-                );
+                db.record_seen(net, ctx.origin_asn);
+            }
+            if let Some((data_opt, ts, c_type, p_asn)) = db_op {
+                match data_opt {
+                    Some(data) => db.upsert_prefix_state(&prefix, &data, ts, c_type, p_asn),
+                    None => db.delete_prefix(&prefix),
+                }
             }
         }
-        states.put(prefix, state);
+
+        if !ctx.is_withdrawal && !raw_path.is_empty() {
+            self.record_path_stats(raw_path, &prefix, resolved_asn);
+        }
+
+        if should_record_country_total && let Some(ref c) = country {
+            let country_code = c.as_str();
+            if let Some(map) = self.country_total_prefixes.get(country_code) {
+                map.write().insert(prefix.clone(), ctx.now);
+            } else {
+                let map = parking_lot::RwLock::new(HashMap::new());
+                map.write().insert(prefix.clone(), ctx.now);
+                self.country_total_prefixes.insert((**c).clone(), map);
+            }
+        }
+
+        if should_record_country_anomalous && let Some(ref c) = country {
+            let country_code = c.as_str();
+            if let Some(map) = self.country_anomalous_prefixes.get(country_code) {
+                map.write().insert(prefix.clone(), ctx.now);
+            } else {
+                let map = parking_lot::RwLock::new(HashMap::new());
+                map.write().insert(prefix.clone(), ctx.now);
+                self.country_anomalous_prefixes.insert((**c).clone(), map);
+            }
+        }
+
         (result, needs_timer)
     }
 
@@ -746,17 +981,19 @@ impl Classifier {
         historical_origin_asn: u32,
         resolved_asn: u32,
         ctx: &MessageContext,
+        raw_path: &[u32],
         lat: f32,
         lon: f32,
         city: Option<SharedStr>,
         country: Option<SharedStr>,
         old_classified_type: ClassificationType,
-    ) -> (Option<PendingEvent>, bool, u32) {
-        let stats = self.aggregate_recent_buckets(state, ctx.now, resolved_asn);
+    ) -> (Option<PendingEvent>, bool, u32, bool) {
+        let stats = self.aggregate_recent_buckets(state, ctx.now);
         let elapsed = (ctx.now - stats.earliest_ts).max(1);
 
         let mut transition_count = 0;
-        let is_fully_withdrawn = stats.unique_peers.is_empty();
+        let is_fully_withdrawn = stats.unique_peers_count == 0;
+        let has_active = !is_fully_withdrawn;
 
         if is_fully_withdrawn {
             if state.fully_withdrawn_ts.is_none() {
@@ -770,22 +1007,36 @@ impl Classifier {
             state.fully_withdrawn_ts = None;
         }
 
+        let bgpkit_ver = self.bgpkit_version.load(Ordering::Relaxed);
+        let is_bogon = match state.cached_bogon {
+            Some((v, val)) if v == bgpkit_ver => val,
+            _ => {
+                let val = self.is_bogon(prefix, ctx);
+                state.cached_bogon = Some((bgpkit_ver, val));
+                val
+            }
+        };
+
         let fw_ts = state.fully_withdrawn_ts;
 
         let (event_opt, needs_timer) = self.find_critical_anomaly(
             prefix,
             &stats,
+            &state.peer_last_attrs,
             elapsed as f64,
             ctx,
+            raw_path,
+            is_bogon,
             historical_origin_asn,
             resolved_asn,
             lat,
             lon,
-            city.clone(),
-            country.clone(),
+            city,
+            country,
             fw_ts,
             transition_count,
-            state.active_incident_id.clone(),
+            state.active_incident_id.as_ref(),
+            old_classified_type,
         );
 
         if let Some(mut event) = event_opt {
@@ -793,11 +1044,11 @@ impl Classifier {
             // If the current state is None, any detected anomaly is a transition.
             if old_classified_type != ClassificationType::None {
                 if event.classification_type.priority() < old_classified_type.priority() {
-                    return (None, needs_timer, transition_count);
+                    return (None, needs_timer, transition_count, has_active);
                 }
                 if event.classification_type == old_classified_type {
                     state.classified_time_ts = ctx.now;
-                    return (None, needs_timer, transition_count);
+                    return (None, needs_timer, transition_count, has_active);
                 }
             }
 
@@ -855,9 +1106,9 @@ impl Classifier {
                 state.leaker_asn = ld.leaker_asn;
                 state.victim_asn = ld.victim_asn;
             }
-            return (Some(event), needs_timer, transition_count);
+            return (Some(event), needs_timer, transition_count, has_active);
         }
-        (None, needs_timer, transition_count)
+        (None, needs_timer, transition_count, has_active)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -865,8 +1116,11 @@ impl Classifier {
         &self,
         prefix: &str,
         s: &AggregatedStats,
+        peer_last_attrs: &HashMap<SharedStr, LastAttrs>,
         elapsed: f64,
         ctx: &MessageContext,
+        raw_path: &[u32],
+        is_bogon: bool,
         historical_origin_asn: u32,
         resolved_asn: u32,
         lat: f32,
@@ -875,65 +1129,58 @@ impl Classifier {
         country: Option<SharedStr>,
         fully_withdrawn_ts: Option<i64>,
         flap_count: u32,
-        active_incident_id: Option<SharedStr>,
+        active_incident_id: Option<&SharedStr>,
+        old_classified_type: ClassificationType,
     ) -> (Option<PendingEvent>, bool) {
-        let as_name = self.get_as_name(resolved_asn).unwrap_or_default();
-        let mut candidates = Vec::new();
         let mut needs_timer = false;
+        let mut best: Option<PendingEvent> = None;
+        let min_priority = old_classified_type.priority();
 
-        // Bogon (70)
-        if self.is_bogon(prefix, ctx) {
-            candidates.push(PendingEvent {
-                prefix: prefix.to_string(),
-                asn: resolved_asn,
-                as_name: as_name.clone(),
-                peer_ip: ctx.peer.to_string(),
-                historical_asn: historical_origin_asn,
-                timestamp: ctx.now,
-                classification_type: ClassificationType::Bogon,
-                old_classification: ClassificationType::None,
-                incident_id: None,
-                incident_start_time: 0,
-                leak_detail: None,
-                anomaly_details: None,
-                source: ctx.source.clone(),
-                lat,
-                lon,
-                city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: flap_count,
-            });
-        }
+        let mut as_name_cache: Option<String> = None;
+        let mut get_resolved_as_name = || -> String {
+            as_name_cache
+                .get_or_insert_with(|| self.get_as_name(resolved_asn).unwrap_or_default())
+                .clone()
+        };
 
-        // Hijack (100)
+        // 1. Hijack (100)
         if historical_origin_asn != 0
             && ctx.origin_asn != 0
             && ctx.origin_asn != historical_origin_asn
             && !self.is_likely_sibling(ctx.origin_asn, historical_origin_asn)
             && self.rpki_validate(ctx.origin_asn, prefix) != 1
         {
-            let mut hosts = HashSet::new();
-            for attr in &s.peer_attrs_values {
-                if !attr.withdrawn && attr.origin_asn == ctx.origin_asn {
-                    hosts.insert(attr.host.clone());
+            let cutoff = ctx.now - 3600;
+            let mut hosts: FastStrSet<'_> = Default::default();
+            let mut ctx_host_active = false;
+            for attr in peer_last_attrs.values() {
+                if attr.withdrawn && attr.last_update_ts < cutoff {
+                    continue;
+                }
+                if !attr.withdrawn {
+                    if attr.host.as_str() == ctx.host.as_str() {
+                        ctx_host_active = true;
+                    }
+                    if attr.origin_asn == ctx.origin_asn {
+                        hosts.insert(attr.host.as_str());
+                    }
                 }
             }
-            if !s.unique_hosts.contains(&ctx.host) {
-                hosts.insert(ctx.host.clone());
+            if !ctx_host_active {
+                hosts.insert(ctx.host.as_str());
             }
             if hosts.len() >= 5 {
-                candidates.push(PendingEvent {
+                best = Some(PendingEvent {
                     prefix: prefix.to_string(),
+                    prefix_net: ctx.prefix_net,
                     asn: resolved_asn,
-                    as_name: as_name.clone(),
+                    as_name: get_resolved_as_name(),
                     peer_ip: ctx.peer.to_string(),
                     historical_asn: historical_origin_asn,
                     timestamp: ctx.now,
                     classification_type: ClassificationType::Hijack,
                     old_classification: ClassificationType::None,
-                    incident_id: active_incident_id
-                        .as_ref()
-                        .map(|s: &SharedStr| s.to_string()),
+                    incident_id: active_incident_id.map(|s| s.to_string()),
                     incident_start_time: 0,
                     leak_detail: Some(LeakDetail {
                         leak_type: LeakType::None,
@@ -955,177 +1202,265 @@ impl Classifier {
             }
         }
 
-        // Outage (90)
-        let total_known = s.unique_peers.len() + s.withdrawn_peers.len();
+        // 2. Outage (90) — always evaluate so `needs_timer` is preserved
+        let total_known = s.unique_peers_count + s.withdrawn_peers_count;
         if total_known >= 3
-            && s.unique_peers.is_empty()
+            && s.unique_peers_count == 0
             && elapsed > 30.0
             && resolved_asn != 0
             && let Some(fw_ts) = fully_withdrawn_ts
         {
             if ctx.now - fw_ts >= 10 {
-                candidates.push(PendingEvent {
+                if best
+                    .as_ref()
+                    .is_none_or(|b| b.classification_type.priority() < 90)
+                {
+                    best = Some(PendingEvent {
+                        prefix: prefix.to_string(),
+                        prefix_net: ctx.prefix_net,
+                        asn: resolved_asn,
+                        as_name: get_resolved_as_name(),
+                        peer_ip: ctx.peer.to_string(),
+                        historical_asn: historical_origin_asn,
+                        timestamp: ctx.now,
+                        classification_type: ClassificationType::Outage,
+                        old_classification: ClassificationType::None,
+                        incident_id: active_incident_id.map(|s| s.to_string()),
+                        incident_start_time: 0,
+                        leak_detail: None,
+                        anomaly_details: Some(AnomalyDetails {
+                            num_collectors: 0,
+                            num_peers: s.withdrawn_peers_count,
+                            num_withdrawals: s.total_with,
+                            ..Default::default()
+                        }),
+                        source: ctx.source.clone(),
+                        lat,
+                        lon,
+                        city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                        country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                        num_flaps: flap_count,
+                    });
+                }
+            } else {
+                needs_timer = true;
+            }
+        }
+
+        if best
+            .as_ref()
+            .is_some_and(|b| b.classification_type.priority() >= 90)
+            || min_priority > 80
+        {
+            return (best, needs_timer);
+        }
+
+        // 3. Route Leak (80) & Minor Leak (60)
+        // Check pure-integer AS path leak pattern BEFORE counting unique hosts
+        if !ctx.is_withdrawal
+            && raw_path.len() >= 3
+            && s.unique_peers_count >= 7
+            && let Some((leak_type, leaker_asn, victim_asn)) =
+                self.find_route_leak_candidate(raw_path)
+        {
+            let active_hosts = count_unique_hosts(peer_last_attrs, ctx.now, true);
+            if active_hosts >= 7 {
+                let classification = if active_hosts >= 15 {
+                    ClassificationType::RouteLeak
+                } else {
+                    ClassificationType::MinorRouteLeak
+                };
+                if classification.priority() >= min_priority {
+                    let ld = LeakDetail {
+                        leak_type,
+                        leaker_asn,
+                        victim_asn,
+                        leaker_as_name: self.get_as_name(leaker_asn).unwrap_or_default(),
+                        victim_as_name: self.get_as_name(victim_asn).unwrap_or_default(),
+                        leaker_rpki_status: self.rpki_validate(leaker_asn, prefix),
+                        victim_rpki_status: self.rpki_validate(victim_asn, prefix),
+                    };
+                    best = Some(PendingEvent {
+                        prefix: prefix.to_string(),
+                        prefix_net: ctx.prefix_net,
+                        asn: resolved_asn,
+                        as_name: get_resolved_as_name(),
+                        peer_ip: ctx.peer.to_string(),
+                        historical_asn: historical_origin_asn,
+                        timestamp: ctx.now,
+                        classification_type: classification,
+                        old_classification: ClassificationType::None,
+                        incident_id: active_incident_id.map(|s| s.to_string()),
+                        incident_start_time: 0,
+                        leak_detail: Some(ld),
+                        anomaly_details: None,
+                        source: ctx.source.clone(),
+                        lat,
+                        lon,
+                        city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                        country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                        num_flaps: flap_count,
+                    });
+                }
+            }
+        }
+
+        // 4. Bogon (70) — overrides MinorRouteLeak (60) but not RouteLeak (80)
+        if is_bogon
+            && min_priority <= 70
+            && best
+                .as_ref()
+                .is_none_or(|b| b.classification_type.priority() < 70)
+        {
+            best = Some(PendingEvent {
+                prefix: prefix.to_string(),
+                prefix_net: ctx.prefix_net,
+                asn: resolved_asn,
+                as_name: get_resolved_as_name(),
+                peer_ip: ctx.peer.to_string(),
+                historical_asn: historical_origin_asn,
+                timestamp: ctx.now,
+                classification_type: ClassificationType::Bogon,
+                old_classification: ClassificationType::None,
+                incident_id: None,
+                incident_start_time: 0,
+                leak_detail: None,
+                anomaly_details: None,
+                source: ctx.source.clone(),
+                lat,
+                lon,
+                city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                num_flaps: flap_count,
+            });
+        }
+
+        if best.is_some() || min_priority > 50 {
+            return (best, needs_timer);
+        }
+
+        // 5. DDoS Mitigation (50)
+        if s.unique_peers_count >= 3
+            && self.is_ddos_mitigation(ctx)
+            && has_at_least_n_hosts(peer_last_attrs, ctx.now, true, 3)
+        {
+            return (
+                Some(PendingEvent {
                     prefix: prefix.to_string(),
+                    prefix_net: ctx.prefix_net,
                     asn: resolved_asn,
-                    as_name: as_name.clone(),
+                    as_name: get_resolved_as_name(),
                     peer_ip: ctx.peer.to_string(),
                     historical_asn: historical_origin_asn,
                     timestamp: ctx.now,
-                    classification_type: ClassificationType::Outage,
+                    classification_type: ClassificationType::DDoSMitigation,
                     old_classification: ClassificationType::None,
-                    incident_id: active_incident_id
-                        .as_ref()
-                        .map(|s: &SharedStr| s.to_string()),
+                    incident_id: active_incident_id.map(|s| s.to_string()),
                     incident_start_time: 0,
                     leak_detail: None,
-                    anomaly_details: Some(AnomalyDetails {
-                        num_collectors: s.unique_hosts.len(),
-                        num_peers: s.withdrawn_peers.len(),
-                        num_withdrawals: s.total_with,
-                        ..Default::default()
-                    }),
+                    anomaly_details: None,
                     source: ctx.source.clone(),
                     lat,
                     lon,
                     city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                     country: country.as_ref().map(|s: &SharedStr| s.to_string()),
                     num_flaps: flap_count,
-                });
+                }),
+                needs_timer,
+            );
+        }
+
+        if min_priority > 40 {
+            return (None, needs_timer);
+        }
+
+        // 6. Flap (40)
+        if s.total_flaps >= 3 && total_known >= 2 {
+            // If already classified as Flap, evaluate_prefix_state only refreshes classified_time_ts
+            // and discards the PendingEvent, so we only need a fast >= 2 host check.
+            let all_hosts = if old_classified_type == ClassificationType::Flap {
+                if has_at_least_n_hosts(peer_last_attrs, ctx.now, false, 2) {
+                    2
+                } else {
+                    0
+                }
             } else {
-                needs_timer = true;
+                count_unique_hosts(peer_last_attrs, ctx.now, false)
+            };
+            if all_hosts >= 2 {
+                return (
+                    Some(PendingEvent {
+                        prefix: prefix.to_string(),
+                        prefix_net: ctx.prefix_net,
+                        asn: resolved_asn,
+                        as_name: get_resolved_as_name(),
+                        peer_ip: ctx.peer.to_string(),
+                        historical_asn: historical_origin_asn,
+                        timestamp: ctx.now,
+                        classification_type: ClassificationType::Flap,
+                        old_classification: ClassificationType::None,
+                        incident_id: active_incident_id.map(|s| s.to_string()),
+                        incident_start_time: 0,
+                        leak_detail: None,
+                        anomaly_details: Some(AnomalyDetails {
+                            num_collectors: all_hosts,
+                            num_peers: total_known,
+                            num_withdrawals: s.total_with,
+                            num_announcements: s.total_ann,
+                            flap_count: s.total_flaps as usize,
+                        }),
+                        source: ctx.source.clone(),
+                        lat,
+                        lon,
+                        city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                        country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                        num_flaps: flap_count,
+                    }),
+                    needs_timer,
+                );
             }
         }
 
-        // Route Leak (80) & Minor Leak (60)
-        if s.unique_hosts.len() >= 7
-            && let Some(ld) = self.detect_route_leak(prefix, ctx)
+        if min_priority > 30 {
+            return (None, needs_timer);
+        }
+
+        // 7. Path Hunting (30)
+        if s.path_len_inc >= 2
+            && s.path_changes >= 3
+            && s.unique_peers_count >= 2
+            && has_at_least_n_hosts(peer_last_attrs, ctx.now, true, 2)
         {
-            let classification = if s.unique_hosts.len() >= 15 {
-                ClassificationType::RouteLeak
-            } else {
-                ClassificationType::MinorRouteLeak
-            };
-            candidates.push(PendingEvent {
-                prefix: prefix.to_string(),
-                asn: resolved_asn,
-                as_name: as_name.clone(),
-                peer_ip: ctx.peer.to_string(),
-                historical_asn: historical_origin_asn,
-                timestamp: ctx.now,
-                classification_type: classification,
-                old_classification: ClassificationType::None,
-                incident_id: active_incident_id
-                    .as_ref()
-                    .map(|s: &SharedStr| s.to_string()),
-                incident_start_time: 0,
-                leak_detail: Some(ld),
-                anomaly_details: None,
-                source: ctx.source.clone(),
-                lat,
-                lon,
-                city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: flap_count,
-            });
-        }
-
-        // Path Hunting (30)
-        if s.unique_hosts.len() >= 2 && s.path_len_inc >= 2 && s.path_changes >= 3 {
-            candidates.push(PendingEvent {
-                prefix: prefix.to_string(),
-                asn: resolved_asn,
-                as_name: as_name.clone(),
-                peer_ip: ctx.peer.to_string(),
-                historical_asn: historical_origin_asn,
-                timestamp: ctx.now,
-                classification_type: ClassificationType::PathHunting,
-                old_classification: ClassificationType::None,
-                incident_id: active_incident_id
-                    .as_ref()
-                    .map(|s: &SharedStr| s.to_string()),
-                incident_start_time: 0,
-                leak_detail: None,
-                anomaly_details: None,
-                source: ctx.source.clone(),
-                lat,
-                lon,
-                city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: flap_count,
-            });
-        }
-
-        // Flap (40)
-        if s.all_unique_hosts.len() >= 2 && s.total_flaps >= 3 {
-            candidates.push(PendingEvent {
-                prefix: prefix.to_string(),
-                asn: resolved_asn,
-                as_name: as_name.clone(),
-                peer_ip: ctx.peer.to_string(),
-                historical_asn: historical_origin_asn,
-                timestamp: ctx.now,
-                classification_type: ClassificationType::Flap,
-                old_classification: ClassificationType::None,
-                incident_id: active_incident_id
-                    .as_ref()
-                    .map(|s: &SharedStr| s.to_string()),
-                incident_start_time: 0,
-                leak_detail: None,
-                anomaly_details: Some(AnomalyDetails {
-                    num_collectors: s.all_unique_hosts.len(),
-                    num_peers: s.unique_peers.len() + s.withdrawn_peers.len(),
-                    num_withdrawals: s.total_with,
-                    num_announcements: s.total_ann,
-                    flap_count: s.total_flaps as usize,
+            return (
+                Some(PendingEvent {
+                    prefix: prefix.to_string(),
+                    prefix_net: ctx.prefix_net,
+                    asn: resolved_asn,
+                    as_name: get_resolved_as_name(),
+                    peer_ip: ctx.peer.to_string(),
+                    historical_asn: historical_origin_asn,
+                    timestamp: ctx.now,
+                    classification_type: ClassificationType::PathHunting,
+                    old_classification: ClassificationType::None,
+                    incident_id: active_incident_id.map(|s| s.to_string()),
+                    incident_start_time: 0,
+                    leak_detail: None,
+                    anomaly_details: None,
+                    source: ctx.source.clone(),
+                    lat,
+                    lon,
+                    city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                    country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                    num_flaps: flap_count,
                 }),
-                source: ctx.source.clone(),
-                lat,
-                lon,
-                city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: flap_count,
-            });
+                needs_timer,
+            );
         }
 
-        // DDoS Mitigation (50)
-        if s.unique_hosts.len() >= 3 && self.is_ddos_mitigation(ctx) {
-            candidates.push(PendingEvent {
-                prefix: prefix.to_string(),
-                asn: resolved_asn,
-                as_name: as_name.clone(),
-                peer_ip: ctx.peer.to_string(),
-                historical_asn: historical_origin_asn,
-                timestamp: ctx.now,
-                classification_type: ClassificationType::DDoSMitigation,
-                old_classification: ClassificationType::None,
-                incident_id: active_incident_id
-                    .as_ref()
-                    .map(|s: &SharedStr| s.to_string()),
-                incident_start_time: 0,
-                leak_detail: None,
-                anomaly_details: None,
-                source: ctx.source.clone(),
-                lat,
-                lon,
-                city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: flap_count,
-            });
-        }
-
-        let best = candidates
-            .into_iter()
-            .max_by_key(|c| c.classification_type.priority());
-
-        (best, needs_timer)
+        (None, needs_timer)
     }
 
-    fn aggregate_recent_buckets(
-        &self,
-        state: &mut PrefixState,
-        now: i64,
-        _current_origin_asn: u32,
-    ) -> AggregatedStats {
+    fn aggregate_recent_buckets(&self, state: &PrefixState, now: i64) -> AggregatedStats {
         let mut s = AggregatedStats::new(now);
         let cutoff = now - 600;
         for (&ts, b) in &state.buckets {
@@ -1143,14 +1478,14 @@ impl Classifier {
             s.path_len_dec += b.path_length_decreases;
             s.total_flaps += b.flaps;
         }
-        for (peer, attr) in &state.peer_last_attrs {
-            s.peer_attrs_values.push(attr.clone());
-            s.all_unique_hosts.insert(attr.host.clone());
+        let peer_cutoff = now - 3600;
+        for attr in state.peer_last_attrs.values() {
             if attr.withdrawn {
-                s.withdrawn_peers.insert(peer.clone());
+                if attr.last_update_ts >= peer_cutoff {
+                    s.withdrawn_peers_count += 1;
+                }
             } else {
-                s.unique_peers.insert(peer.clone());
-                s.unique_hosts.insert(attr.host.clone());
+                s.unique_peers_count += 1;
             }
         }
         s
@@ -1161,10 +1496,10 @@ impl Classifier {
         state: &mut PrefixState,
         minute_ts: i64,
         ctx: &MessageContext,
+        session_key: &SharedStr,
     ) {
-        let session_key: SharedStr = format!("{}:{}", ctx.host, ctx.peer).into();
         let (path_changed, len_inc, len_dec, was_withdrawn) =
-            if let Some(last) = state.peer_last_attrs.get(&session_key) {
+            if let Some(last) = state.peer_last_attrs.get_mut(session_key.as_ref()) {
                 let pc = last.path != ctx.path_str;
                 let inc = if pc && ctx.path_len > last.last_path_len as usize {
                     1
@@ -1176,10 +1511,49 @@ impl Classifier {
                 } else {
                     0
                 };
-                (pc, inc, dec, last.withdrawn)
+                let ww = last.withdrawn;
+                if pc {
+                    last.path = ctx.path_str.clone();
+                }
+                last.last_path_len = ctx.path_len as i32;
+                last.origin_asn = ctx.origin_asn;
+                last.med = None;
+                last.local_pref = None;
+                last.last_update_ts = ctx.now;
+                if last.host != ctx.host {
+                    last.host = ctx.host.clone();
+                }
+                last.withdrawn = false;
+                (pc, inc, dec, ww)
             } else {
+                // Cap peers to prevent memory explosion
+                if state.peer_last_attrs.len() >= 100 {
+                    let key_to_remove = state
+                        .peer_last_attrs
+                        .iter()
+                        .find(|(_, v)| v.withdrawn)
+                        .map(|(k, _)| k.clone())
+                        .or_else(|| state.peer_last_attrs.keys().next().cloned());
+                    if let Some(k) = key_to_remove {
+                        state.peer_last_attrs.remove(&k);
+                    }
+                }
+                state.peer_last_attrs.insert(
+                    session_key.clone(),
+                    LastAttrs {
+                        path: ctx.path_str.clone(),
+                        last_path_len: ctx.path_len as i32,
+                        origin_asn: ctx.origin_asn,
+                        med: None,
+                        local_pref: None,
+                        last_update_ts: ctx.now,
+                        host: ctx.host.clone(),
+                        withdrawn: false,
+                    },
+                );
                 (true, 0, 0, false)
             };
+
         let bucket = state.buckets.entry(minute_ts).or_default();
         bucket.announcements += 1;
         if was_withdrawn {
@@ -1190,38 +1564,11 @@ impl Classifier {
             bucket.path_length_increases += len_inc;
             bucket.path_length_decreases += len_dec;
         }
-
-        // Cap peers to prevent memory explosion
-        if state.peer_last_attrs.len() >= 100 && !state.peer_last_attrs.contains_key(&session_key) {
-            let key_to_remove = state
-                .peer_last_attrs
-                .iter()
-                .find(|(_, v)| v.withdrawn)
-                .map(|(k, _)| k.clone())
-                .or_else(|| state.peer_last_attrs.keys().next().cloned());
-            if let Some(k) = key_to_remove {
-                state.peer_last_attrs.remove(&k);
-            }
-        }
-
-        state.peer_last_attrs.insert(
-            session_key,
-            LastAttrs {
-                path: ctx.path_str.clone(),
-                last_path_len: ctx.path_len as i32,
-                origin_asn: ctx.origin_asn,
-                med: None,
-                local_pref: None,
-                last_update_ts: ctx.now,
-                host: ctx.host.clone(),
-                withdrawn: false,
-            },
-        );
     }
 
-    fn get_historical_asn(&self, prefix: &str) -> u32 {
+    fn get_historical_asn(&self, prefix: &str, prefix_net: Option<IpNet>) -> u32 {
         if let Some(ref seen_db) = self.seen_db
-            && let Ok(net) = IpNet::from_str(prefix)
+            && let Some(net) = prefix_net.or_else(|| IpNet::from_str(prefix).ok())
         {
             match net {
                 IpNet::V4(v4) => {
@@ -1243,16 +1590,18 @@ impl Classifier {
         0
     }
 
-    fn is_bogon(&self, prefix: &str, _ctx: &MessageContext) -> bool {
-        let bgpkit_guard = self.bgpkit.read();
-        if let Some(ref bgpkit) = *bgpkit_guard
-            && let Ok(is_bogon) = bgpkit.bogons_match(prefix)
+    fn is_bogon(&self, prefix: &str, ctx: &MessageContext) -> bool {
         {
-            return is_bogon;
+            let bgpkit_guard = self.bgpkit.read();
+            if let Some(ref bgpkit) = *bgpkit_guard
+                && let Ok(is_bogon) = bgpkit.bogons_match(prefix)
+            {
+                return is_bogon;
+            }
         }
 
         // Fallback local checks if bogons list is not loaded or missing
-        if let Ok(net) = IpNet::from_str(prefix) {
+        if let Some(net) = ctx.prefix_net.or_else(|| IpNet::from_str(prefix).ok()) {
             let addr = net.addr();
             if addr.is_loopback() || addr.is_multicast() || addr.is_unspecified() {
                 return true;
@@ -1279,61 +1628,75 @@ impl Classifier {
         false
     }
 
-    #[allow(dead_code)]
+    #[inline]
     fn is_provider(&self, provider: u32, customer: u32) -> bool {
-        let db = self.provider_db.lock();
-        if let Some(customers) = db.get(&provider)
-            && customers.contains(&customer)
+        self.provider_db.contains_key(&(provider, customer))
+    }
+
+    fn update_provider_info(&self, raw_path: &[u32]) {
+        let mut prev = 0u32;
+        let mut prev_flags = 0u8;
+        for &asn in raw_path {
+            if asn == prev {
+                continue;
+            }
+            let cur_flags = if asn != 0 { self.get_as_flags(asn) } else { 0 };
+            if prev != 0
+                && (prev_flags & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
+                && (cur_flags & AS_FLAG_TIER1) == 0
+                && !self.provider_db.contains_key(&(prev, asn))
+            {
+                self.provider_db.insert((prev, asn), ());
+            }
+            prev = asn;
+            prev_flags = cur_flags;
+        }
+    }
+
+    fn record_path_stats(&self, raw_path: &[u32], prefix: &str, origin_asn: u32) {
+        if let Some(&last) = raw_path.last()
+            && let Some(&upstream) = raw_path.iter().rev().skip(1).find(|&&a| a != last)
+            && upstream != origin_asn
+            && upstream != 0
         {
-            return true;
-        }
-        false
-    }
-
-    fn update_provider_info(&self, path: &[u32]) {
-        if path.len() < 2 {
-            return;
-        }
-        let mut db = self.provider_db.lock();
-        for i in 0..path.len() - 1 {
-            let p = path[i];
-            let c = path[i + 1];
-            // Infer provider-customer relationship if `p` is a large network
-            // and `c` is explicitly NOT a Tier1 (Tier1s are never customers)
-            if (self.is_tier1(p) || self.is_large_network(p)) && !self.is_tier1(c) {
-                db.entry(p).or_default().insert(c);
+            if let Some(counter) = self.upstream_transits.get(&upstream) {
+                counter.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.upstream_transits
+                    .entry(upstream)
+                    .or_insert_with(|| AtomicU64::new(0))
+                    .fetch_add(1, Ordering::Relaxed);
             }
         }
-    }
 
-    fn record_path_stats(&self, path_str: &str, prefix: &str, origin_asn: u32) {
-        let raw_path: Vec<u32> = path_str
-            .split_whitespace()
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        if raw_path.len() >= 2 {
-            let mut unique = raw_path.clone();
-            unique.dedup();
-            if unique.len() >= 2 {
-                let upstream = unique[unique.len() - 2];
-                if upstream != origin_asn && upstream != 0 {
-                    self.upstream_transits
-                        .entry(upstream)
-                        .or_insert_with(|| std::sync::atomic::AtomicU64::new(0))
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path_len = raw_path.len() as u32;
+        if path_len >= 6 && path_len >= self.max_prepended_len.load(Ordering::Relaxed) {
+            let mut max_prepends = 1u32;
+            if raw_path.len() <= 32 {
+                for (i, &asn) in raw_path.iter().enumerate() {
+                    if asn == 0 {
+                        continue;
+                    }
+                    let mut count = 1u32;
+                    for &other in &raw_path[i + 1..] {
+                        if other == asn {
+                            count += 1;
+                        }
+                    }
+                    if count > max_prepends {
+                        max_prepends = count;
+                    }
                 }
-            }
-        }
-
-        if raw_path.len() >= 6 {
-            let mut counts = HashMap::new();
-            for &asn in &raw_path {
-                if asn != 0 {
-                    *counts.entry(asn).or_insert(0u32) += 1;
+            } else {
+                let mut counts = HashMap::new();
+                for &asn in raw_path {
+                    if asn != 0 {
+                        *counts.entry(asn).or_insert(0u32) += 1;
+                    }
                 }
+                max_prepends = counts.values().copied().max().unwrap_or(1);
             }
-            let max_prepends = counts.values().copied().max().unwrap_or(1);
-            let path_len = raw_path.len() as u32;
+
             let mut cur = self.max_prepended_path.write();
             let should_update = match *cur {
                 Some(ref p) => {
@@ -1343,6 +1706,7 @@ impl Classifier {
                 None => true,
             };
             if should_update {
+                self.max_prepended_len.store(path_len, Ordering::Relaxed);
                 *cur = Some(PrependingRecord {
                     asn: origin_asn,
                     prefix: prefix.to_string(),
@@ -1353,8 +1717,35 @@ impl Classifier {
         }
     }
 
-    fn detect_route_leak(&self, prefix: &str, ctx: &MessageContext) -> Option<LeakDetail> {
-        let path = self.parse_path(&ctx.path_str);
+    fn find_route_leak_candidate(&self, raw_path: &[u32]) -> Option<(LeakType, u32, u32)> {
+        // Dedup consecutive ASNs into a stack buffer (avoid heap alloc for normal paths <= 32)
+        let mut stack_buf = [0u32; 32];
+        let mut stack_len = 0usize;
+        let mut heap_buf: Option<Vec<u32>> = None;
+
+        for &asn in raw_path {
+            if let Some(ref mut v) = heap_buf {
+                if v.last() != Some(&asn) {
+                    v.push(asn);
+                }
+            } else if stack_len == 0 || stack_buf[stack_len - 1] != asn {
+                if stack_len < stack_buf.len() {
+                    stack_buf[stack_len] = asn;
+                    stack_len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(raw_path.len());
+                    v.extend_from_slice(&stack_buf);
+                    v.push(asn);
+                    heap_buf = Some(v);
+                }
+            }
+        }
+
+        let path: &[u32] = match heap_buf {
+            Some(ref v) => v.as_slice(),
+            None => &stack_buf[..stack_len],
+        };
+
         if path.len() < 3 {
             return None;
         }
@@ -1362,19 +1753,13 @@ impl Classifier {
         // 1. Type 1: Hairpin Turn (Provider-Customer-Provider)
         for i in 0..path.len() - 2 {
             let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
-            if p1 != p3 && p1 != p2 && p2 != p3 {
-                // If p1 provides to p2, and p3 provides to p2
-                if self.is_provider(p1, p2) && self.is_provider(p3, p2) {
-                    return Some(LeakDetail {
-                        leak_type: LeakType::Hairpin,
-                        leaker_asn: p2,
-                        victim_asn: p1,
-                        leaker_as_name: self.get_as_name(p2).unwrap_or_default(),
-                        victim_as_name: self.get_as_name(p1).unwrap_or_default(),
-                        leaker_rpki_status: self.rpki_validate(p2, prefix),
-                        victim_rpki_status: self.rpki_validate(p1, prefix),
-                    });
-                }
+            if p1 != p3
+                && p1 != p2
+                && p2 != p3
+                && self.is_provider(p1, p2)
+                && self.is_provider(p3, p2)
+            {
+                return Some((LeakType::Hairpin, p2, p1));
             }
         }
 
@@ -1384,19 +1769,11 @@ impl Classifier {
             if p1 != p3
                 && p1 != p2
                 && p2 != p3
-                && (self.is_tier1(p1) || self.is_large_network(p1))
-                && (self.is_tier1(p2) || self.is_large_network(p2))
-                && (self.is_tier1(p3) || self.is_large_network(p3))
+                && (self.get_as_flags(p1) & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
+                && (self.get_as_flags(p2) & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
+                && (self.get_as_flags(p3) & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
             {
-                return Some(LeakDetail {
-                    leak_type: LeakType::Lateral,
-                    leaker_asn: p2,
-                    victim_asn: p1,
-                    leaker_as_name: self.get_as_name(p2).unwrap_or_default(),
-                    victim_as_name: self.get_as_name(p1).unwrap_or_default(),
-                    leaker_rpki_status: self.rpki_validate(p2, prefix),
-                    victim_rpki_status: self.rpki_validate(p1, prefix),
-                });
+                return Some((LeakType::Lateral, p2, p1));
             }
         }
 
@@ -1409,15 +1786,7 @@ impl Classifier {
                     && !self.is_provider(p3, p2)
                     && !self.is_provider(p2, p3)
                 {
-                    return Some(LeakDetail {
-                        leak_type: LeakType::ValleyFreeViolation,
-                        leaker_asn: p2,
-                        victim_asn: p1,
-                        leaker_as_name: self.get_as_name(p2).unwrap_or_default(),
-                        victim_as_name: self.get_as_name(p1).unwrap_or_default(),
-                        leaker_rpki_status: self.rpki_validate(p2, prefix),
-                        victim_rpki_status: self.rpki_validate(p1, prefix),
-                    });
+                    return Some((LeakType::ValleyFreeViolation, p2, p1));
                 }
 
                 // If p2 and p1 are peers, and p3 provides to p2
@@ -1425,15 +1794,7 @@ impl Classifier {
                     && !self.is_provider(p2, p1)
                     && self.is_provider(p3, p2)
                 {
-                    return Some(LeakDetail {
-                        leak_type: LeakType::ValleyFreeViolation,
-                        leaker_asn: p2,
-                        victim_asn: p3,
-                        leaker_as_name: self.get_as_name(p2).unwrap_or_default(),
-                        victim_as_name: self.get_as_name(p3).unwrap_or_default(),
-                        leaker_rpki_status: self.rpki_validate(p2, prefix),
-                        victim_rpki_status: self.rpki_validate(p3, prefix),
-                    });
+                    return Some((LeakType::ValleyFreeViolation, p2, p3));
                 }
             }
         }
@@ -1448,15 +1809,7 @@ impl Classifier {
                 && p1 != p2
                 && p2 != p3
             {
-                return Some(LeakDetail {
-                    leak_type: LeakType::ValleyFreeViolation,
-                    leaker_asn: p2,
-                    victim_asn: p3,
-                    leaker_as_name: self.get_as_name(p2).unwrap_or_default(),
-                    victim_as_name: self.get_as_name(p3).unwrap_or_default(),
-                    leaker_rpki_status: self.rpki_validate(p2, prefix),
-                    victim_rpki_status: self.rpki_validate(p3, prefix),
-                });
+                return Some((LeakType::ValleyFreeViolation, p2, p3));
             }
         }
 
@@ -1464,25 +1817,23 @@ impl Classifier {
         for i in 0..path.len() - 2 {
             let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
             if p1 == p3 && p1 != p2 {
-                return Some(LeakDetail {
-                    leak_type: LeakType::Hairpin,
-                    leaker_asn: p2,
-                    victim_asn: p1,
-                    leaker_as_name: self.get_as_name(p2).unwrap_or_default(),
-                    victim_as_name: self.get_as_name(p1).unwrap_or_default(),
-                    leaker_rpki_status: self.rpki_validate(p2, prefix),
-                    victim_rpki_status: self.rpki_validate(p1, prefix),
-                });
+                return Some((LeakType::Hairpin, p2, p1));
             }
         }
 
         None
     }
 
+    #[inline]
     fn is_ddos_mitigation(&self, ctx: &MessageContext) -> bool {
-        for comm in ctx.comm_str.split_whitespace() {
-            if comm == "65535:666" || comm.ends_with(":666") {
-                return true;
+        if ctx.is_ddos_community {
+            return true;
+        }
+        if !ctx.comm_str.is_empty() {
+            for comm in ctx.comm_str.split_whitespace() {
+                if comm == "65535:666" || comm.ends_with(":666") {
+                    return true;
+                }
             }
         }
         false
@@ -1492,12 +1843,14 @@ impl Classifier {
             return true;
         }
 
-        let bgpkit_guard = self.bgpkit.read();
-        if let Some(ref bgpkit) = *bgpkit_guard
-            && let Ok(are_siblings) = bgpkit.asinfo_are_siblings(asn1, asn2)
-            && are_siblings
         {
-            return true;
+            let bgpkit_guard = self.bgpkit.read();
+            if let Some(ref bgpkit) = *bgpkit_guard
+                && let Ok(are_siblings) = bgpkit.asinfo_are_siblings(asn1, asn2)
+                && are_siblings
+            {
+                return true;
+            }
         }
 
         if let (Some(o1), Some(o2)) = (self.get_as_org(asn1), self.get_as_org(asn2))
@@ -1524,16 +1877,14 @@ impl Classifier {
         false
     }
 
-    fn is_tier1(&self, asn: u32) -> bool {
-        let bgpkit_guard = self.bgpkit.read();
-        if let Some(ref bgpkit) = *bgpkit_guard
-            && let Ok(Some(info)) = bgpkit.asinfo_get(asn)
-            && let Some(hegemony) = info.hegemony
-            && (hegemony.ipv4 > 0.05 || hegemony.ipv6 > 0.05)
-        {
-            return true;
+    #[inline]
+    fn get_as_flags(&self, asn: u32) -> u8 {
+        if let Some(flags) = self.bgpkit_cache.as_flags.get(&asn) {
+            return *flags;
         }
-        matches!(
+
+        let mut flags = 0u8;
+        if matches!(
             asn,
             174 | 209
                 | 701
@@ -1552,29 +1903,49 @@ impl Classifier {
                 | 6762
                 | 7018
                 | 12956
-        )
-    }
-
-    fn is_large_network(&self, asn: u32) -> bool {
-        let bgpkit_guard = self.bgpkit.read();
-        if let Some(ref bgpkit) = *bgpkit_guard
-            && let Ok(Some(info)) = bgpkit.asinfo_get(asn)
-        {
-            if let Some(pop) = info.population
-                && (pop.percent_global > 0.01 || pop.user_count > 10_000_000)
-            {
-                return true;
-            }
-            if let Some(hegemony) = info.hegemony
-                && (hegemony.ipv4 > 0.01 || hegemony.ipv6 > 0.01)
-            {
-                return true;
-            }
+        ) {
+            flags |= AS_FLAG_TIER1;
         }
-        matches!(
+        if matches!(
             asn,
             15169 | 16509 | 8075 | 13335 | 20940 | 14618 | 32934 | 16276
-        )
+        ) {
+            flags |= AS_FLAG_LARGE;
+        }
+
+        let has_bgpkit = {
+            let bgpkit_guard = self.bgpkit.read();
+            if let Some(ref bgpkit) = *bgpkit_guard {
+                if let Ok(Some(info)) = bgpkit.asinfo_get(asn) {
+                    if let Some(hegemony) = info.hegemony {
+                        if hegemony.ipv4 > 0.05 || hegemony.ipv6 > 0.05 {
+                            flags |= AS_FLAG_TIER1;
+                        }
+                        if hegemony.ipv4 > 0.01 || hegemony.ipv6 > 0.01 {
+                            flags |= AS_FLAG_LARGE;
+                        }
+                    }
+                    if let Some(pop) = info.population
+                        && (pop.percent_global > 0.01 || pop.user_count > 10_000_000)
+                    {
+                        flags |= AS_FLAG_LARGE;
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        };
+
+        if has_bgpkit {
+            self.bgpkit_cache.as_flags.insert(asn, flags);
+        }
+        flags
+    }
+
+    #[inline]
+    fn is_tier1(&self, asn: u32) -> bool {
+        (self.get_as_flags(asn) & AS_FLAG_TIER1) != 0
     }
 
     pub fn get_as_name(&self, asn: u32) -> Option<String> {
@@ -1639,18 +2010,11 @@ impl Classifier {
     }
 
     pub fn clear_cache(&self) {
+        self.bgpkit_version.fetch_add(1, Ordering::Relaxed);
         self.bgpkit_cache.as2org.clear();
         self.bgpkit_cache.as2name.clear();
+        self.bgpkit_cache.as_flags.clear();
         self.bgpkit_cache.rpki_cache.clear();
-    }
-
-    fn parse_path(&self, path_str: &str) -> Vec<u32> {
-        let mut path: Vec<u32> = path_str
-            .split_whitespace()
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        path.dedup();
-        path
     }
 
     fn rpki_validate(&self, asn: u32, prefix: &str) -> i32 {
@@ -1677,26 +2041,13 @@ impl Classifier {
 
     pub fn check_outage(&self, prefix: &str, now: i64) -> Option<PendingEvent> {
         let shard = self.get_shard(prefix);
-        let mut state_opt = None;
-        {
-            let mut states = shard.lock();
-            if let Some(s) = states.get(prefix) {
-                state_opt = Some(s.clone());
-            }
-        }
-
-        let mut state = state_opt?;
+        let mut states = shard.lock();
+        let state = states.get_mut(prefix)?;
 
         if let Some(fw_ts) = state.fully_withdrawn_ts
             && now - fw_ts >= 10
             && state.classified_type != ClassificationType::Outage
         {
-            state.classified_type = ClassificationType::Outage;
-            state.classified_time_ts = now;
-            if state.active_incident_id.is_none() {
-                state.active_incident_id = Some(uuid::Uuid::new_v4().to_string().into());
-            }
-
             let resolved_asn = if state.last_origin_asn != 0 {
                 state.last_origin_asn
             } else {
@@ -1707,51 +2058,67 @@ impl Classifier {
                 return None;
             }
 
-            let s = self.aggregate_recent_buckets(&mut state, now, resolved_asn);
+            state.classified_type = ClassificationType::Outage;
+            state.classified_time_ts = now;
+            if state.active_incident_id.is_none() {
+                state.active_incident_id = Some(uuid::Uuid::new_v4().to_string().into());
+            }
+
+            let s = self.aggregate_recent_buckets(state, now);
+            let active_hosts = count_unique_hosts(&state.peer_last_attrs, now, true);
+            let incident_id = state
+                .active_incident_id
+                .as_ref()
+                .map(|s: &SharedStr| s.to_string());
+            let historical_asn = state.historical_origin_asn;
+            let lat = state.lat;
+            let lon = state.lon;
+            let city = state.city.as_ref().map(|s: &SharedStr| s.to_string());
+            let country = state.country.as_ref().map(|s: &SharedStr| s.to_string());
+            let last_update_ts = state.last_update_ts;
+            let c_type = state.classified_type as i32;
+
+            let db_json = if self.state_db.is_some() {
+                serde_json::to_string(&*state).ok()
+            } else {
+                None
+            };
+
+            drop(states);
+
+            if let Some(ref db) = self.state_db
+                && let Some(data) = db_json
+            {
+                db.upsert_prefix_state(prefix, &data, last_update_ts, c_type, resolved_asn);
+            }
 
             let event = PendingEvent {
                 prefix: prefix.to_string(),
+                prefix_net: IpNet::from_str(prefix).ok(),
                 asn: resolved_asn,
                 as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
                 peer_ip: "synthetic".to_string(),
-                historical_asn: state.historical_origin_asn,
+                historical_asn,
                 timestamp: now,
                 classification_type: ClassificationType::Outage,
                 old_classification: ClassificationType::None,
-                incident_id: state
-                    .active_incident_id
-                    .as_ref()
-                    .map(|s: &SharedStr| s.to_string()),
+                incident_id,
                 incident_start_time: now,
                 leak_detail: None,
                 anomaly_details: Some(AnomalyDetails {
-                    num_collectors: s.unique_hosts.len(),
-                    num_peers: s.withdrawn_peers.len(),
+                    num_collectors: active_hosts,
+                    num_peers: s.withdrawn_peers_count,
                     num_withdrawals: s.total_with,
                     ..Default::default()
                 }),
                 source: "timer".to_string(),
-                lat: state.lat,
-                lon: state.lon,
-                city: state.city.as_ref().map(|s: &SharedStr| s.to_string()),
-                country: state.country.as_ref().map(|s: &SharedStr| s.to_string()),
+                lat,
+                lon,
+                city,
+                country,
                 num_flaps: 0,
             };
 
-            if let Some(ref db) = self.state_db
-                && let Ok(data) = serde_json::to_string(&state)
-            {
-                db.upsert_prefix_state(
-                    prefix,
-                    &data,
-                    state.last_update_ts,
-                    state.classified_type as i32,
-                    resolved_asn,
-                );
-            }
-
-            let mut states = shard.lock();
-            states.put(prefix.to_string(), state);
             return Some(event);
         }
         None
@@ -1777,13 +2144,21 @@ mod tests {
             now,
             host: host.to_string().into(),
             peer: peer.to_string().into(),
+            session_key: format!("{}:{}", host, peer).into(),
             is_withdrawal,
             path_str: if is_withdrawal {
                 String::new().into()
             } else {
                 format!("1 2 {}", origin_asn).into()
             },
+            raw_path: if is_withdrawal {
+                Vec::new()
+            } else {
+                vec![1, 2, origin_asn]
+            },
             comm_str: String::new().into(),
+            is_ddos_community: false,
+            prefix_net: None,
             origin_asn: if is_withdrawal { 0 } else { origin_asn },
             path_len: if is_withdrawal { 0 } else { 3 },
             source: "test".to_string(),
@@ -2073,9 +2448,13 @@ mod tests {
             now: 1020,
             host: "h1".to_string().into(),
             peer: "p1".to_string().into(),
+            session_key: "h1:p1".to_string().into(),
             is_withdrawal: false,
             path_str: "1 2 400".to_string().into(),
+            raw_path: vec![1, 2, 400],
             comm_str: "65535:666".to_string().into(),
+            is_ddos_community: true,
+            prefix_net: None,
             origin_asn: 400,
             path_len: 3,
             source: "test".to_string(),
@@ -2105,5 +2484,89 @@ mod tests {
             res_ddos.unwrap().classification_type,
             ClassificationType::Discovery
         );
+    }
+
+    #[test]
+    fn test_disk_trie_lpm_v4_and_v6() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let sled_db = sled::open(temp_dir.path().join("lpm_sled")).unwrap();
+        let tree = sled_db.open_tree("seen").unwrap();
+        let trie = DiskTrie::new(tree);
+
+        // Insert nested IPv4 prefixes including /0, /8, /16, /24, /32
+        trie.insert(IpNet::from_str("0.0.0.0/0").unwrap(), &1u32.to_be_bytes())
+            .unwrap();
+        trie.insert(IpNet::from_str("10.0.0.0/8").unwrap(), &2u32.to_be_bytes())
+            .unwrap();
+        trie.insert(
+            IpNet::from_str("10.20.0.0/16").unwrap(),
+            &3u32.to_be_bytes(),
+        )
+        .unwrap();
+        trie.insert(
+            IpNet::from_str("10.20.30.0/24").unwrap(),
+            &4u32.to_be_bytes(),
+        )
+        .unwrap();
+        trie.insert(
+            IpNet::from_str("10.20.30.0/25").unwrap(),
+            &5u32.to_be_bytes(),
+        )
+        .unwrap();
+        trie.insert(
+            IpNet::from_str("255.255.255.255/32").unwrap(),
+            &6u32.to_be_bytes(),
+        )
+        .unwrap();
+
+        let check_v4 = |ip: &str, expected: Option<(u8, u32)>| {
+            let addr: std::net::Ipv4Addr = ip.parse().unwrap();
+            let got = trie
+                .lookup_lpm_v4(addr)
+                .unwrap()
+                .map(|(l, v)| (l, u32::from_be_bytes(v.try_into().unwrap())));
+            assert_eq!(got, expected, "v4 LPM mismatch for {}", ip);
+        };
+
+        check_v4("0.0.0.0", Some((0, 1)));
+        check_v4("8.8.8.8", Some((0, 1)));
+        check_v4("10.1.2.3", Some((8, 2)));
+        check_v4("10.20.1.1", Some((16, 3)));
+        check_v4("10.20.30.200", Some((24, 4)));
+        check_v4("10.20.30.0", Some((25, 5)));
+        check_v4("10.20.30.1", Some((25, 5)));
+        check_v4("255.255.255.255", Some((32, 6)));
+
+        // Insert nested IPv6 prefixes
+        trie.insert(
+            IpNet::from_str("2001:db8::/32").unwrap(),
+            &10u32.to_be_bytes(),
+        )
+        .unwrap();
+        trie.insert(
+            IpNet::from_str("2001:db8:1234::/48").unwrap(),
+            &20u32.to_be_bytes(),
+        )
+        .unwrap();
+        trie.insert(
+            IpNet::from_str("2001:db8:1234::/64").unwrap(),
+            &30u32.to_be_bytes(),
+        )
+        .unwrap();
+
+        let check_v6 = |ip: &str, expected: Option<(u8, u32)>| {
+            let addr: std::net::Ipv6Addr = ip.parse().unwrap();
+            let got = trie
+                .lookup_lpm_v6(addr)
+                .unwrap()
+                .map(|(l, v)| (l, u32::from_be_bytes(v.try_into().unwrap())));
+            assert_eq!(got, expected, "v6 LPM mismatch for {}", ip);
+        };
+
+        check_v6("2606:4700::", None);
+        check_v6("2001:db8:9999::1", Some((32, 10)));
+        check_v6("2001:db8:1234:5678::1", Some((48, 20)));
+        check_v6("2001:db8:1234::", Some((64, 30)));
+        check_v6("2001:db8:1234::abcd", Some((64, 30)));
     }
 }

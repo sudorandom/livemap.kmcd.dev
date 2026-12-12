@@ -38,8 +38,8 @@ impl CumulativeStats {
         if now > last {
             let diff = now - last;
             if diff >= 60 {
-                for i in 0..60 {
-                    self.rate_buckets[i].store(0, Ordering::Relaxed);
+                for bucket in &self.rate_buckets {
+                    bucket.store(0, Ordering::Relaxed);
                 }
             } else {
                 for t in (last + 1)..=now {

@@ -1,86 +1,66 @@
 # livemap.kmcd.dev
 
-A high-performance, real-time BGP visualization platform. This project visualizes the global "heartbeat" of the internet by processing thousands of BGP updates per second and rendering them as a fluid, interactive map.
-
-[**Download the Latest Release**](https://github.com/sudorandom/livemap.kmcd.dev/releases/latest)
+A real-time BGP visualization platform designed for 1080p and 4K live streaming. It ingests thousands of global BGP updates per second in Rust and renders them over an elevation and bathymetry Mollweide map in a GPU-accelerated WebGL2 frontend over gRPC-Web.
 
 ## Architecture
 
-This project uses a hybrid architecture to achieve maximum performance and stability:
+- **Collector (`src/` - Rust):** Consumes live BGP streams from RIPE RIS Live (WebSocket) and RouteViews (Kafka), runs real-time anomaly classification, RPKI validation, and Cloudflare Radar outage polling, and serves both native gRPC and gRPC-Web (with CORS) on port `50051`.
+- **Live Stream Viewer (`viewer/` - Vite + React + TypeScript + WebGL2):** Non-interactive broadcast display connecting via gRPC-Web (`@connectrpc/connect-web`). Renders real-time land topography, ocean bathymetry, a solar day/night terminator, submarine cables from `map.kmcd.dev`, up to 32,768 GPU-instanced additive pulses in a single draw call, and separable optical bloom.
+- **Guide Site (`web/` - Astro):** Companion interactive BGP explainer and report card at `bgp.kmcd.dev`.
 
-- **Collector (Rust):** A high-throughput backend that consumes BGP data from RIS Live (WebSocket) and RouteViews (Kafka). It performs real-time classification, RPKI validation, and anomaly detection using the `bgpkit` ecosystem.
-- **Viewer (Go):** A 60fps, GPU-accelerated desktop application built with the **Ebitengine** 2D game engine. It communicates with the collector via gRPC to provide a fluid, real-time visualization of global routing events.
+## Key Features
 
-## Features
+- **Land Elevation & Ocean Bathymetry:** Per-pixel analytical inverse Mollweide projection with real-time directional hillshading, hypsometric elevation ramps, ocean depth contours, and a live solar day/night terminator.
+- **Submarine Cable Network:** 609 active fiber-optic submarine cables and 1,780 landing points from `data.map.kmcd.dev/all_cables.json` rendered directly in WebGL2.
+- **Real-Time Anomaly & Outage Tracking:** Detects Hijacks, Route Leaks, Outages, Link Flaps, Path Hunting, and DDoS Mitigation, paired with direct Cloudflare Radar outage polling and on-map beacons.
+- **Dual-Protocol RPKI Telemetry:** Live IPv4 and IPv6 RPKI validation meters plus rolling convergence rate sparklines and Tier-1 upstream transit insights.
+- **Jitter Smoothing & Sleep Recovery:** Desynchronized smoothing queue absorbs network bursts and recovers cleanly from sleep or tab throttling.
 
-- **Real-Time Visualization:** Every BGP announcement or withdrawal is rendered as a pulse of light on a global map.
-- **Advanced Classification:** Detects Hijacks, Route Leaks, Outages, Bogons, and DDoS Mitigation events in near real-time.
-- **Dual-Protocol RPKI:** A dedicated dashboard visualizing the cryptographic health of both IPv4 and IPv6 routing.
-- **Jitter Smoothing:** A 10-second desynchronized smoothing buffer ensures a fluid visual flow even during network stalls.
-- **Resilient Recovery:** Intelligent "time-jump" detection allows the application to recover instantly from system sleep or hibernation.
+## Running Locally
 
-## Data Sources
-
-The BGP analysis leverages the **bgpkit** ecosystem heavily:
-- **RIS Live**: Streaming BGP messages from RIPE RIS Live.
-- **RouteViews**: BMP messages from RouteViews Kafka streams.
-- **Authoritative Data**: RPKI validation, AS-to-Org mappings, and ASN metadata via `bgpkit-commons`.
-
-## Building from Source
-
-To build optimized production binaries for both components:
+Tools (`rust`, `node`, `pnpm`, `buf`, `just`) are managed via `mise`:
 
 ```bash
-# Build the Collector (Rust)
-cargo build --release
-
-# Build the Viewer (Go)
-go build -o bgp-viewer ./cmd/bgp-viewer/
-```
-
-## Running the Project
-
-### 1. Start the Collector (Backend)
-The collector handles all BGP stream ingestion and data processing. It requires a MaxMind GeoIP database (MMDB) to map BGP updates to geographical coordinates.
-
-```bash
-./target/release/bgp-collector --mmdb ./assets/dbip-city-lite-2026-03.mmdb --listen 127.0.0.1:50051
-```
-*Note: You can specify multiple MMDB files by repeating the `--mmdb` flag.*
-
-### 2. Start the Viewer (Frontend)
-The viewer connects to the collector via gRPC and renders the visualization.
-
-```bash
-./bgp-viewer
-```
-
-The viewer supports several CLI arguments for customization:
-- `--width`: Render width (default: 1920)
-- `--height`: Render height (default: 1080)
-- `--scale`: Map scale factor (default: 380.0)
-- `--tps`: Ticks per second (default: 30)
-- `--hide-ui`: Start with UI hidden
-- `--minimal-ui`: Start with minimal UI
-
-## Local Development
-
-For development, tools are managed via `mise`. This will install the required versions of Rust, Go, and other build tools.
-
-```bash
-# Install dependencies
 mise install
-
-# Run full project check (lint, fmt, test)
-just check
+just viewer-install
 ```
 
-You can use `just` to run the project in development mode:
+### 1. Start the Collector (Rust)
 
 ```bash
-# Start the Collector
+# Basic local run
 just collector
 
-# Start the Viewer
+# With Cloudflare Radar outages enabled
+CLOUDFLARE_API_TOKEN=your_token just collector
+```
+
+The collector listens on `127.0.0.1:50051` for both native gRPC and gRPC-Web. Use `--cors-origin` to restrict browser origins in production.
+
+### 2. Start the Broadcast Viewer (WebGL2)
+
+```bash
 just viewer
+```
+
+Open `http://localhost:5173/` (or add as an OBS Browser Source at `1920x1080` or `3840x2160`).
+
+### OBS Browser Source Parameters
+
+- `?endpoint=http://127.0.0.1:50051` - gRPC-Web backend URL
+- `?demo=1` - Offline simulation stream for layout tuning
+- `?tour=auto` - Periodic regional camera flyovers (`?tour=smart` glides to major new alerts)
+- `?region=eu` - Pin a regional zoom (`na`, `sa`, `eu`, `apac`)
+- `?hideUi=1` / `?minimalUi=1` - Hide or simplify HUD overlays
+- `?solar=0` - Disable the live day/night solar terminator
+
+### Producer Hotkeys
+
+`M` Minimal HUD | `H` Hide HUD | `T` Toggle Regional Tour | `N` Next Region | `E` Cycle Elevation Preset | `C` Cycle Submarine Cables | `S` Toggle Solar Terminator | `D` Toggle Demo Simulation
+
+## Development Checks
+
+```bash
+just check
+just test
 ```

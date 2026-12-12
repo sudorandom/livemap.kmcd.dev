@@ -38,6 +38,8 @@ fn test_window_entry_creation() {
     let entry = WindowEntry {
         ts: 100,
         prefix: Arc::new("192.168.1.0/24".to_string()),
+        ipv4_ips: 256,
+        is_ipv6: false,
         city: Some(Arc::new("Tokyo".to_string())),
         country: Some(Arc::new("JP".to_string())),
         asn: 4444,

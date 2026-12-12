@@ -105,6 +105,7 @@ impl Db {
                  );
                  CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
                  CREATE INDEX IF NOT EXISTS idx_events_asn_ts ON events(asn, ts);
+                 CREATE INDEX IF NOT EXISTS idx_events_type_ts_asn ON events(event_type, ts, asn);
                  CREATE INDEX IF NOT EXISTS idx_prefix_state_type ON prefix_state(classified_type);
                  CREATE INDEX IF NOT EXISTS idx_prefix_state_asn ON prefix_state(origin_asn);
                  CREATE INDEX IF NOT EXISTS idx_prefix_state_stats ON prefix_state(classified_type, origin_asn, prefix);
@@ -161,15 +162,41 @@ impl Db {
         tokio::spawn(async move {
             let mut buffer = Vec::with_capacity(2000);
             let mut interval = tokio::time::interval(Duration::from_millis(100));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
+                let mut closed = false;
+                let mut ticked = false;
                 tokio::select! {
-                    Some(op) = write_rx.recv() => {
-                        buffer.push(op);
-                        if buffer.len() >= 2000 { Self::flush_buffer(&pool_clone, seen_db.as_ref(), &mut buffer); }
+                    msg = write_rx.recv() => {
+                        match msg {
+                            Some(op) => {
+                                buffer.push(op);
+                                while buffer.len() < 2000 {
+                                    match write_rx.try_recv() {
+                                        Ok(next_op) => buffer.push(next_op),
+                                        Err(_) => break,
+                                    }
+                                }
+                            }
+                            None => closed = true,
+                        }
                     }
                     _ = interval.tick() => {
-                        if !buffer.is_empty() { Self::flush_buffer(&pool_clone, seen_db.as_ref(), &mut buffer); }
+                        ticked = true;
                     }
+                }
+
+                if (buffer.len() >= 2000 || ticked || closed) && !buffer.is_empty() {
+                    let to_flush = std::mem::replace(&mut buffer, Vec::with_capacity(2000));
+                    let p = pool_clone.clone();
+                    let s = seen_db.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        Self::flush_buffer(&p, s.as_ref(), to_flush);
+                    })
+                    .await;
+                }
+                if closed {
+                    break;
                 }
             }
         });
@@ -180,57 +207,137 @@ impl Db {
     fn flush_buffer(
         pool: &Pool<SqliteConnectionManager>,
         seen_db: Option<&crate::classifier::DiskTrie>,
-        buffer: &mut Vec<DbWriteOp>,
+        buffer: Vec<DbWriteOp>,
     ) {
+        enum PrefixFinalOp {
+            Upsert {
+                state_json: String,
+                ts: i64,
+                c_type: i32,
+                asn: u32,
+            },
+            Delete,
+        }
+
+        // Coalesce duplicate per-prefix state ops and seen writes within the batch
+        let mut prefix_ops: HashMap<String, PrefixFinalOp> = HashMap::new();
+        let mut seen_ops: HashMap<IpNet, u32> = HashMap::new();
+        let mut events: Vec<(String, u32, i32, i64)> = Vec::new();
+        let mut alerts: Vec<(String, Alert)> = Vec::new();
+
+        for op in buffer {
+            match op {
+                DbWriteOp::Upsert {
+                    prefix,
+                    state_json,
+                    ts,
+                    c_type,
+                    asn,
+                } => {
+                    prefix_ops.insert(
+                        prefix,
+                        PrefixFinalOp::Upsert {
+                            state_json,
+                            ts,
+                            c_type,
+                            asn,
+                        },
+                    );
+                }
+                DbWriteOp::Delete(prefix) => {
+                    prefix_ops.insert(prefix, PrefixFinalOp::Delete);
+                }
+                DbWriteOp::Seen { prefix, asn } => {
+                    seen_ops.insert(prefix, asn);
+                }
+                DbWriteOp::RecordEvent {
+                    prefix,
+                    asn,
+                    event_type,
+                    ts,
+                } => {
+                    events.push((prefix, asn, event_type, ts));
+                }
+                DbWriteOp::RecordAlert { id, alert } => {
+                    alerts.push((id, alert));
+                }
+            }
+        }
+
+        if let Some(s) = seen_db {
+            for (prefix, asn) in seen_ops {
+                let _ = s.insert(prefix, &asn.to_be_bytes());
+            }
+        }
+
+        if prefix_ops.is_empty() && events.is_empty() && alerts.is_empty() {
+            return;
+        }
+
         if let Ok(mut conn) = pool.get()
             && let Ok(tx) = conn.transaction()
         {
-            for op in buffer.drain(..) {
-                match op {
-                    DbWriteOp::Upsert {
-                        prefix,
-                        state_json,
-                        ts,
-                        c_type,
-                        asn,
-                    } => {
-                        let _ = tx.execute(
-                                "INSERT INTO prefix_state (prefix, state, last_update_ts, classified_type, origin_asn) VALUES (?1, ?2, ?3, ?4, ?5)
-                                 ON CONFLICT(prefix) DO UPDATE SET state=excluded.state, last_update_ts=excluded.last_update_ts, classified_type=excluded.classified_type, origin_asn=excluded.origin_asn",
-                                params![prefix, state_json, ts, c_type, asn],
-                            );
-                    }
-                    DbWriteOp::Delete(prefix) => {
-                        let _ = tx.execute("DELETE FROM prefix_state WHERE prefix = ?1", [prefix]);
-                    }
-                    DbWriteOp::Seen { prefix, asn } => {
-                        if let Some(s) = seen_db {
-                            let _ = s.insert(prefix, &asn.to_be_bytes());
+            if !prefix_ops.is_empty() {
+                let mut upsert_stmt = tx.prepare_cached(
+                    "INSERT INTO prefix_state (prefix, state, last_update_ts, classified_type, origin_asn) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(prefix) DO UPDATE SET state=excluded.state, last_update_ts=excluded.last_update_ts, classified_type=excluded.classified_type, origin_asn=excluded.origin_asn",
+                );
+                let mut delete_stmt =
+                    tx.prepare_cached("DELETE FROM prefix_state WHERE prefix = ?1");
+
+                for (prefix, op) in prefix_ops {
+                    match op {
+                        PrefixFinalOp::Upsert {
+                            state_json,
+                            ts,
+                            c_type,
+                            asn,
+                        } => {
+                            if let Ok(ref mut stmt) = upsert_stmt {
+                                let _ = stmt.execute(params![prefix, state_json, ts, c_type, asn]);
+                            }
                         }
-                    }
-                    DbWriteOp::RecordEvent {
-                        prefix,
-                        asn,
-                        event_type,
-                        ts,
-                    } => {
-                        let _ = tx.execute(
-                            "INSERT INTO events (prefix, asn, event_type, ts) VALUES (?1, ?2, ?3, ?4)",
-                            params![prefix, asn, event_type, ts],
-                        );
-                    }
-                    DbWriteOp::RecordAlert { id, alert } => {
-                        let mut buf = Vec::new();
-                        if alert.encode(&mut buf).is_ok() {
-                            let _ = tx.execute(
-                                "INSERT INTO recent_alerts (id, alert_type, classification, timestamp, anomaly_score, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                                 ON CONFLICT(id) DO UPDATE SET timestamp=excluded.timestamp, anomaly_score=excluded.anomaly_score, data=excluded.data WHERE excluded.anomaly_score > recent_alerts.anomaly_score",
-                                params![id, alert.alert_type, alert.classification, alert.timestamp, alert.anomaly_score, buf],
-                            );
+                        PrefixFinalOp::Delete => {
+                            if let Ok(ref mut stmt) = delete_stmt {
+                                let _ = stmt.execute([prefix]);
+                            }
                         }
                     }
                 }
             }
+
+            if !events.is_empty()
+                && let Ok(mut event_stmt) = tx.prepare_cached(
+                    "INSERT INTO events (prefix, asn, event_type, ts) VALUES (?1, ?2, ?3, ?4)",
+                )
+            {
+                for (prefix, asn, event_type, ts) in events {
+                    let _ = event_stmt.execute(params![prefix, asn, event_type, ts]);
+                }
+            }
+
+            if !alerts.is_empty()
+                && let Ok(mut alert_stmt) = tx.prepare_cached(
+                    "INSERT INTO recent_alerts (id, alert_type, classification, timestamp, anomaly_score, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(id) DO UPDATE SET timestamp=excluded.timestamp, anomaly_score=excluded.anomaly_score, data=excluded.data WHERE excluded.anomaly_score > recent_alerts.anomaly_score",
+                )
+            {
+                let mut buf = Vec::new();
+                for (id, alert) in alerts {
+                    buf.clear();
+                    if alert.encode(&mut buf).is_ok() {
+                        let _ = alert_stmt.execute(params![
+                            id,
+                            alert.alert_type,
+                            alert.classification,
+                            alert.timestamp,
+                            alert.anomaly_score,
+                            buf
+                        ]);
+                    }
+                }
+            }
+
             let _ = tx.commit();
         }
     }
@@ -332,18 +439,56 @@ impl Db {
             ipv6_prefix_count: 0,
         };
         if let Ok(conn) = self.pool.get() {
-            if let Ok(mut stmt) = conn.prepare_cached("SELECT count(DISTINCT origin_asn) FILTER (WHERE origin_asn != 0) FROM prefix_state") { counts.asn_count = stmt.query_row([], |row| row.get(0)).unwrap_or(0); }
-            if let Ok(mut stmt) = conn.prepare_cached("SELECT count(*) FROM prefix_state") {
-                counts.prefix_count = stmt.query_row([], |row| row.get(0)).unwrap_or(0);
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT count(DISTINCT origin_asn) FILTER (WHERE origin_asn != 0) FROM prefix_state",
+            ) {
+                counts.asn_count = stmt.query_row([], |row| row.get(0)).unwrap_or(0);
             }
-            if let Ok(mut stmt) = conn
-                .prepare_cached("SELECT count(*) FROM prefix_state WHERE instr(prefix, ':') = 0")
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT count(*), count(CASE WHEN instr(prefix, ':') = 0 THEN 1 END) FROM prefix_state",
+            ) && let Ok((total, ipv4)) =
+                stmt.query_row([], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)))
             {
-                counts.ipv4_prefix_count = stmt.query_row([], |row| row.get(0)).unwrap_or(0);
+                counts.prefix_count = total;
+                counts.ipv4_prefix_count = ipv4;
+                counts.ipv6_prefix_count = total.saturating_sub(ipv4);
             }
-            counts.ipv6_prefix_count = counts.prefix_count - counts.ipv4_prefix_count;
         }
         counts
+    }
+
+    pub fn get_summary_db_stats(
+        &self,
+    ) -> (
+        GlobalCounts,
+        HashMap<ClassificationType, ClassificationStats>,
+    ) {
+        let class_stats = self.get_classification_stats();
+        let mut prefix_count = 0u32;
+        let mut ipv4_prefix_count = 0u32;
+        let mut ipv6_prefix_count = 0u32;
+        for st in class_stats.values() {
+            prefix_count += st.total_prefixes;
+            ipv4_prefix_count += st.ipv4_prefixes;
+            ipv6_prefix_count += st.ipv6_prefixes;
+        }
+        let mut asn_count = 0u32;
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT count(DISTINCT origin_asn) FILTER (WHERE origin_asn != 0) FROM prefix_state",
+            )
+        {
+            asn_count = stmt.query_row([], |row| row.get(0)).unwrap_or(0);
+        }
+        (
+            GlobalCounts {
+                asn_count,
+                prefix_count,
+                ipv4_prefix_count,
+                ipv6_prefix_count,
+            },
+            class_stats,
+        )
     }
 
     pub fn get_flappiest_asns(&self, limit: u32) -> Vec<FlappyNetwork> {
@@ -378,44 +523,52 @@ impl Db {
             let now = chrono::Utc::now().timestamp();
             let day_ago = now - 86400;
 
-            // Find the top 5 origin ASNs with the most flap events in the last 24 hours
+            // Step 1: Find top 5 origin ASNs with the most flap events in the last 24 hours
+            let mut top_asns: Vec<(u32, u32)> = Vec::with_capacity(5);
             let query = "
-                SELECT 
-                    asn, 
-                    (SELECT prefix FROM events e2 WHERE e2.asn = e1.asn AND e2.event_type = 6 AND e2.ts >= ?1 GROUP BY prefix ORDER BY count(*) DESC LIMIT 1) as main_prefix,
-                    count(*) as c 
-                FROM events e1 
-                WHERE event_type = 6 AND ts >= ?1 
-                GROUP BY asn 
+                SELECT asn, count(*) as c
+                FROM events
+                WHERE event_type = 6 AND ts >= ?1
+                GROUP BY asn
                 HAVING c >= 5
-                ORDER BY c DESC 
+                ORDER BY c DESC
                 LIMIT 5";
-            if let Ok(mut stmt) = conn.prepare_cached(query) {
-                if let Ok(mut rows) = stmt.query([day_ago]) {
-                    while let Ok(Some(row)) = rows.next() {
-                        let asn: u32 = row.get(0).unwrap_or(0);
-                        let prefix: String = row.get(1).unwrap_or_default();
-                        let flap_count: u32 = row.get(2).unwrap_or(0);
-
-                        let mut event_rate = 0.0;
-                        let window_start = now - 300;
-                        if let Ok(mut rate_stmt) = conn.prepare_cached("SELECT count(*) FROM prefix_state WHERE origin_asn = ?1 AND last_update_ts >= ?2") {
-                            if let Ok(mut r_rows) = rate_stmt.query([asn as i64, window_start]) {
-                                if let Ok(Some(r_row)) = r_rows.next() {
-                                    let updates_in_5m: i64 = r_row.get(0).unwrap_or(0);
-                                    event_rate = (updates_in_5m as f32) / 300.0;
-                                }
-                            }
-                        }
-
-                        flappiest_networks.push(FlappyNetwork {
-                            asn,
-                            prefix,
-                            flap_count,
-                            event_rate,
-                        });
-                    }
+            if let Ok(mut stmt) = conn.prepare_cached(query)
+                && let Ok(mut rows) = stmt.query([day_ago])
+            {
+                while let Ok(Some(row)) = rows.next() {
+                    let asn: u32 = row.get(0).unwrap_or(0);
+                    let flap_count: u32 = row.get(1).unwrap_or(0);
+                    top_asns.push((asn, flap_count));
                 }
+            }
+
+            // Step 2: Only resolve main_prefix and 5m rate for those top 5 ASNs
+            let window_start = now - 300;
+            for (asn, flap_count) in top_asns {
+                let prefix: String = conn
+                    .prepare_cached(
+                        "SELECT prefix FROM events WHERE asn = ?1 AND event_type = 6 AND ts >= ?2 GROUP BY prefix ORDER BY count(*) DESC LIMIT 1",
+                    )
+                    .ok()
+                    .and_then(|mut s| s.query_row(params![asn as i64, day_ago], |r| r.get(0)).ok())
+                    .unwrap_or_default();
+
+                let mut event_rate = 0.0;
+                if let Ok(mut rate_stmt) = conn.prepare_cached(
+                    "SELECT count(*) FROM prefix_state WHERE origin_asn = ?1 AND last_update_ts >= ?2",
+                ) && let Ok(updates_in_5m) =
+                    rate_stmt.query_row([asn as i64, window_start], |r| r.get::<_, i64>(0))
+                {
+                    event_rate = (updates_in_5m as f32) / 300.0;
+                }
+
+                flappiest_networks.push(FlappyNetwork {
+                    asn,
+                    prefix,
+                    flap_count,
+                    event_rate,
+                });
             }
         }
         TopStats { flappiest_networks }
@@ -587,5 +740,46 @@ mod tests {
         // asn_count should ignore 0, and count DISTINCT non-zero ASNs
         assert_eq!(counts.asn_count, 1);
         assert_eq!(counts.prefix_count, 3);
+    }
+
+    #[tokio::test]
+    async fn test_flush_buffer_coalesces_prefix_ops() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("coalesce.db");
+        let db = Db::new(path.to_str().unwrap(), None);
+
+        let batch = vec![
+            DbWriteOp::Upsert {
+                prefix: "1.1.1.0/24".to_string(),
+                state_json: "{\"v\":1}".to_string(),
+                ts: 100,
+                c_type: 1,
+                asn: 100,
+            },
+            DbWriteOp::Upsert {
+                prefix: "1.1.1.0/24".to_string(),
+                state_json: "{\"v\":2}".to_string(),
+                ts: 200,
+                c_type: 2,
+                asn: 200,
+            },
+            DbWriteOp::Upsert {
+                prefix: "2.2.2.0/24".to_string(),
+                state_json: "{\"v\":1}".to_string(),
+                ts: 100,
+                c_type: 1,
+                asn: 300,
+            },
+            DbWriteOp::Delete("2.2.2.0/24".to_string()),
+        ];
+
+        Db::flush_buffer(&db.get_pool(), None, batch);
+
+        assert_eq!(
+            db.get_prefix_state("1.1.1.0/24").as_deref(),
+            Some("{\"v\":2}")
+        );
+        assert_eq!(db.get_prefix_state("2.2.2.0/24"), None);
     }
 }

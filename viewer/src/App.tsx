@@ -1,0 +1,378 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BroadcastGlobalStats, BroadcastTitleBadge } from './components/BroadcastHeader';
+import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
+import { LeftFeedPanel } from './components/LeftFeedPanel';
+import { PipMinimap } from './components/PipMinimap';
+import { RpkiStatusBar } from './components/RpkiStatusBar';
+import { StateSummaryPanel } from './components/StateSummaryPanel';
+import { PulseSmoothingBuffer } from './engine/pulseBuffer';
+import { DemoStreamRunner } from './grpc/demoStream';
+import {
+  createInitialTelemetry,
+  GrpcWebLiveMapClient,
+  type TelemetrySnapshot,
+} from './grpc/liveMapClient';
+import { TourCameraController, type CameraState } from './renderer/mollweide';
+import { WebGLMapRenderer } from './renderer/WebGLMapRenderer';
+
+interface ViewerConfig {
+  endpoint: string;
+  demo: boolean;
+  hideUi: boolean;
+  minimalUi: boolean;
+  autoTour: boolean;
+  smartTour: boolean;
+  solar: boolean;
+  smoothingSec: number;
+  initialRegion: string | null;
+}
+
+function readConfigFromUrl(): ViewerConfig {
+  const params = new URLSearchParams(window.location.search);
+  const envEndpoint =
+    (import.meta.env.VITE_GRPC_WEB_URL as string | undefined) || 'http://127.0.0.1:50051';
+
+  const parseBool = (key: string, fallback = false): boolean => {
+    const v = params.get(key);
+    if (v === null) return fallback;
+    return v === '1' || v === 'true' || v === 'yes';
+  };
+
+  const smoothingRaw = Number.parseFloat(params.get('smoothing') ?? '');
+  const isDemo = parseBool('demo', false);
+  const smoothingSec =
+    Number.isFinite(smoothingRaw) && smoothingRaw >= 0 && smoothingRaw <= 30
+      ? smoothingRaw
+      : isDemo
+        ? 0.45
+        : 3.5;
+
+  const tourParam = params.get('tour');
+
+  return {
+    endpoint: params.get('endpoint') || envEndpoint,
+    demo: isDemo,
+    hideUi: parseBool('hideUi', false),
+    minimalUi: parseBool('minimalUi', false),
+    autoTour: tourParam === 'auto' || parseBool('autoTour', false),
+    smartTour: tourParam === 'smart' || parseBool('smartTour', false),
+    solar: parseBool('solar', true),
+    smoothingSec,
+    initialRegion: params.get('region'),
+  };
+}
+
+export function App() {
+  const initialConfig = useMemo(() => readConfigFromUrl(), []);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<WebGLMapRenderer | null>(null);
+  const cameraRef = useRef<TourCameraController | null>(null);
+  const bufferRef = useRef<PulseSmoothingBuffer | null>(null);
+
+  const [demoMode, setDemoMode] = useState(initialConfig.demo);
+  const [hideUi, setHideUi] = useState(initialConfig.hideUi);
+  const [minimalUi, setMinimalUi] = useState(initialConfig.minimalUi);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [aspect, setAspect] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth / Math.max(1, window.innerHeight) : 16 / 9,
+  );
+  const [cameraState, setCameraState] = useState<CameraState>({
+    cx: 0,
+    cy: 0,
+    zoom: 1,
+    activeRegionIndex: -1,
+    activeRegionName: null,
+  });
+
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
+    createInitialTelemetry(initialConfig.endpoint, initialConfig.demo),
+  );
+
+  const showToast = (text: string) => {
+    setToast({ id: Date.now(), text });
+  };
+
+  // Initialize GPU WebGL2 renderer & 60fps animation loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    let renderer: WebGLMapRenderer;
+    try {
+      renderer = new WebGLMapRenderer(canvas);
+    } catch (err) {
+      console.error('[Renderer] Failed to initialize WebGL2:', err);
+      setWebglError('Graphics renderer is temporarily unavailable.');
+      return;
+    }
+
+    const buffer = new PulseSmoothingBuffer(initialConfig.smoothingSec);
+    const camera = new TourCameraController(initialConfig.autoTour);
+    if (initialConfig.initialRegion) {
+      camera.focusRegionById(initialConfig.initialRegion);
+      setCameraState(camera.getState());
+    }
+
+    rendererRef.current = renderer;
+    bufferRef.current = buffer;
+    cameraRef.current = camera;
+
+    renderer.setSolarEnabled(initialConfig.solar);
+
+    const solarTimer = window.setInterval(() => {
+      renderer.updateSolarPosition(new Date());
+    }, 60_000);
+
+    const handleResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      renderer.resize(w, h, window.devicePixelRatio || 1);
+      setAspect(w / Math.max(1, h));
+    };
+
+    handleResize();
+    window.addEventListener('resize', handleResize);
+
+    void renderer.loadElevationTexture('/assets/earth-relief.png').catch((err) => {
+      console.error('Failed to load earth elevation/bathymetry texture:', err);
+    });
+    void renderer.loadSubmarineCables('/assets/cables.bin').catch((err) => {
+      console.error('Failed to load submarine cables:', err);
+    });
+
+    let rafId = 0;
+    let lastMs = performance.now();
+    let lastCamReportMs = 0;
+    const startOriginMs = performance.now();
+
+    const frame = (nowMs: number) => {
+      const dtMs = nowMs - lastMs;
+      lastMs = nowMs;
+      const nowSec = (nowMs - startOriginMs) / 1000;
+
+      // Time-jump recovery after OS sleep or background tab throttling
+      if (dtMs > 8000) {
+        buffer.resetOnTimeJump(nowSec);
+        renderer.clearPulses();
+      }
+
+      const dtSec = Math.min(Math.max(dtMs / 1000, 0.001), 0.1);
+      const camMoved = camera.update(nowMs, dtSec);
+      renderer.setCamera(camera.cx, camera.cy, camera.zoom);
+
+      if (camMoved && nowMs - lastCamReportMs > 40) {
+        lastCamReportMs = nowMs;
+        setCameraState(camera.getState());
+      } else if (!camMoved && camera.zoom === 1 && lastCamReportMs !== 0) {
+        lastCamReportMs = 0;
+        setCameraState(camera.getState());
+      }
+
+      buffer.tick(nowSec, renderer);
+      renderer.render(nowSec);
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearInterval(solarTimer);
+      window.removeEventListener('resize', handleResize);
+      renderer.dispose();
+      rendererRef.current = null;
+      bufferRef.current = null;
+      cameraRef.current = null;
+    };
+  }, [initialConfig.autoTour, initialConfig.initialRegion, initialConfig.smoothingSec, initialConfig.solar]);
+
+  // Event-driven smart camera glide when ?tour=smart is active and a fresh located BGP alert arrives
+  const lastFocusedAlertRef = useRef<number>(0);
+  useEffect(() => {
+    if (!initialConfig.smartTour) return;
+    if (telemetry.lastAnomalyAddedAtMs <= lastFocusedAlertRef.current) return;
+    const newest = telemetry.anomalies.find(
+      (a) => !a.resolved && a.lat !== undefined && a.lon !== undefined,
+    );
+    if (newest && newest.lat !== undefined && newest.lon !== undefined) {
+      lastFocusedAlertRef.current = telemetry.lastAnomalyAddedAtMs;
+      cameraRef.current?.focusEvent(
+        newest.lat,
+        newest.lon,
+        `${newest.typeLabel} · ${(newest.shortLabel || 'ALERT').toUpperCase()}`,
+        performance.now(),
+      );
+    }
+  }, [initialConfig.smartTour, telemetry.anomalies, telemetry.lastAnomalyAddedAtMs]);
+
+  // Connect either to the Rust gRPC-Web backend or the offline demo generator
+  useEffect(() => {
+    const buffer = bufferRef.current;
+    if (!buffer) return;
+
+    if (demoMode) {
+      setTelemetry(createInitialTelemetry(initialConfig.endpoint, true));
+      const runner = new DemoStreamRunner(buffer, setTelemetry);
+      runner.start();
+      return () => runner.stop();
+    }
+
+    setTelemetry(createInitialTelemetry(initialConfig.endpoint, false));
+    const client = new GrpcWebLiveMapClient(initialConfig.endpoint, buffer, {
+      onTelemetryUpdate: setTelemetry,
+    });
+    client.start();
+    return () => client.stop();
+  }, [demoMode, initialConfig.endpoint]);
+
+  // Broadcast producer keyboard shortcuts (non-interactive on-screen display)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+
+      if (key === 'm') {
+        setMinimalUi((prev) => {
+          const next = !prev;
+          showToast(next ? 'MINIMAL HUD' : 'FULL HUD');
+          return next;
+        });
+      } else if (key === 'h') {
+        setHideUi((prev) => {
+          const next = !prev;
+          if (!next) showToast('HUD VISIBLE');
+          return next;
+        });
+      } else if (key === 't') {
+        const cam = cameraRef.current;
+        if (cam) {
+          if (cam.activeRegionIndex >= 0) {
+            cam.stopTour();
+            showToast('TOUR: GLOBAL VIEW');
+          } else {
+            cam.startManualTour(performance.now());
+            showToast('TOUR: REGIONAL FLYOVER');
+          }
+        }
+      } else if (key === 'n') {
+        const cam = cameraRef.current;
+        if (cam) {
+          cam.skipNext(performance.now());
+          showToast('TOUR: NEXT REGION');
+        }
+      } else if (key === 'e') {
+        const preset = rendererRef.current?.cycleReliefPreset();
+        if (preset) showToast(preset.label);
+      } else if (key === 'c') {
+        const preset = rendererRef.current?.cycleCablePreset();
+        if (preset) showToast(preset.label);
+      } else if (key === 's') {
+        const enabled = rendererRef.current?.toggleSolar();
+        if (enabled !== undefined) showToast(enabled ? 'SOLAR TERMINATOR: ON' : 'SOLAR TERMINATOR: OFF');
+      } else if (key === 'd') {
+        setDemoMode((prev) => {
+          const next = !prev;
+          showToast(next ? 'MODE: SIMULATION' : 'MODE: LIVE GRPC-WEB');
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  if (webglError) {
+    return (
+      <main className="w-screen h-screen bg-[#03060c] flex items-center justify-center p-8">
+        <div className="hud-panel rounded-[0.5rem] px-[1.8rem] py-[1.3rem] max-w-lg text-center space-y-[0.45rem]">
+          <h1 className="font-display text-[1.45rem] font-bold text-[#ff5c6c] uppercase tracking-[0.08em]">
+            Visualization Offline
+          </h1>
+          <p className="text-[0.95rem] text-[#c2d5e8]">{webglError}</p>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none">
+      {/* Full-bleed GPU WebGL2 Elevation, Bathymetry, Submarine Cables, Pulses & Bloom Canvas */}
+      <canvas ref={canvasRef} className="block w-full h-full" />
+
+      {/* Active Cloudflare Radar Outages & Live BGP Alert Map Beacons */}
+      {!hideUi && (
+        <CloudflareOutageOverlay
+          outages={telemetry.cloudflareOutages}
+          anomalies={telemetry.anomalies}
+          camera={cameraState}
+          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+          aspect={aspect}
+        />
+      )}
+
+      {/* Broadcast HUD Layer */}
+      {!hideUi && (
+        <div className="absolute inset-0 p-[1.15rem] flex flex-col justify-between">
+          {/* Top Row: Compact Title (top-left void) + Global Counters (top-right void) */}
+          <div className="flex items-start justify-between gap-[1rem]">
+            <div className="flex flex-col items-start gap-[0.75rem]">
+              <BroadcastTitleBadge telemetry={telemetry} />
+              <PipMinimap
+                camera={cameraState}
+                mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+                aspect={aspect}
+              />
+            </div>
+
+            <div className="flex flex-col items-end gap-[0.55rem]">
+              {!minimalUi && <BroadcastGlobalStats telemetry={telemetry} />}
+              {toast && (
+                <div
+                  key={toast.id}
+                  className="hud-panel animate-toast rounded-[0.4rem] px-[0.9rem] py-[0.42rem] font-mono-num text-[0.76rem] font-semibold tracking-[0.08em] text-[#e8f2fc]"
+                >
+                  {toast.text}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Stream-Safe Reconnecting Slate (endpoint logged to console only) */}
+          {telemetry.connectionState === 'reconnecting' && !minimalUi && (
+            <div className="self-center hud-panel rounded-[0.5rem] px-[1.6rem] py-[0.95rem] border-[#ff475c]/50 text-center">
+              <div className="font-display font-bold text-[1.35rem] tracking-[0.1em] text-[#ff6678] uppercase">
+                Reconnecting Live Feed
+              </div>
+              <div className="text-[0.88rem] font-medium text-[#c5d7ea] mt-[0.22rem]">
+                Waiting for global BGP telemetry stream
+              </div>
+            </div>
+          )}
+
+          {/* Bottom Telemetry Row: Left Feed | Center RPKI | Right State Summary */}
+          {!minimalUi && (
+            <div className="flex items-end justify-between gap-[1.1rem]">
+              <div className="flex-shrink-0">
+                <LeftFeedPanel telemetry={telemetry} />
+              </div>
+
+              <div className="flex-shrink-0">
+                <RpkiStatusBar rpki={telemetry.rpki} />
+              </div>
+
+              <div className="flex-shrink-0">
+                <StateSummaryPanel
+                  rows={telemetry.rows}
+                  loadingHistorical={telemetry.loadingHistorical}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,5 +1,7 @@
 use crate::classifier::ClassificationType;
+use ipnet::IpNet;
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -83,6 +85,8 @@ impl PrefixAnomalyStats {
 pub struct WindowEntry {
     pub ts: i64,
     pub prefix: Arc<String>,
+    pub ipv4_ips: u64,
+    pub is_ipv6: bool,
     pub city: Option<Arc<String>>,
     pub country: Option<Arc<String>>,
     pub asn: u32,
@@ -116,14 +120,57 @@ impl RollingWindows {
         now: i64,
         prefix: String,
     ) {
-        let stat = self.prefix_stats.entry(prefix.clone()).or_default();
-        stat.update(now);
+        self.add_event_with_net(
+            lat,
+            lon,
+            asn,
+            as_name,
+            org_name,
+            country_opt,
+            city_opt,
+            class,
+            now,
+            prefix,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_event_with_net(
+        &mut self,
+        lat: f32,
+        lon: f32,
+        asn: u32,
+        as_name: String,
+        org_name: Option<String>,
+        country_opt: Option<String>,
+        city_opt: Option<String>,
+        class: ClassificationType,
+        now: i64,
+        prefix: String,
+        prefix_net: Option<IpNet>,
+    ) {
+        if let Some(stat) = self.prefix_stats.get_mut(&prefix) {
+            stat.update(now);
+        } else {
+            let mut stat = PrefixAnomalyStats::default();
+            stat.update(now);
+            self.prefix_stats.insert(prefix.clone(), stat);
+        }
+
+        let (ipv4_ips, is_ipv6) = match prefix_net.or_else(|| IpNet::from_str(&prefix).ok()) {
+            Some(IpNet::V4(v4)) => (1u64 << (32 - v4.prefix_len()), false),
+            Some(IpNet::V6(_)) => (0, true),
+            None => (0, false),
+        };
 
         let lat_q = (lat * 10.0) as i32;
         let lon_q = (lon * 10.0) as i32;
         let entry = Arc::new(WindowEntry {
             ts: now,
-            prefix: Arc::new(prefix.clone()),
+            prefix: Arc::new(prefix),
+            ipv4_ips,
+            is_ipv6,
             city: city_opt.map(Arc::new),
             country: country_opt.clone().map(Arc::new),
             asn,

@@ -1,7 +1,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use bgpkit_parser::models::Asn;
+use bgpkit_parser::models::{AsPath, AsPathSegment, Asn, Community, MetaCommunity};
 use bgpkit_parser::parse_ris_live_message;
 use bgpkit_parser::parser::bmp::messages::BmpMessageBody;
 use bgpkit_parser::{Elementor, parse_bmp_msg, parse_openbmp_header};
@@ -18,13 +18,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message as WsMessage};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Utf8Bytes, protocol::Message as WsMessage},
+};
 
 pub mod classifier;
+pub mod cloudflare;
 pub mod db;
 pub mod map;
 
@@ -33,7 +37,9 @@ pub mod stats;
 use rolling_windows::*;
 use stats::*;
 
-use classifier::{ClassificationType, Classifier, DiskTrie, MessageContext, PendingEvent};
+use classifier::{
+    ClassificationType, Classifier, DiskTrie, MessageContext, PendingEvent, SharedStr,
+};
 use db::{ClassificationStats, Db};
 use map::Geolocation;
 
@@ -43,18 +49,21 @@ pub mod livemap_proto {
         tonic::include_file_descriptor_set!("livemap_descriptor");
 }
 
+use http::{HeaderName, HeaderValue, Method};
 use livemap_proto::live_map_service_server::{
     LiveMapService as LiveMap, LiveMapServiceServer as LiveMapServer,
 };
 use livemap_proto::{
     AggregatedEvent, Alert, AlertType, Classification as ProtoClassification, ClassificationCount,
-    GeoData as ProtoGeoData, GetRecentAlertsRequest, GetRecentAlertsResponse, GetSummaryRequest,
-    GetSummaryResponse, StateTransition, StreamAlertsRequest, StreamAlertsResponse,
-    StreamStateTransitionsRequest, StreamStateTransitionsResponse, SubscribeEventsRequest,
-    SubscribeEventsResponse,
+    GeoData as ProtoGeoData, GetCloudflareOutagesRequest, GetCloudflareOutagesResponse,
+    GetRecentAlertsRequest, GetRecentAlertsResponse, GetSummaryRequest, GetSummaryResponse,
+    StateTransition, StreamAlertsRequest, StreamAlertsResponse, StreamStateTransitionsRequest,
+    StreamStateTransitionsResponse, SubscribeEventsRequest, SubscribeEventsResponse,
 };
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, transport::Server};
+use tonic_web::GrpcWebLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 const EXCLUDED_ASNS: &[u32] = &[749, 8003, 12654, 6447, 398324, 398722, 398705, 22168, 10439];
 
@@ -145,6 +154,7 @@ struct AppState {
     top_rpki_not_found_ipv6: AtomicU64,
     top_volatile_countries: RwLock<Vec<livemap_proto::CountryInstabilityStats>>,
     top_upstream_transits: RwLock<Vec<livemap_proto::UpstreamTransitStats>>,
+    cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
 }
 
 struct LiveMapService {
@@ -240,6 +250,18 @@ impl LiveMap for LiveMapService {
 
         Ok(Response::new(livemap_proto::GetFlappiestNetworksResponse {
             flappiest_networks: stats,
+        }))
+    }
+
+    async fn get_cloudflare_outages(
+        &self,
+        _req: Request<GetCloudflareOutagesRequest>,
+    ) -> Result<Response<GetCloudflareOutagesResponse>, Status> {
+        let guard = self.state.cloudflare_cache.read();
+        Ok(Response::new(GetCloudflareOutagesResponse {
+            outages: guard.outages.clone(),
+            configured: guard.configured,
+            updated_at: guard.updated_at,
         }))
     }
 
@@ -351,26 +373,174 @@ impl LiveMap for LiveMapService {
     }
 }
 
+fn empty_shared_str() -> SharedStr {
+    static EMPTY: OnceLock<SharedStr> = OnceLock::new();
+    EMPTY.get_or_init(|| Arc::new(String::new())).clone()
+}
+
+fn routeviews_shared_str() -> SharedStr {
+    static RV: OnceLock<SharedStr> = OnceLock::new();
+    RV.get_or_init(|| Arc::new("routeviews".to_string()))
+        .clone()
+}
+
+fn extract_as_path(as_path: Option<&AsPath>) -> (Vec<u32>, usize, SharedStr) {
+    let Some(p) = as_path else {
+        return (Vec::new(), 0, empty_shared_str());
+    };
+    let mut path_len = 0usize;
+    let mut raw_path = Vec::with_capacity(8);
+    for seg in &p.segments {
+        match seg {
+            AsPathSegment::AsSequence(asns) | AsPathSegment::ConfedSequence(asns) => {
+                path_len += asns.len();
+                for asn in asns {
+                    raw_path.push(u32::from(*asn));
+                }
+            }
+            AsPathSegment::AsSet(asns) | AsPathSegment::ConfedSet(asns) => {
+                path_len += asns.len();
+            }
+        }
+    }
+    let path_str = Arc::new(p.to_string());
+    (raw_path, path_len, path_str)
+}
+
+#[inline]
+fn has_ddos_community(communities: Option<&Vec<MetaCommunity>>) -> bool {
+    let Some(comms) = communities else {
+        return false;
+    };
+    for comm in comms {
+        match comm {
+            MetaCommunity::Plain(Community::Custom(_, val)) => {
+                if *val == 666 {
+                    return true;
+                }
+            }
+            MetaCommunity::Plain(_) => {}
+            MetaCommunity::Large(lc) => {
+                if lc.to_string().ends_with(":666") {
+                    return true;
+                }
+            }
+            MetaCommunity::Extended(ec) => {
+                if ec.to_string().ends_with(":666") {
+                    return true;
+                }
+            }
+            MetaCommunity::Ipv6Extended(ec) => {
+                if ec.to_string().ends_with(":666") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+enum RawWorkItem {
+    RisLive(Utf8Bytes),
+    RouteViews(Vec<u8>),
+}
+
+#[derive(Clone)]
+struct BgpWorkerPool {
+    senders: Arc<Vec<mpsc::Sender<RawWorkItem>>>,
+    counter: Arc<AtomicUsize>,
+}
+
+impl BgpWorkerPool {
+    fn new(
+        num_workers: usize,
+        classifier: Arc<Classifier>,
+        geo: Arc<Geolocation>,
+        tx: mpsc::Sender<(PendingEvent, bool)>,
+        handle: tokio::runtime::Handle,
+    ) -> Self {
+        let mut senders = Vec::with_capacity(num_workers);
+        for worker_idx in 0..num_workers {
+            let (work_tx, mut work_rx) = mpsc::channel::<RawWorkItem>(16384);
+            senders.push(work_tx);
+            let c = classifier.clone();
+            let g = geo.clone();
+            let t = tx.clone();
+            let h = handle.clone();
+            std::thread::Builder::new()
+                .name(format!("bgp-worker-{}", worker_idx))
+                .spawn(move || {
+                    while let Some(first) = work_rx.blocking_recv() {
+                        Self::run_item(first, &c, &g, &t, &h);
+                        let mut drained = 0usize;
+                        while drained < 64 {
+                            match work_rx.try_recv() {
+                                Ok(item) => {
+                                    Self::run_item(item, &c, &g, &t, &h);
+                                    drained += 1;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                })
+                .expect("Failed to spawn bgp worker thread");
+        }
+        Self {
+            senders: Arc::new(senders),
+            counter: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    #[inline]
+    fn run_item(
+        item: RawWorkItem,
+        classifier: &Arc<Classifier>,
+        geo: &Arc<Geolocation>,
+        tx: &mpsc::Sender<(PendingEvent, bool)>,
+        handle: &tokio::runtime::Handle,
+    ) {
+        match item {
+            RawWorkItem::RisLive(text) => {
+                process_ris_live_message_sync(text, classifier, geo, tx, handle);
+            }
+            RawWorkItem::RouteViews(payload) => {
+                process_routeviews_message_sync(payload, classifier, geo, tx, handle);
+            }
+        }
+    }
+
+    #[inline]
+    async fn submit(&self, item: RawWorkItem) {
+        // Group 32 consecutive messages per worker for cache locality and fewer wakeups
+        let idx = (self.counter.fetch_add(1, Ordering::Relaxed) >> 5) % self.senders.len();
+        let _ = self.senders[idx].send(item).await;
+    }
+}
+
 fn process_ris_live_message_sync(
-    text: String,
-    classifier: Arc<Classifier>,
-    geo: Arc<Geolocation>,
-    tx: mpsc::Sender<(PendingEvent, bool)>,
-    handle: tokio::runtime::Handle,
+    text: Utf8Bytes,
+    classifier: &Arc<Classifier>,
+    geo: &Arc<Geolocation>,
+    tx: &mpsc::Sender<(PendingEvent, bool)>,
+    handle: &tokio::runtime::Handle,
 ) {
-    let bgp_msg = match parse_ris_live_message(&text) {
+    let bgp_msg = match parse_ris_live_message(text.as_str()) {
         Ok(msg) => msg,
         Err(_) => {
             return;
         }
     };
     let now = Utc::now().timestamp();
+    let mut last_peer: Option<(std::net::IpAddr, SharedStr, SharedStr)> = None;
+
     for elem in bgp_msg {
-        let path_str = elem
-            .as_path
-            .as_ref()
-            .map(|p| p.to_string())
-            .unwrap_or_default();
+        let is_withdrawal = elem.elem_type == bgpkit_parser::models::ElemType::WITHDRAW;
+        let (raw_path, path_len, path_str) = if is_withdrawal {
+            (Vec::new(), 0, empty_shared_str())
+        } else {
+            extract_as_path(elem.as_path.as_ref())
+        };
         let mut origin_asn = elem
             .origin_asns
             .as_ref()
@@ -378,79 +548,60 @@ fn process_ris_live_message_sync(
             .map(|asn: &Asn| u32::from(*asn))
             .unwrap_or_default();
         if origin_asn == 0
-            && let Some(last_asn) = path_str.split_whitespace().last()
-            && let Ok(asn) = last_asn.parse::<u32>()
+            && let Some(&last_asn) = raw_path.last()
         {
-            origin_asn = asn;
+            origin_asn = last_asn;
         }
-        let net = IpNet::from_str(&elem.prefix.to_string()).ok();
-        let mut geo_data = None;
-        if let Some(n) = net {
-            geo_data = geo.lookup(n.addr());
-        }
-        if geo_data.is_none() {
-            geo_data = geo.lookup(elem.peer_ip);
-        }
+
+        let net = elem.prefix.prefix;
+        let geo_data = geo.lookup(net.addr()).or_else(|| geo.lookup(elem.peer_ip));
         let (lat, lon, city, country) = match geo_data {
-            Some(gd) => (
-                gd.lat,
-                gd.lon,
-                gd.city.map(Arc::new),
-                gd.country.map(Arc::new),
-            ),
+            Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
             None => (0.0, 0.0, None, None),
         };
+
+        let (peer_shared, session_key) = match &last_peer {
+            Some((ip, ps, sk)) if *ip == elem.peer_ip => (ps.clone(), sk.clone()),
+            _ => {
+                let peer_s = elem.peer_ip.to_string();
+                let sk = Arc::new(format!("{}:{}", peer_s, peer_s));
+                let ps = Arc::new(peer_s);
+                last_peer = Some((elem.peer_ip, ps.clone(), sk.clone()));
+                (ps, sk)
+            }
+        };
+
+        let is_ddos_community = !is_withdrawal && has_ddos_community(elem.communities.as_ref());
+        let prefix_str = elem.prefix.to_string();
+
         let ctx = MessageContext {
             now,
-            host: Arc::new(elem.peer_ip.to_string()),
-            peer: Arc::new(elem.peer_ip.to_string()),
-            is_withdrawal: elem.elem_type == bgpkit_parser::models::ElemType::WITHDRAW,
-            path_str: Arc::new(path_str.clone()),
-            comm_str: Arc::new(
-                elem.communities
-                    .as_ref()
-                    .map(|c| {
-                        c.iter()
-                            .map(|v| v.to_string())
-                            .collect::<Vec<String>>()
-                            .join(" ")
-                    })
-                    .unwrap_or_default(),
-            ),
+            host: peer_shared.clone(),
+            peer: peer_shared.clone(),
+            session_key,
+            is_withdrawal,
+            path_str,
+            raw_path,
+            comm_str: empty_shared_str(),
+            is_ddos_community,
+            prefix_net: Some(net),
             origin_asn,
-            path_len: elem
-                .as_path
-                .as_ref()
-                .map(|p| {
-                    p.segments
-                        .iter()
-                        .map(|s| match s {
-                            bgpkit_parser::models::AsPathSegment::AsSet(asns) => asns.len(),
-                            bgpkit_parser::models::AsPathSegment::AsSequence(asns) => asns.len(),
-                            bgpkit_parser::models::AsPathSegment::ConfedSequence(asns) => {
-                                asns.len()
-                            }
-                            bgpkit_parser::models::AsPathSegment::ConfedSet(asns) => asns.len(),
-                        })
-                        .sum()
-                })
-                .unwrap_or(0),
+            path_len,
             source: "ris".to_string(),
         };
-        let (event_opt, needs_timer) = classifier.classify_event(
-            elem.prefix.to_string(),
-            &ctx,
-            lat,
-            lon,
-            city.clone(),
-            country.clone(),
-        );
+        let (event_opt, needs_timer) =
+            classifier.classify_event(prefix_str.clone(), &ctx, lat, lon, city, country);
         let is_classified = event_opt.is_some();
         let pending = event_opt.unwrap_or_else(|| PendingEvent {
-            prefix: elem.prefix.to_string(),
+            prefix: if needs_timer {
+                prefix_str.clone()
+            } else {
+                String::new()
+            },
+            prefix_net: Some(net),
             asn: origin_asn,
             as_name: String::new(),
-            peer_ip: elem.peer_ip.to_string(),
+            peer_ip: String::new(),
             historical_asn: 0,
             timestamp: now,
             classification_type: ClassificationType::None,
@@ -462,14 +613,14 @@ fn process_ris_live_message_sync(
             source: "ris".to_string(),
             lat,
             lon,
-            city: city.as_ref().map(|s| s.to_string()),
-            country: country.as_ref().map(|s| s.to_string()),
+            city: None,
+            country: None,
             num_flaps: 0,
         });
         let _ = tx.blocking_send((pending, is_classified));
 
         if needs_timer {
-            let p = elem.prefix.to_string();
+            let p = prefix_str;
             let c = classifier.clone();
             let t = tx.clone();
             handle.spawn(async move {
@@ -483,12 +634,7 @@ fn process_ris_live_message_sync(
     }
 }
 
-async fn consume_ris_live(
-    classifier: Arc<Classifier>,
-    geo: Arc<Geolocation>,
-    tx: mpsc::Sender<(PendingEvent, bool)>,
-    subscription: String,
-) {
+async fn consume_ris_live(workers: BgpWorkerPool, subscription: String) {
     let mut backoff = Duration::from_secs(1);
     loop {
         debug!("Connecting to RIS Live...");
@@ -510,8 +656,7 @@ async fn consume_ris_live(
                     while let Some(msg_res) = ws_rx.next().await {
                         match msg_res {
                             Ok(WsMessage::Text(text)) => {
-                                let c = classifier.clone(); let t = tx.clone(); let g = geo.clone(); let handle = tokio::runtime::Handle::current();
-                                rayon::spawn(move || { process_ris_live_message_sync(text.to_string(), c, g, t, handle); });
+                                workers.submit(RawWorkItem::RisLive(text)).await;
                             }
                             Ok(_) => {},
                             Err(e) => return Err(e),
@@ -528,12 +673,12 @@ async fn consume_ris_live(
 
 fn process_routeviews_message_sync(
     payload: Vec<u8>,
-    classifier: Arc<Classifier>,
-    geo: Arc<Geolocation>,
-    tx: mpsc::Sender<(PendingEvent, bool)>,
-    handle: tokio::runtime::Handle,
+    classifier: &Arc<Classifier>,
+    geo: &Arc<Geolocation>,
+    tx: &mpsc::Sender<(PendingEvent, bool)>,
+    handle: &tokio::runtime::Handle,
 ) {
-    let mut bytes = Bytes::copy_from_slice(&payload);
+    let mut bytes = Bytes::from(payload);
     let header = match parse_openbmp_header(&mut bytes) {
         Ok(h) => h,
         Err(_) => return,
@@ -545,14 +690,20 @@ fn process_routeviews_message_sync(
     let now = Utc::now().timestamp();
     if let (Some(ph), BmpMessageBody::RouteMonitoring(rm)) = (msg.per_peer_header, msg.message_body)
     {
+        let host_shared = routeviews_shared_str();
+        let peer_s = ph.peer_ip.to_string();
+        let session_key = Arc::new(format!("routeviews:{}", peer_s));
+        let peer_shared = Arc::new(peer_s);
+
         for elem in
             Elementor::bgp_to_elems(rm.bgp_message, header.timestamp, &ph.peer_ip, &ph.peer_asn)
         {
-            let path_str = elem
-                .as_path
-                .as_ref()
-                .map(|p| p.to_string())
-                .unwrap_or_default();
+            let is_withdrawal = elem.elem_type == bgpkit_parser::models::ElemType::WITHDRAW;
+            let (raw_path, path_len, path_str) = if is_withdrawal {
+                (Vec::new(), 0, empty_shared_str())
+            } else {
+                extract_as_path(elem.as_path.as_ref())
+            };
             let mut origin_asn = elem
                 .origin_asns
                 .as_ref()
@@ -560,81 +711,47 @@ fn process_routeviews_message_sync(
                 .map(|asn: &Asn| u32::from(*asn))
                 .unwrap_or_default();
             if origin_asn == 0
-                && let Some(last_asn) = path_str.split_whitespace().last()
-                && let Ok(asn) = last_asn.parse::<u32>()
+                && let Some(&last_asn) = raw_path.last()
             {
-                origin_asn = asn;
+                origin_asn = last_asn;
             }
-            let net = IpNet::from_str(&elem.prefix.to_string()).ok();
-            let mut geo_data = None;
-            if let Some(n) = net {
-                geo_data = geo.lookup(n.addr());
-            }
-            if geo_data.is_none() {
-                geo_data = geo.lookup(elem.peer_ip);
-            }
+            let net = elem.prefix.prefix;
+            let geo_data = geo.lookup(net.addr()).or_else(|| geo.lookup(elem.peer_ip));
             let (lat, lon, city, country) = match geo_data {
-                Some(gd) => (
-                    gd.lat,
-                    gd.lon,
-                    gd.city.map(Arc::new),
-                    gd.country.map(Arc::new),
-                ),
+                Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
                 None => (0.0, 0.0, None, None),
             };
+            let is_ddos_community = !is_withdrawal && has_ddos_community(elem.communities.as_ref());
+            let prefix_str = elem.prefix.to_string();
+
             let ctx = MessageContext {
                 now,
-                host: Arc::new("routeviews".to_string()),
-                peer: Arc::new(elem.peer_ip.to_string()),
-                is_withdrawal: elem.elem_type == bgpkit_parser::models::ElemType::WITHDRAW,
-                path_str: Arc::new(path_str.clone()),
-                comm_str: Arc::new(
-                    elem.communities
-                        .as_ref()
-                        .map(|c| {
-                            c.iter()
-                                .map(|v| v.to_string())
-                                .collect::<Vec<String>>()
-                                .join(" ")
-                        })
-                        .unwrap_or_default(),
-                ),
+                host: host_shared.clone(),
+                peer: peer_shared.clone(),
+                session_key: session_key.clone(),
+                is_withdrawal,
+                path_str,
+                raw_path,
+                comm_str: empty_shared_str(),
+                is_ddos_community,
+                prefix_net: Some(net),
                 origin_asn,
-                path_len: elem
-                    .as_path
-                    .as_ref()
-                    .map(|p| {
-                        p.segments
-                            .iter()
-                            .map(|s| match s {
-                                bgpkit_parser::models::AsPathSegment::AsSet(asns) => asns.len(),
-                                bgpkit_parser::models::AsPathSegment::AsSequence(asns) => {
-                                    asns.len()
-                                }
-                                bgpkit_parser::models::AsPathSegment::ConfedSequence(asns) => {
-                                    asns.len()
-                                }
-                                bgpkit_parser::models::AsPathSegment::ConfedSet(asns) => asns.len(),
-                            })
-                            .sum()
-                    })
-                    .unwrap_or(0),
+                path_len,
                 source: "routeviews".to_string(),
             };
-            let (event_opt, needs_timer) = classifier.classify_event(
-                elem.prefix.to_string(),
-                &ctx,
-                lat,
-                lon,
-                city.clone(),
-                country.clone(),
-            );
+            let (event_opt, needs_timer) =
+                classifier.classify_event(prefix_str.clone(), &ctx, lat, lon, city, country);
             let is_classified = event_opt.is_some();
             let pending = event_opt.unwrap_or_else(|| PendingEvent {
-                prefix: elem.prefix.to_string(),
+                prefix: if needs_timer {
+                    prefix_str.clone()
+                } else {
+                    String::new()
+                },
+                prefix_net: Some(net),
                 asn: origin_asn,
                 as_name: String::new(),
-                peer_ip: "routeviews".to_string(),
+                peer_ip: String::new(),
                 historical_asn: 0,
                 timestamp: now,
                 classification_type: ClassificationType::None,
@@ -646,14 +763,14 @@ fn process_routeviews_message_sync(
                 source: "routeviews".to_string(),
                 lat,
                 lon,
-                city: city.as_ref().map(|s| s.to_string()),
-                country: country.as_ref().map(|s| s.to_string()),
+                city: None,
+                country: None,
                 num_flaps: 0,
             });
             let _ = tx.blocking_send((pending, is_classified));
 
             if needs_timer {
-                let p = elem.prefix.to_string();
+                let p = prefix_str;
                 let c = classifier.clone();
                 let t = tx.clone();
                 handle.spawn(async move {
@@ -668,11 +785,7 @@ fn process_routeviews_message_sync(
     }
 }
 
-async fn consume_routeviews(
-    classifier: Arc<Classifier>,
-    geo: Arc<Geolocation>,
-    tx: mpsc::Sender<(PendingEvent, bool)>,
-) {
+async fn consume_routeviews(workers: BgpWorkerPool) {
     let mut backoff = Duration::from_secs(5);
     let group_id = format!(
         "livemap-kmcd-dev-routeviews-{}",
@@ -690,6 +803,8 @@ async fn consume_routeviews(
             .set("heartbeat.interval.ms", "20000")
             .set("max.poll.interval.ms", "900000") // 15 minutes
             .set("enable.auto.commit", "true")
+            .set("fetch.wait.max.ms", "100")
+            .set("fetch.min.bytes", "65536")
             .set("broker.address.family", "v4") // Force IPv4 to prevent IPv6 routing failures
             .create();
         if let Ok(consumer) = res
@@ -704,14 +819,7 @@ async fn consume_routeviews(
                 match consumer.recv().await {
                     Ok(msg) => {
                         if let Some(p) = msg.payload() {
-                            let p_owned = p.to_vec();
-                            let c = classifier.clone();
-                            let t = tx.clone();
-                            let g = geo.clone();
-                            let handle = tokio::runtime::Handle::current();
-                            rayon::spawn(move || {
-                                process_routeviews_message_sync(p_owned, c, g, t, handle);
-                            });
+                            workers.submit(RawWorkItem::RouteViews(p.to_vec())).await;
                         }
                     }
                     Err(e) => {
@@ -742,6 +850,14 @@ struct Args {
     /// Directory to store databases
     #[arg(long, default_value = "db")]
     db_dir: String,
+
+    /// Allowed CORS origin for gRPC-Web clients (use "*" for any origin)
+    #[arg(long, default_value = "*")]
+    cors_origin: String,
+
+    /// Cloudflare Radar API token (or set CLOUDFLARE_API_TOKEN env var)
+    #[arg(long)]
+    cloudflare_api_token: Option<String>,
 }
 
 fn entry_to_transition(e: &WindowEntry, class: ClassificationType) -> StateTransition {
@@ -797,7 +913,7 @@ fn get_alert_key(alert: &Alert) -> String {
     )
 }
 
-#[tokio::main]
+#[tokio::main(worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let start_instant = Instant::now();
@@ -809,7 +925,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sled_path = format!("{}/sled", args.db_dir);
     let state_db_path = format!("{}/state.db", args.db_dir);
     info!("Opening sled database at {}...", sled_path);
-    let sled_db = sled::open(&sled_path).expect("Failed to open sled database");
+    let sled_db = sled::Config::new()
+        .path(&sled_path)
+        .flush_every_ms(Some(5000))
+        .cache_capacity(64 * 1024 * 1024)
+        .open()
+        .expect("Failed to open sled database");
     info!("Opening sled trees...");
     let seen_tree = sled_db.open_tree("seen").expect("Failed to open seen tree");
     let checkpoint_db = sled_db
@@ -873,6 +994,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Don't overwrite if the RPKI background task already finished (unlikely but possible)
             if guard.is_none() {
                 *guard = Some(bgpkit);
+                classifier_fg.clear_cache();
             }
         }
     });
@@ -904,6 +1026,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         {
             *classifier_bg.bgpkit.write() = Some(bgpkit);
+            classifier_bg.clear_cache();
         }
         info!(
             "BGPKIT RPKI data loading complete (took {}s).",
@@ -1114,38 +1237,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         top_rpki_not_found_ipv6: AtomicU64::new(iv6n),
         top_volatile_countries: RwLock::new(Vec::new()),
         top_upstream_transits: RwLock::new(Vec::new()),
+        cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache::default())),
     });
-    let c1 = classifier.clone();
-    let g1 = geo.clone();
-    let t1 = tx.clone();
+
+    let cf_token = args
+        .cloudflare_api_token
+        .clone()
+        .or_else(|| std::env::var("CLOUDFLARE_API_TOKEN").ok());
+    cloudflare::spawn_cloudflare_poller(cf_token, app_state.cloudflare_cache.clone());
+    let workers = BgpWorkerPool::new(
+        2,
+        classifier.clone(),
+        geo.clone(),
+        tx.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    let w1 = workers.clone();
     tokio::spawn(async move {
         consume_ris_live(
-            c1,
-            g1,
-            t1,
+            w1,
             json!({"type": "ris_subscribe", "data": {"prefix": "0.0.0.0/0", "moreSpecific": true, "lessSpecific": true}})
                 .to_string(),
         )
         .await;
     });
-    let c1b = classifier.clone();
-    let g1b = geo.clone();
-    let t1b = tx.clone();
+    let w1b = workers.clone();
     tokio::spawn(async move {
         consume_ris_live(
-            c1b,
-            g1b,
-            t1b,
+            w1b,
             json!({"type": "ris_subscribe", "data": {"prefix": "::/0", "moreSpecific": true, "lessSpecific": true}})
                 .to_string(),
         )
         .await;
     });
-    let c2 = classifier.clone();
-    let g2 = geo.clone();
-    let t2 = tx.clone();
+    let w2 = workers.clone();
     tokio::spawn(async move {
-        consume_routeviews(c2, g2, t2).await;
+        consume_routeviews(w2).await;
     });
     let s_log = app_state.clone();
     tokio::spawn(async move {
@@ -1174,11 +1301,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             interval.tick().await;
             let db_c = db_stats.clone();
             if let Ok((g, c, ts)) = tokio::task::spawn_blocking(move || {
-                (
-                    db_c.get_global_counts(),
-                    db_c.get_classification_stats(),
-                    db_c.get_top_stats(),
-                )
+                let (g, c) = db_c.get_summary_db_stats();
+                (g, c, db_c.get_top_stats())
             })
             .await
             {
@@ -1246,7 +1370,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let mut nets_by_class: HashMap<ClassificationType, Vec<ipnet::Ipv4Net>> = HashMap::new();
                 let mut nets_all: Vec<ipnet::Ipv4Net> = Vec::new();
-                let mut nets_rpki: [Vec<ipnet::Ipv4Net>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+                let mut rpki_v4_counts: [u64; 4] = [0; 4];
                 let mut org_ips_approx: HashMap<Arc<String>, u64> = HashMap::new();
 
                 if let Ok(conn) = pool.get()
@@ -1305,7 +1429,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     0
                                 };
                                 if rpki > 0 {
-                                    nets_rpki[rpki as usize].push(v4);
+                                    rpki_v4_counts[rpki as usize] += 1;
                                 }
                             }
                             Some(IpNet::V6(_)) => {
@@ -1358,11 +1482,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or_default();
 
                 let (rv4, ri4, rm4) = if rpki_loaded {
-                    (
-                        nets_rpki[1].len() as u64,
-                        nets_rpki[2].len() as u64,
-                        nets_rpki[3].len() as u64,
-                    )
+                    (rpki_v4_counts[1], rpki_v4_counts[2], rpki_v4_counts[3])
                 } else {
                     (0, 0, 0)
                 };
@@ -1505,36 +1625,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Check by Location
                 for (&(lat_q, lon_q, class), v) in &rw.by_location {
-                    let mut unique_prefixes = std::collections::HashSet::new();
+                    let mut unique_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
                     let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
-                    let mut city_counts = std::collections::HashMap::new();
-                    let mut country_counts = std::collections::HashMap::new();
+                    let mut city_counts: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
+                    let mut country_counts: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
 
                     let mut count_recent = 0;
-                    let mut recent_prefixes = std::collections::HashSet::new();
+                    let mut recent_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     for e in v {
                         unique_asns.insert(e.asn);
-                        if unique_prefixes.insert((*e.prefix).clone())
-                            && let Ok(net) = ipnet::IpNet::from_str(&e.prefix)
-                        {
-                            match net {
-                                ipnet::IpNet::V4(v4) => {
-                                    ipv4_count += 2u64.pow((32 - v4.prefix_len()) as u32)
-                                }
-                                ipnet::IpNet::V6(_) => ipv6_prefixes += 1,
+                        if unique_prefixes.insert(e.prefix.as_str()) {
+                            ipv4_count += e.ipv4_ips;
+                            if e.is_ipv6 {
+                                ipv6_prefixes += 1;
                             }
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
-                            recent_prefixes.insert(e.prefix.clone());
+                            recent_prefixes.insert(e.prefix.as_str());
                         }
                         if let Some(ref c) = e.city {
-                            *city_counts.entry(c.clone()).or_insert(0) += 1;
+                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                         if let Some(ref c) = e.country {
-                            *country_counts.entry(c.clone()).or_insert(0) += 1;
+                            *country_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                     }
                     let count = v.len() as u32;
@@ -1547,8 +1667,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         0.0
                     };
                     let mut anomaly_score = 0.0;
-                    for p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p.as_ref()) {
+                    for &p in &recent_prefixes {
+                        if let Some(ph) = rw.prefix_stats.get(p) {
                             anomaly_score += ph.z_score(now_tick);
                         }
                     }
@@ -1556,12 +1676,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
-                        .unwrap_or_default();
+                        .unwrap_or("");
                     let top_country = country_counts
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
-                        .unwrap_or_default();
+                        .unwrap_or("");
 
                     let alert_key = format!("loc:{}:{}:{}", lat_q, lon_q, top_country);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
@@ -1574,8 +1694,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         alerts.push(Alert {
                             alert_type: AlertType::ByLocation.into(),
                             location: Some(livemap_proto::AlertLocation {
-                                city: (*top_city).clone(),
-                                country: (*top_country).clone(),
+                                city: top_city.to_string(),
+                                country: top_country.to_string(),
                                 lat: lat_q as f32 / 10.0,
                                 lon: lon_q as f32 / 10.0,
                                 radius_km: 11.0,
@@ -1605,39 +1725,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Check by ASN
                 for (&(asn, class), v) in &rw.by_asn {
-                    let mut unique_prefixes = std::collections::HashSet::new();
+                    let mut unique_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
-                    let mut as_name = String::new();
-                    let mut city_counts = std::collections::HashMap::new();
-                    let mut country_counts = std::collections::HashMap::new();
+                    let mut as_name: &str = "";
+                    let mut city_counts: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
+                    let mut country_counts: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
                     let (mut total_lat, mut total_lon, mut latlon_count) = (0.0, 0.0, 0);
 
                     let mut count_recent = 0;
-                    let mut recent_prefixes = std::collections::HashSet::new();
+                    let mut recent_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     for e in v {
-                        if unique_prefixes.insert((*e.prefix).clone())
-                            && let Ok(net) = ipnet::IpNet::from_str(&e.prefix)
-                        {
-                            match net {
-                                ipnet::IpNet::V4(v4) => {
-                                    ipv4_count += 2u64.pow((32 - v4.prefix_len()) as u32)
-                                }
-                                ipnet::IpNet::V6(_) => ipv6_prefixes += 1,
+                        if unique_prefixes.insert(e.prefix.as_str()) {
+                            ipv4_count += e.ipv4_ips;
+                            if e.is_ipv6 {
+                                ipv6_prefixes += 1;
                             }
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
-                            recent_prefixes.insert(e.prefix.clone());
+                            recent_prefixes.insert(e.prefix.as_str());
                         }
                         if !e.as_name.is_empty() {
-                            as_name = (*e.as_name).clone();
+                            as_name = e.as_name.as_str();
                         }
                         if let Some(ref c) = e.city {
-                            *city_counts.entry(c.clone()).or_insert(0) += 1;
+                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                         if let Some(ref c) = e.country {
-                            *country_counts.entry(c.clone()).or_insert(0) += 1;
+                            *country_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                         total_lat += e.lat;
                         total_lon += e.lon;
@@ -1653,8 +1773,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         0.0
                     };
                     let mut anomaly_score = 0.0;
-                    for p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p.as_ref()) {
+                    for &p in &recent_prefixes {
+                        if let Some(ph) = rw.prefix_stats.get(p) {
                             anomaly_score += ph.z_score(now_tick);
                         }
                     }
@@ -1662,12 +1782,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
-                        .unwrap_or_default();
+                        .unwrap_or("");
                     let top_country = country_counts
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
-                        .unwrap_or_default();
+                        .unwrap_or("");
 
                     let alert_key = format!("asn:{}", asn);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
@@ -1680,8 +1800,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         alerts.push(Alert {
                             alert_type: AlertType::ByAsn.into(),
                             location: Some(livemap_proto::AlertLocation {
-                                city: (*top_city).clone(),
-                                country: (*top_country).clone(),
+                                city: top_city.to_string(),
+                                country: top_country.to_string(),
                                 lat: if latlon_count > 0 {
                                     total_lat / latlon_count as f32
                                 } else {
@@ -1703,7 +1823,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             impacted_ipv4_ips: ipv4_count,
                             impacted_ipv6_prefixes: ipv6_prefixes,
                             percentage_increase,
-                            as_name,
+                            as_name: as_name.to_string(),
                             organization: String::new(),
                             asn_count: 1,
                             anomaly_score: anomaly_score as f32,
@@ -1719,33 +1839,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Check by Country
                 for ((country, class), v) in &rw.by_country {
-                    let mut unique_prefixes = std::collections::HashSet::new();
+                    let mut unique_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
                     let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
-                    let mut city_counts = std::collections::HashMap::new();
+                    let mut city_counts: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
                     let (mut total_lat, mut total_lon, mut latlon_count) = (0.0, 0.0, 0);
 
                     let mut count_recent = 0;
-                    let mut recent_prefixes = std::collections::HashSet::new();
+                    let mut recent_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     for e in v {
                         unique_asns.insert(e.asn);
-                        if unique_prefixes.insert((*e.prefix).clone())
-                            && let Ok(net) = ipnet::IpNet::from_str(&e.prefix)
-                        {
-                            match net {
-                                ipnet::IpNet::V4(v4) => {
-                                    ipv4_count += 2u64.pow((32 - v4.prefix_len()) as u32)
-                                }
-                                ipnet::IpNet::V6(_) => ipv6_prefixes += 1,
+                        if unique_prefixes.insert(e.prefix.as_str()) {
+                            ipv4_count += e.ipv4_ips;
+                            if e.is_ipv6 {
+                                ipv6_prefixes += 1;
                             }
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
-                            recent_prefixes.insert(e.prefix.clone());
+                            recent_prefixes.insert(e.prefix.as_str());
                         }
                         if let Some(ref c) = e.city {
-                            *city_counts.entry(c.clone()).or_insert(0) += 1;
+                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                         total_lat += e.lat;
                         total_lon += e.lon;
@@ -1761,8 +1880,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         0.0
                     };
                     let mut anomaly_score = 0.0;
-                    for p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p.as_ref()) {
+                    for &p in &recent_prefixes {
+                        if let Some(ph) = rw.prefix_stats.get(p) {
                             anomaly_score += ph.z_score(now_tick);
                         }
                     }
@@ -1770,7 +1889,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
-                        .unwrap_or_default();
+                        .unwrap_or("");
 
                     let alert_key = format!("country:{}", country);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
@@ -1783,7 +1902,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         alerts.push(Alert {
                             alert_type: AlertType::ByCountry.into(),
                             location: Some(livemap_proto::AlertLocation {
-                                city: (*top_city).clone(),
+                                city: top_city.to_string(),
                                 country: country.clone(),
                                 lat: if latlon_count > 0 {
                                     total_lat / latlon_count as f32
@@ -1822,37 +1941,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Check by Organization
                 for ((org, class), v) in &rw.by_organization {
-                    let mut unique_prefixes = std::collections::HashSet::new();
+                    let mut unique_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
                     let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
-                    let mut city_counts = std::collections::HashMap::new();
-                    let mut country_counts = std::collections::HashMap::new();
+                    let mut city_counts: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
+                    let mut country_counts: std::collections::HashMap<&str, usize> =
+                        std::collections::HashMap::new();
                     let (mut total_lat, mut total_lon, mut latlon_count) = (0.0, 0.0, 0);
 
                     let mut count_recent = 0;
-                    let mut recent_prefixes = std::collections::HashSet::new();
+                    let mut recent_prefixes: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     for e in v {
                         unique_asns.insert(e.asn);
-                        if unique_prefixes.insert((*e.prefix).clone())
-                            && let Ok(net) = ipnet::IpNet::from_str(&e.prefix)
-                        {
-                            match net {
-                                ipnet::IpNet::V4(v4) => {
-                                    ipv4_count += 2u64.pow((32 - v4.prefix_len()) as u32)
-                                }
-                                ipnet::IpNet::V6(_) => ipv6_prefixes += 1,
+                        if unique_prefixes.insert(e.prefix.as_str()) {
+                            ipv4_count += e.ipv4_ips;
+                            if e.is_ipv6 {
+                                ipv6_prefixes += 1;
                             }
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
-                            recent_prefixes.insert(e.prefix.clone());
+                            recent_prefixes.insert(e.prefix.as_str());
                         }
                         if let Some(ref c) = e.city {
-                            *city_counts.entry(c.clone()).or_insert(0) += 1;
+                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                         if let Some(ref c) = e.country {
-                            *country_counts.entry(c.clone()).or_insert(0) += 1;
+                            *country_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                         total_lat += e.lat;
                         total_lon += e.lon;
@@ -1868,8 +1987,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         0.0
                     };
                     let mut anomaly_score = 0.0;
-                    for p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p.as_ref()) {
+                    for &p in &recent_prefixes {
+                        if let Some(ph) = rw.prefix_stats.get(p) {
                             anomaly_score += ph.z_score(now_tick);
                         }
                     }
@@ -1877,12 +1996,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
-                        .unwrap_or_default();
+                        .unwrap_or("");
                     let top_country = country_counts
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
-                        .unwrap_or_default();
+                        .unwrap_or("");
 
                     let alert_key = format!("org:{}", org);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
@@ -1895,8 +2014,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         alerts.push(Alert {
                             alert_type: AlertType::ByOrganization.into(),
                             location: Some(livemap_proto::AlertLocation {
-                                city: (*top_city).clone(),
-                                country: (*top_country).clone(),
+                                city: top_city.to_string(),
+                                country: top_country.to_string(),
                                 lat: if latlon_count > 0 {
                                     total_lat / latlon_count as f32
                                 } else {
@@ -2006,10 +2125,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let beacon_nets: Vec<ipnet::IpNet> = BEACON_PREFIXES
-        .iter()
-        .filter_map(|s| ipnet::IpNet::from_str(s).ok())
-        .collect();
+    let mut beacon_v4: Vec<ipnet::Ipv4Net> = Vec::new();
+    let mut beacon_v6: Vec<ipnet::Ipv6Net> = Vec::new();
+    for s in BEACON_PREFIXES {
+        match ipnet::IpNet::from_str(s) {
+            Ok(IpNet::V4(v4)) => beacon_v4.push(v4),
+            Ok(IpNet::V6(v6)) => beacon_v6.push(v6),
+            Err(_) => {}
+        }
+    }
     let research_set: HashSet<u32> = EXCLUDED_ASNS.iter().cloned().collect();
     let db_ingest = db.clone();
     let c_ingest = classifier.clone();
@@ -2065,11 +2189,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
 
                         let mut is_beacon = false;
-                        if let Ok(net) = ipnet::IpNet::from_str(&pending.prefix) {
-                            for bnet in &beacon_nets {
-                                if bnet.contains(&net.network()) || net.contains(&bnet.network()) {
-                                    is_beacon = true;
-                                    break;
+                        if let Some(net) = pending
+                            .prefix_net
+                            .or_else(|| ipnet::IpNet::from_str(&pending.prefix).ok())
+                        {
+                            match net {
+                                IpNet::V4(v4) => {
+                                    for bnet in &beacon_v4 {
+                                        if bnet.contains(&v4.network())
+                                            || v4.contains(&bnet.network())
+                                        {
+                                            is_beacon = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                IpNet::V6(v6) => {
+                                    for bnet in &beacon_v6 {
+                                        if bnet.contains(&v6.network())
+                                            || v6.contains(&bnet.network())
+                                        {
+                                            is_beacon = true;
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2107,6 +2250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 pending.classification_type,
                                 now,
                                 pending.prefix.clone(),
+                                pending.prefix_net,
                             ));
                         }
                         if pending.classification_type != pending.old_classification
@@ -2196,8 +2340,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if !rw_updates.is_empty() {
                         let mut rw = rw_ingest.write();
                         for u in rw_updates.drain(..) {
-                            rw.add_event(
-                                u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7, u.8, u.9,
+                            rw.add_event_with_net(
+                                u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7, u.8, u.9, u.10,
                             );
                         }
                     }
@@ -2238,9 +2382,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .register_encoded_file_descriptor_set(livemap_proto::FILE_DESCRIPTOR_SET)
         .build_v1()?;
 
-    info!("Starting gRPC server on {}", addr);
+    let allow_origin = if args.cors_origin == "*" {
+        AllowOrigin::any()
+    } else {
+        AllowOrigin::exact(
+            args.cors_origin
+                .parse::<HeaderValue>()
+                .expect("Failed to parse --cors-origin header value"),
+        )
+    };
+
+    let cors = CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            http::header::CONTENT_TYPE,
+            http::header::ACCEPT,
+            HeaderName::from_static("x-grpc-web"),
+            HeaderName::from_static("x-user-agent"),
+            HeaderName::from_static("grpc-timeout"),
+            HeaderName::from_static("grpc-encoding"),
+            HeaderName::from_static("grpc-accept-encoding"),
+        ])
+        .expose_headers([
+            HeaderName::from_static("grpc-status"),
+            HeaderName::from_static("grpc-message"),
+            HeaderName::from_static("grpc-status-details-bin"),
+            HeaderName::from_static("grpc-encoding"),
+            HeaderName::from_static("x-grpc-web"),
+        ]);
+
+    info!("Starting gRPC + gRPC-Web server on {}", addr);
     info!("Startup took {}ms", start_instant.elapsed().as_millis());
     Server::builder()
+        .accept_http1(true)
+        .layer(cors)
+        .layer(GrpcWebLayer::new())
         .add_service(reflection_service)
         .add_service(LiveMapServer::new(LiveMapService {
             state: app_state,

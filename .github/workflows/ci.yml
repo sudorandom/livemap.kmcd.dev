@@ -19,30 +19,17 @@ jobs:
     - name: Install system dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake pkg-config libz-dev curl libcurl4-openssl-dev protobuf-compiler \
-          libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libasound2-dev libgl1-mesa-dev libxxf86vm-dev \
-          xvfb
+        sudo apt-get install -y cmake pkg-config libz-dev curl libcurl4-openssl-dev protobuf-compiler
 
     - name: Install mise
       uses: jdx/mise-action@v2
       with:
         install: true
 
-    - name: Install web dependencies
-      run: just web-install
-
-    - name: Cache Go modules
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/go/pkg/mod
-          ~/.cache/go-build
-        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-        restore-keys: |
-          ${{ runner.os }}-go-
-
-    - name: Download Go modules
-      run: go mod download
+    - name: Install web and viewer dependencies
+      run: |
+        just web-install
+        just viewer-install
 
     - name: Cache Rust dependencies
       uses: Swatinem/rust-cache@v2
@@ -54,4 +41,4 @@ jobs:
       run: just check
 
     - name: Run just test
-      run: xvfb-run -a just test
+      run: just test

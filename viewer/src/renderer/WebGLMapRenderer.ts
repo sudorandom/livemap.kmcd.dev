@@ -1,0 +1,703 @@
+import {
+  BLUR_FRAG,
+  CABLE_FRAG,
+  CABLE_VERT,
+  COMPOSITE_FRAG,
+  FULLSCREEN_VERT,
+  LANDING_FRAG,
+  LANDING_VERT,
+  MAP_FRAG,
+  PULSE_FRAG,
+  PULSE_VERT,
+} from './shaders';
+
+export const MAX_GPU_PULSES = 32768;
+const FLOATS_PER_PULSE = 10; // mx, my, startTime, duration, maxRadius, shape, r, g, b, intensity
+
+export type PulseShape = 0 | 1 | 2 | 3; // 0=ring, 1=diamond, 2=flare, 3=triangle
+
+export interface ReliefPreset {
+  id: string;
+  label: string;
+  reliefStrength: number;
+  contourStrength: number;
+}
+
+export const RELIEF_PRESETS: ReliefPreset[] = [
+  { id: 'standard', label: 'RELIEF: STANDARD', reliefStrength: 1.05, contourStrength: 0.75 },
+  { id: 'enhanced', label: 'RELIEF: SCULPTED', reliefStrength: 1.55, contourStrength: 1.15 },
+  { id: 'contours', label: 'RELIEF: TOPOGRAPHIC', reliefStrength: 0.85, contourStrength: 1.85 },
+];
+
+export interface CablePreset {
+  id: string;
+  label: string;
+  cableAlpha: number;
+  landingAlpha: number;
+}
+
+export const CABLE_PRESETS: CablePreset[] = [
+  { id: 'standard', label: 'CABLES: ON', cableAlpha: 0.24, landingAlpha: 0.48 },
+  { id: 'bright', label: 'CABLES: HIGHLIGHT', cableAlpha: 0.42, landingAlpha: 0.72 },
+  { id: 'off', label: 'CABLES: OFF', cableAlpha: 0.0, landingAlpha: 0.0 },
+];
+
+interface FBO {
+  fb: WebGLFramebuffer;
+  tex: WebGLTexture;
+  width: number;
+  height: number;
+}
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
+  const shader = gl.createShader(type);
+  if (!shader) throw new Error('Failed to create WebGL2 shader');
+  gl.shaderSource(shader, src);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(shader);
+    gl.deleteShader(shader);
+    throw new Error(`Shader compilation failed:\n${log}`);
+  }
+  return shader;
+}
+
+function linkProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  const prog = gl.createProgram();
+  if (!prog) throw new Error('Failed to create WebGL2 program');
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const log = gl.getProgramInfoLog(prog);
+    gl.deleteProgram(prog);
+    throw new Error(`Program link failed:\n${log}`);
+  }
+  return prog;
+}
+
+export class WebGLMapRenderer {
+  private readonly gl: WebGL2RenderingContext;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly supportsHalfFloat: boolean;
+
+  private readonly mapProg: WebGLProgram;
+  private readonly cableProg: WebGLProgram;
+  private readonly landingProg: WebGLProgram;
+  private readonly pulseProg: WebGLProgram;
+  private readonly blurProg: WebGLProgram;
+  private readonly compositeProg: WebGLProgram;
+
+  private readonly emptyVao: WebGLVertexArrayObject;
+  private readonly pulseVao: WebGLVertexArrayObject;
+  private readonly instanceVbo: WebGLBuffer;
+
+  private cableVao: WebGLVertexArrayObject | null = null;
+  private cableVbo: WebGLBuffer | null = null;
+  private cableVertexCount = 0;
+
+  private landingVao: WebGLVertexArrayObject | null = null;
+  private landingVbo: WebGLBuffer | null = null;
+  private landingPointCount = 0;
+
+  private reliefTex: WebGLTexture | null = null;
+  private reliefLoaded = false;
+  private disposed = false;
+
+  private mapFbo: FBO | null = null;
+  private pulseFbo: FBO | null = null;
+  private bloomFboA: FBO | null = null;
+  private bloomFboB: FBO | null = null;
+
+  private width = 1920;
+  private height = 1080;
+  private dpr = 1;
+  private camCx = 0;
+  private camCy = 0;
+  private camZoom = 1;
+  private readonly mapScale = 0.80;
+  private reliefPresetIdx = 0;
+  private cablePresetIdx = 0;
+  private solarEnabled = true;
+  private sunDir: [number, number, number] = [0, 0, 1];
+  private mapDirty = true;
+
+  // Ring buffer for zero-GC GPU pulse uploads
+  private readonly pulseData = new Float32Array(MAX_GPU_PULSES * FLOATS_PER_PULSE);
+  private writeCursor = 0;
+  private highWaterMark = 0;
+  private activeCountEstimate = 0;
+
+  // Cached uniform locations
+  private readonly mapLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly cableLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly landingLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly pulseLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly blurLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly compLocs: Record<string, WebGLUniformLocation | null>;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const gl = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
+    });
+    if (!gl) {
+      throw new Error('WebGL2 is required for GPU-accelerated map rendering.');
+    }
+    this.gl = gl;
+    this.supportsHalfFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
+
+    this.mapProg = linkProgram(gl, FULLSCREEN_VERT, MAP_FRAG);
+    this.cableProg = linkProgram(gl, CABLE_VERT, CABLE_FRAG);
+    this.landingProg = linkProgram(gl, LANDING_VERT, LANDING_FRAG);
+    this.pulseProg = linkProgram(gl, PULSE_VERT, PULSE_FRAG);
+    this.blurProg = linkProgram(gl, FULLSCREEN_VERT, BLUR_FRAG);
+    this.compositeProg = linkProgram(gl, FULLSCREEN_VERT, COMPOSITE_FRAG);
+
+    this.mapLocs = {
+      u_reliefTex: gl.getUniformLocation(this.mapProg, 'u_reliefTex'),
+      u_resolution: gl.getUniformLocation(this.mapProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.mapProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.mapProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.mapProg, 'u_mapScale'),
+      u_reliefStrength: gl.getUniformLocation(this.mapProg, 'u_reliefStrength'),
+      u_contourStrength: gl.getUniformLocation(this.mapProg, 'u_contourStrength'),
+      u_sunDir: gl.getUniformLocation(this.mapProg, 'u_sunDir'),
+      u_solarEnabled: gl.getUniformLocation(this.mapProg, 'u_solarEnabled'),
+    };
+
+    this.cableLocs = {
+      u_resolution: gl.getUniformLocation(this.cableProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.cableProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.cableProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.cableProg, 'u_mapScale'),
+      u_cableAlpha: gl.getUniformLocation(this.cableProg, 'u_cableAlpha'),
+    };
+
+    this.landingLocs = {
+      u_resolution: gl.getUniformLocation(this.landingProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.landingProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.landingProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.landingProg, 'u_mapScale'),
+      u_pointSize: gl.getUniformLocation(this.landingProg, 'u_pointSize'),
+      u_alpha: gl.getUniformLocation(this.landingProg, 'u_alpha'),
+    };
+
+    this.pulseLocs = {
+      u_time: gl.getUniformLocation(this.pulseProg, 'u_time'),
+      u_resolution: gl.getUniformLocation(this.pulseProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.pulseProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.pulseProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.pulseProg, 'u_mapScale'),
+    };
+
+    this.blurLocs = {
+      u_tex: gl.getUniformLocation(this.blurProg, 'u_tex'),
+      u_direction: gl.getUniformLocation(this.blurProg, 'u_direction'),
+    };
+
+    this.compLocs = {
+      u_mapTex: gl.getUniformLocation(this.compositeProg, 'u_mapTex'),
+      u_pulseTex: gl.getUniformLocation(this.compositeProg, 'u_pulseTex'),
+      u_bloomTex: gl.getUniformLocation(this.compositeProg, 'u_bloomTex'),
+      u_bloomIntensity: gl.getUniformLocation(this.compositeProg, 'u_bloomIntensity'),
+    };
+
+    // Empty VAO for fullscreen triangle passes
+    const emptyVao = gl.createVertexArray();
+    if (!emptyVao) throw new Error('Failed to create VAO');
+    this.emptyVao = emptyVao;
+
+    // Instanced quad VAO for pulses
+    const pulseVao = gl.createVertexArray();
+    if (!pulseVao) throw new Error('Failed to create pulse VAO');
+    this.pulseVao = pulseVao;
+    gl.bindVertexArray(pulseVao);
+
+    const quadVerts = new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
+    const quadVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    const instanceVbo = gl.createBuffer();
+    if (!instanceVbo) throw new Error('Failed to create instance VBO');
+    this.instanceVbo = instanceVbo;
+    gl.bindBuffer(gl.ARRAY_BUFFER, instanceVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this.pulseData.byteLength, gl.DYNAMIC_DRAW);
+
+    const stride = FLOATS_PER_PULSE * 4;
+    // location 1: a_pos (vec2)
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 0);
+    gl.vertexAttribDivisor(1, 1);
+
+    // location 2: a_timing (vec2)
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 8);
+    gl.vertexAttribDivisor(2, 1);
+
+    // location 3: a_params (vec2)
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 16);
+    gl.vertexAttribDivisor(3, 1);
+
+    // location 4: a_color (vec4)
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 4, gl.FLOAT, false, stride, 24);
+    gl.vertexAttribDivisor(4, 1);
+
+    gl.bindVertexArray(null);
+
+    // Create 1x1 fallback texture while earth-relief.png loads
+    this.reliefTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.reliefTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([88, 0, 0, 255]),
+    );
+    this.updateSolarPosition(new Date());
+  }
+
+  public updateSolarPosition(now: Date): void {
+    const startOfYear = Date.UTC(now.getUTCFullYear(), 0, 0);
+    const dayOfYear = (now.getTime() - startOfYear) / 86_400_000;
+    const declRad = ((-23.44 * Math.PI) / 180) * Math.cos(((2 * Math.PI) / 365) * (dayOfYear + 10));
+    const utcHours =
+      now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
+    const subsolarLonRad = ((12 - utcHours) * 15 * Math.PI) / 180;
+    const cosDecl = Math.cos(declRad);
+    const nx = cosDecl * Math.cos(subsolarLonRad);
+    const ny = Math.sin(declRad);
+    const nz = cosDecl * Math.sin(subsolarLonRad);
+
+    if (
+      Math.abs(nx - this.sunDir[0]) > 1e-4 ||
+      Math.abs(ny - this.sunDir[1]) > 1e-4 ||
+      Math.abs(nz - this.sunDir[2]) > 1e-4
+    ) {
+      this.sunDir = [nx, ny, nz];
+      if (this.solarEnabled) this.mapDirty = true;
+    }
+  }
+
+  public setSolarEnabled(enabled: boolean): void {
+    if (this.solarEnabled !== enabled) {
+      this.solarEnabled = enabled;
+      this.mapDirty = true;
+    }
+  }
+
+  public toggleSolar(): boolean {
+    this.solarEnabled = !this.solarEnabled;
+    this.mapDirty = true;
+    return this.solarEnabled;
+  }
+
+  public async loadElevationTexture(url: string): Promise<void> {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error(`Failed to load elevation texture: ${url}`));
+      img.src = url;
+    });
+
+    if (this.disposed) return;
+
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0);
+    if (!this.reliefTex) this.reliefTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.reliefTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const anisoExt =
+      gl.getExtension('EXT_texture_filter_anisotropic') ||
+      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+    if (anisoExt) {
+      const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
+      gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.reliefLoaded = true;
+    this.mapDirty = true;
+  }
+
+  public async loadSubmarineCables(url: string): Promise<void> {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`Failed to fetch submarine cables: HTTP ${resp.status}`);
+    const buf = await resp.arrayBuffer();
+    if (this.disposed) return;
+
+    const header = new Uint32Array(buf, 0, 3);
+    if (header[0] !== 0x4c424143) {
+      throw new Error('Invalid cables.bin magic header');
+    }
+    const segVertCount = header[1];
+    const lpCount = header[2];
+
+    const segFloatCount = segVertCount * 3;
+    const segData = new Float32Array(buf, 12, segFloatCount);
+    const lpData = new Float32Array(buf, 12 + segFloatCount * 4, lpCount * 2);
+
+    const gl = this.gl;
+
+    // Upload submarine cable segments VBO
+    this.cableVao = gl.createVertexArray();
+    this.cableVbo = gl.createBuffer();
+    gl.bindVertexArray(this.cableVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.cableVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, segData, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 12, 8);
+    this.cableVertexCount = segVertCount;
+
+    // Upload coastal landing station points VBO
+    this.landingVao = gl.createVertexArray();
+    this.landingVbo = gl.createBuffer();
+    gl.bindVertexArray(this.landingVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.landingVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, lpData, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    this.landingPointCount = lpCount;
+
+    gl.bindVertexArray(null);
+    this.mapDirty = true;
+  }
+
+  public isReliefLoaded(): boolean {
+    return this.reliefLoaded;
+  }
+
+  public setCamera(cx: number, cy: number, zoom: number): void {
+    if (
+      Math.abs(cx - this.camCx) > 1e-6 ||
+      Math.abs(cy - this.camCy) > 1e-6 ||
+      Math.abs(zoom - this.camZoom) > 1e-6
+    ) {
+      this.camCx = cx;
+      this.camCy = cy;
+      this.camZoom = zoom;
+      this.mapDirty = true;
+    }
+  }
+
+  public cycleReliefPreset(): ReliefPreset {
+    this.reliefPresetIdx = (this.reliefPresetIdx + 1) % RELIEF_PRESETS.length;
+    this.mapDirty = true;
+    return RELIEF_PRESETS[this.reliefPresetIdx];
+  }
+
+  public cycleCablePreset(): CablePreset {
+    this.cablePresetIdx = (this.cablePresetIdx + 1) % CABLE_PRESETS.length;
+    this.mapDirty = true;
+    return CABLE_PRESETS[this.cablePresetIdx];
+  }
+
+  public getReliefPreset(): ReliefPreset {
+    return RELIEF_PRESETS[this.reliefPresetIdx];
+  }
+
+  public getMapScale(): number {
+    return this.mapScale;
+  }
+
+  public addPulse(
+    mx: number,
+    my: number,
+    startTimeSec: number,
+    durationSec: number,
+    maxRadiusNorm: number,
+    shape: PulseShape,
+    r: number,
+    g: number,
+    b: number,
+    intensity: number,
+  ): void {
+    const idx = this.writeCursor;
+    const base = idx * FLOATS_PER_PULSE;
+    this.pulseData[base] = mx;
+    this.pulseData[base + 1] = my;
+    this.pulseData[base + 2] = startTimeSec;
+    this.pulseData[base + 3] = durationSec;
+    this.pulseData[base + 4] = maxRadiusNorm;
+    this.pulseData[base + 5] = shape;
+    this.pulseData[base + 6] = r;
+    this.pulseData[base + 7] = g;
+    this.pulseData[base + 8] = b;
+    this.pulseData[base + 9] = intensity;
+
+    this.writeCursor = (idx + 1) % MAX_GPU_PULSES;
+    if (this.highWaterMark < MAX_GPU_PULSES) {
+      this.highWaterMark++;
+    }
+    this.activeCountEstimate++;
+  }
+
+  public clearPulses(): void {
+    this.pulseData.fill(0);
+    this.writeCursor = 0;
+    this.highWaterMark = 0;
+    this.activeCountEstimate = 0;
+  }
+
+  public getActiveCountEstimate(): number {
+    return this.activeCountEstimate;
+  }
+
+  public resize(cssWidth: number, cssHeight: number, dpr = window.devicePixelRatio || 1): void {
+    if (this.disposed) return;
+    const clampedDpr = Math.min(Math.max(dpr, 1), 2);
+    const w = Math.max(1, Math.round(cssWidth * clampedDpr));
+    const h = Math.max(1, Math.round(cssHeight * clampedDpr));
+
+    if (w === this.width && h === this.height && this.mapFbo !== null) {
+      return;
+    }
+
+    this.width = w;
+    this.height = h;
+    this.dpr = clampedDpr;
+    this.canvas.width = w;
+    this.canvas.height = h;
+
+    this.destroyFbos();
+    this.mapFbo = this.createFbo(w, h, false);
+    this.pulseFbo = this.createFbo(w, h, this.supportsHalfFloat);
+    const bw = Math.max(1, Math.floor(w / 2));
+    const bh = Math.max(1, Math.floor(h / 2));
+    this.bloomFboA = this.createFbo(bw, bh, this.supportsHalfFloat);
+    this.bloomFboB = this.createFbo(bw, bh, this.supportsHalfFloat);
+    this.mapDirty = true;
+  }
+
+  private createFbo(width: number, height: number, hdr: boolean): FBO {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    const fb = gl.createFramebuffer();
+    if (!tex || !fb) throw new Error('Failed to create FBO resources');
+
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const internalFormat = hdr ? gl.RGBA16F : gl.RGBA8;
+    const type = hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, gl.RGBA, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    return { fb, tex, width, height };
+  }
+
+  private destroyFbos(): void {
+    const gl = this.gl;
+    for (const fbo of [this.mapFbo, this.pulseFbo, this.bloomFboA, this.bloomFboB]) {
+      if (fbo) {
+        gl.deleteFramebuffer(fbo.fb);
+        gl.deleteTexture(fbo.tex);
+      }
+    }
+    this.mapFbo = null;
+    this.pulseFbo = null;
+    this.bloomFboA = null;
+    this.bloomFboB = null;
+  }
+
+  public render(nowSec: number): void {
+    if (this.disposed) return;
+    const gl = this.gl;
+    if (!this.mapFbo || !this.pulseFbo || !this.bloomFboA || !this.bloomFboB) {
+      this.resize(this.canvas.clientWidth || 1920, this.canvas.clientHeight || 1080);
+    }
+    const mapFbo = this.mapFbo!;
+    const pulseFbo = this.pulseFbo!;
+    const bloomA = this.bloomFboA!;
+    const bloomB = this.bloomFboB!;
+
+    // Pass 1: Render elevation & bathymetry Mollweide map only when camera/viewport/preset changes
+    if (this.mapDirty) {
+      const preset = RELIEF_PRESETS[this.reliefPresetIdx];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, mapFbo.fb);
+      gl.viewport(0, 0, mapFbo.width, mapFbo.height);
+      gl.disable(gl.BLEND);
+      gl.useProgram(this.mapProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.reliefTex);
+      gl.uniform1i(this.mapLocs.u_reliefTex, 0);
+      gl.uniform2f(this.mapLocs.u_resolution, mapFbo.width, mapFbo.height);
+      gl.uniform2f(this.mapLocs.u_camCenter, this.camCx, this.camCy);
+      gl.uniform1f(this.mapLocs.u_camZoom, this.camZoom);
+      gl.uniform1f(this.mapLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.mapLocs.u_reliefStrength, preset.reliefStrength);
+      gl.uniform1f(this.mapLocs.u_contourStrength, preset.contourStrength);
+      gl.uniform3f(this.mapLocs.u_sunDir, this.sunDir[0], this.sunDir[1], this.sunDir[2]);
+      gl.uniform1f(this.mapLocs.u_solarEnabled, this.solarEnabled ? 1.0 : 0.0);
+      gl.bindVertexArray(this.emptyVao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Pass 1b & 1c: Composite GPU submarine cables & coastal landing stations into cached mapFbo
+      const cablePreset = CABLE_PRESETS[this.cablePresetIdx];
+      if (cablePreset.cableAlpha > 0 && this.cableVao && this.cableVertexCount > 0) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        gl.useProgram(this.cableProg);
+        gl.uniform2f(this.cableLocs.u_resolution, mapFbo.width, mapFbo.height);
+        gl.uniform2f(this.cableLocs.u_camCenter, this.camCx, this.camCy);
+        gl.uniform1f(this.cableLocs.u_camZoom, this.camZoom);
+        gl.uniform1f(this.cableLocs.u_mapScale, this.mapScale);
+        gl.uniform1f(this.cableLocs.u_cableAlpha, cablePreset.cableAlpha);
+        gl.bindVertexArray(this.cableVao);
+        gl.drawArrays(gl.LINES, 0, this.cableVertexCount);
+
+        if (cablePreset.landingAlpha > 0 && this.landingVao && this.landingPointCount > 0) {
+          gl.useProgram(this.landingProg);
+          gl.uniform2f(this.landingLocs.u_resolution, mapFbo.width, mapFbo.height);
+          gl.uniform2f(this.landingLocs.u_camCenter, this.camCx, this.camCy);
+          gl.uniform1f(this.landingLocs.u_camZoom, this.camZoom);
+          gl.uniform1f(this.landingLocs.u_mapScale, this.mapScale);
+          gl.uniform1f(this.landingLocs.u_pointSize, 3.0 * this.dpr);
+          gl.uniform1f(this.landingLocs.u_alpha, cablePreset.landingAlpha);
+          gl.bindVertexArray(this.landingVao);
+          gl.drawArrays(gl.POINTS, 0, this.landingPointCount);
+        }
+        gl.disable(gl.BLEND);
+      }
+
+      this.mapDirty = false;
+    }
+
+    // Pass 2: Render all active BGP pulses in ONE instanced additive draw call into pulseFbo
+    gl.bindFramebuffer(gl.FRAMEBUFFER, pulseFbo.fb);
+    gl.viewport(0, 0, pulseFbo.width, pulseFbo.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    if (this.highWaterMark > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.useProgram(this.pulseProg);
+      gl.uniform1f(this.pulseLocs.u_time, nowSec);
+      gl.uniform2f(this.pulseLocs.u_resolution, pulseFbo.width, pulseFbo.height);
+      gl.uniform2f(this.pulseLocs.u_camCenter, this.camCx, this.camCy);
+      gl.uniform1f(this.pulseLocs.u_camZoom, this.camZoom);
+      gl.uniform1f(this.pulseLocs.u_mapScale, this.mapScale);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+      gl.bufferSubData(
+        gl.ARRAY_BUFFER,
+        0,
+        this.pulseData.subarray(0, this.highWaterMark * FLOATS_PER_PULSE),
+      );
+      gl.bindVertexArray(this.pulseVao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.highWaterMark);
+    }
+
+    // Pass 3: Separable Gaussian bloom (Horizontal into bloomA, Vertical into bloomB)
+    gl.disable(gl.BLEND);
+    gl.useProgram(this.blurProg);
+    gl.bindVertexArray(this.emptyVao);
+
+    // 3a: Horizontal blur (pulseFbo -> bloomA)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fb);
+    gl.viewport(0, 0, bloomA.width, bloomA.height);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, pulseFbo.tex);
+    gl.uniform1i(this.blurLocs.u_tex, 0);
+    gl.uniform2f(this.blurLocs.u_direction, 1.0 / bloomA.width, 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 3b: Vertical blur (bloomA -> bloomB)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fb);
+    gl.viewport(0, 0, bloomB.width, bloomB.height);
+    gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
+    gl.uniform2f(this.blurLocs.u_direction, 0.0, 1.0 / bloomB.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // Second wider bloom pass for atmospheric optical glow
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fb);
+    gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
+    gl.uniform2f(this.blurLocs.u_direction, 2.2 / bloomA.width, 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fb);
+    gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
+    gl.uniform2f(this.blurLocs.u_direction, 0.0, 2.2 / bloomB.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // Pass 4: Composite Map + Sharp Pulses + Bloom onto default screen framebuffer
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.width, this.height);
+    gl.useProgram(this.compositeProg);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, mapFbo.tex);
+    gl.uniform1i(this.compLocs.u_mapTex, 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, pulseFbo.tex);
+    gl.uniform1i(this.compLocs.u_pulseTex, 1);
+
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
+    gl.uniform1i(this.compLocs.u_bloomTex, 2);
+
+    gl.uniform1f(this.compLocs.u_bloomIntensity, 0.58);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const gl = this.gl;
+    this.destroyFbos();
+    if (this.reliefTex) {
+      gl.deleteTexture(this.reliefTex);
+      this.reliefTex = null;
+    }
+    gl.deleteBuffer(this.instanceVbo);
+    gl.deleteVertexArray(this.pulseVao);
+    gl.deleteVertexArray(this.emptyVao);
+    if (this.cableVbo) gl.deleteBuffer(this.cableVbo);
+    if (this.cableVao) gl.deleteVertexArray(this.cableVao);
+    if (this.landingVbo) gl.deleteBuffer(this.landingVbo);
+    if (this.landingVao) gl.deleteVertexArray(this.landingVao);
+    gl.deleteProgram(this.mapProg);
+    gl.deleteProgram(this.cableProg);
+    gl.deleteProgram(this.landingProg);
+    gl.deleteProgram(this.pulseProg);
+    gl.deleteProgram(this.blurProg);
+    gl.deleteProgram(this.compositeProg);
+  }
+}

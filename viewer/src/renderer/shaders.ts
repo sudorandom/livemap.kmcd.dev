@@ -1,0 +1,532 @@
+export const FULLSCREEN_VERT = `#version 300 es
+precision highp float;
+
+const vec2 POS[3] = vec2[3](
+  vec2(-1.0, -1.0),
+  vec2( 3.0, -1.0),
+  vec2(-1.0,  3.0)
+);
+
+out vec2 v_uv;
+
+void main() {
+  vec2 pos = POS[gl_VertexID];
+  v_uv = pos * 0.5 + 0.5;
+  gl_Position = vec4(pos, 0.0, 1.0);
+}
+`;
+
+/**
+ * Pass 1: Analytical inverse Mollweide projection with real-time GPU
+ * land topography hillshading, ocean bathymetry relief, depth/elevation
+ * contour isolines, crisp coastlines, and anti-aliased graticules.
+ *
+ * earth-relief.png channel layout:
+ *   R = Natural Earth GRAY_50M_SR_OB (ocean bottom bathymetry ~0.31-0.41, land relief ~0.40-0.84)
+ *   G = Continuous land elevation heightmap (0.0 sea level -> 1.0 high peaks)
+ *   B = Crisp land/sea mask (0.0 ocean -> 1.0 land)
+ */
+export const MAP_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_reliefTex;
+uniform vec2 u_resolution;
+uniform vec2 u_camCenter;
+uniform float u_camZoom;
+uniform float u_mapScale;
+uniform float u_reliefStrength;
+uniform float u_contourStrength;
+uniform vec3 u_sunDir;
+uniform float u_solarEnabled;
+
+const float PI = 3.14159265359;
+
+// Screen UV -> Normalized Mollweide coordinates (mx in [-2, 2], my in [-1, 1])
+vec2 screenToMollweide(vec2 uv) {
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  // Fit 2:1 Mollweide ellipse comfortably into the viewport with balanced margins
+  float halfH = 1.0 / u_mapScale;
+  float halfW = halfH * aspect;
+  // Balanced upward offset so globe breathes at the top while South America & Australia sit clear of bottom HUD
+  vec2 centered = (uv - vec2(0.5, 0.565)) * 2.0;
+  vec2 world = vec2(centered.x * halfW, centered.y * halfH);
+  return world / u_camZoom + u_camCenter;
+}
+
+float contourLine(float val, float stepInterval, float widthPx) {
+  float scaled = val / stepInterval;
+  float dist = abs(fract(scaled - 0.5) - 0.5);
+  float fw = max(fwidth(scaled), 1e-4);
+  return 1.0 - smoothstep(0.0, fw * widthPx, dist);
+}
+
+void main() {
+  vec2 m = screenToMollweide(v_uv);
+  float r2 = (m.x * m.x) * 0.25 + (m.y * m.y);
+
+  // Subtle deep abyssal outer void with soft atmospheric horizon around ellipse
+  vec3 voidCol = vec3(0.014, 0.024, 0.044);
+  float outerDist = sqrt(max(r2, 1e-6)) - 1.0;
+  float fwR = max(fwidth(r2), 0.002);
+
+  if (r2 > 1.02) {
+    float atm = exp(-outerDist * 18.0) * 0.16;
+    vec3 col = voidCol + vec3(0.09, 0.24, 0.42) * atm;
+    outColor = vec4(col, 1.0);
+    return;
+  }
+
+  // Exact analytical inverse Mollweide
+  float clampedY = clamp(m.y, -0.9999, 0.9999);
+  float theta = asin(clampedY);
+  float latRad = asin(clamp((2.0 * theta + sin(2.0 * theta)) / PI, -1.0, 1.0));
+  float cosT = max(cos(theta), 1e-4);
+  float lonRad = (PI * m.x) / (2.0 * cosT);
+
+  vec2 equirectUv = vec2(
+    clamp(lonRad / (2.0 * PI) + 0.5, 0.0, 1.0),
+    clamp(0.5 - latRad / PI, 0.0, 1.0)
+  );
+
+  vec3 sampleCenter = texture(u_reliefTex, equirectUv).rgb;
+  float reliefGray = sampleCenter.r;
+  float landElev = sampleCenter.g;
+  float landMask = sampleCenter.b;
+
+  // Finite-difference texel taps for real-time directional hillshade on both sea floor & land
+  vec2 texel = vec2(1.0 / 4096.0, 1.0 / 2048.0) * mix(1.2, 0.65, clamp((u_camZoom - 1.0) * 0.5, 0.0, 1.0));
+  vec3 sL = texture(u_reliefTex, vec2(fract(equirectUv.x - texel.x), equirectUv.y)).rgb;
+  vec3 sR = texture(u_reliefTex, vec2(fract(equirectUv.x + texel.x), equirectUv.y)).rgb;
+  vec3 sU = texture(u_reliefTex, vec2(equirectUv.x, clamp(equirectUv.y - texel.y, 0.0, 1.0))).rgb;
+  vec3 sD = texture(u_reliefTex, vec2(equirectUv.x, clamp(equirectUv.y + texel.y, 0.0, 1.0))).rgb;
+
+  // NW directional sun vector (classic Swiss/cartographic illumination)
+  vec3 lightDir = normalize(vec3(-0.62, 0.58, 0.53));
+
+  // --- OCEAN BATHYMETRY ---
+  // Measured Natural Earth ocean floor luminance: p1=0.314 (trenches), p50=0.345 (abyssal), p99=0.400 (shelf)
+  float bathNorm = clamp((reliefGray - 0.302) / (0.412 - 0.302), 0.0, 1.0);
+  float bDx = (sR.r - sL.r) * 26.0 * u_reliefStrength;
+  float bDy = (sU.r - sD.r) * 26.0 * u_reliefStrength;
+  vec3 bathNormal = normalize(vec3(-bDx, -bDy, 1.0));
+  float bathShade = clamp(dot(bathNormal, lightDir), 0.25, 1.35);
+
+  // Rich oceanographic bathymetry color ramp (deep trenches -> abyssal plains -> mid-ocean ridges -> continental shelf)
+  vec3 colTrench = vec3(0.015, 0.036, 0.072);
+  vec3 colAbyss  = vec3(0.025, 0.062, 0.122);
+  vec3 colRidge  = vec3(0.048, 0.115, 0.205);
+  vec3 colShelf  = vec3(0.088, 0.200, 0.325);
+
+  vec3 oceanCol = mix(colTrench, colAbyss, smoothstep(0.0, 0.36, bathNorm));
+  oceanCol = mix(oceanCol, colRidge, smoothstep(0.36, 0.72, bathNorm));
+  oceanCol = mix(oceanCol, colShelf, smoothstep(0.72, 1.0, bathNorm));
+
+  // Modulate with directional seafloor ridge lighting
+  oceanCol *= mix(0.78, 1.24, clamp((bathShade - 0.35) * 1.15, 0.0, 1.0));
+
+  // Subtle bathymetric depth contour lines (shelf break, abyssal terraces, ocean basins)
+  float bathContour = contourLine(bathNorm, 0.14, 1.15) * 0.20 * u_contourStrength;
+  oceanCol += vec3(0.14, 0.34, 0.56) * bathContour;
+
+  // --- LAND TOPOGRAPHY ---
+  // Combine continuous elevation (G) + Natural Earth shaded relief (R) + GPU normal hillshade
+  float elevCurve = pow(clamp(landElev, 0.0, 1.0), 0.72);
+  float lDx = ((sR.g - sL.g) * 6.5 + (sR.r - sL.r) * 2.4) * u_reliefStrength;
+  float lDy = ((sU.g - sD.g) * 6.5 + (sU.r - sD.r) * 2.4) * u_reliefStrength;
+  vec3 landNormal = normalize(vec3(-lDx, -lDy, 1.0));
+  float landHill = clamp(dot(landNormal, lightDir), 0.25, 1.35);
+
+  // Natural Earth shaded relief factor centered around ~0.68
+  float neRelief = clamp((reliefGray - 0.38) / 0.46, 0.0, 1.0);
+  float combinedShade = mix(neRelief, landHill, 0.58);
+
+  // Dark cartographic hypsometric palette: obsidian coastal plains -> slate highlands -> cool granite peaks
+  vec3 colLowland  = vec3(0.075, 0.104, 0.148);
+  vec3 colUpland   = vec3(0.112, 0.155, 0.212);
+  vec3 colPlateau  = vec3(0.165, 0.222, 0.295);
+  vec3 colAlpine   = vec3(0.245, 0.320, 0.410);
+  vec3 colPeak     = vec3(0.365, 0.455, 0.555);
+
+  vec3 landCol = mix(colLowland, colUpland, smoothstep(0.0, 0.24, elevCurve));
+  landCol = mix(landCol, colPlateau, smoothstep(0.24, 0.52, elevCurve));
+  landCol = mix(landCol, colAlpine, smoothstep(0.52, 0.78, elevCurve));
+  landCol = mix(landCol, colPeak, smoothstep(0.78, 1.0, elevCurve));
+
+  // Apply sculpted relief lighting
+  landCol *= mix(0.68, 1.34, clamp(combinedShade, 0.0, 1.0));
+
+  // Subtle warm-slate highland sheen on sunlit mountain ridges
+  float ridgeSpec = pow(max(landHill - 0.65, 0.0), 2.0) * elevCurve * 0.28 * u_reliefStrength;
+  landCol += vec3(0.45, 0.58, 0.74) * ridgeSpec;
+
+  // Crisp topographic elevation contours
+  float landContour = contourLine(elevCurve, 0.125, 1.1) * 0.22 * u_contourStrength;
+  landCol += vec3(0.26, 0.39, 0.54) * landContour * smoothstep(0.04, 0.20, elevCurve);
+
+  // Blend ocean & land smoothly using the crisp land mask
+  float isLand = smoothstep(0.38, 0.62, landMask);
+  vec3 mapCol = mix(oceanCol, landCol, isLand);
+
+  // Luminous crisp coastline rim where land meets sea
+  float coastEdge = 1.0 - abs(landMask * 2.0 - 1.0);
+  coastEdge = smoothstep(0.15, 0.85, coastEdge);
+  float maskGrad = length(vec2(sR.b - sL.b, sU.b - sD.b));
+  float coastLine = clamp(coastEdge * 0.55 + smoothstep(0.12, 0.75, maskGrad) * 0.85, 0.0, 1.0);
+  mapCol = mix(mapCol, vec3(0.22, 0.44, 0.66), coastLine * 0.62);
+
+  // --- LIVE SOLAR DAY/NIGHT TERMINATOR ---
+  if (u_solarEnabled > 0.5) {
+    float cosLat = cos(latRad);
+    vec3 spherePos = vec3(cosLat * cos(lonRad), sin(latRad), cosLat * sin(lonRad));
+    float sunDot = dot(spherePos, u_sunDir);
+    float dayFactor = smoothstep(-0.14, 0.16, sunDot);
+    // Gentle cool night shading that keeps elevation and bathymetry clearly legible
+    vec3 nightTint = vec3(0.68, 0.74, 0.88);
+    vec3 dayTint = vec3(1.04, 1.03, 1.0);
+    mapCol *= mix(nightTint, dayTint, dayFactor);
+    // Whisper-soft atmospheric twilight glow along the solar terminator arc
+    float twilight = exp(-pow((sunDot - 0.005) / 0.065, 2.0));
+    mapCol += vec3(0.28, 0.14, 0.08) * twilight * mix(0.22, 0.34, isLand);
+  }
+
+  // --- ANALYTICAL MOLLWEIDE GRATICULE (15 deg grid, Equator & Prime Meridian) ---
+  float latDeg = latRad * (180.0 / PI);
+  float lonDeg = lonRad * (180.0 / PI);
+  float latGrid = contourLine(latDeg + 90.0, 15.0, 1.05);
+  float lonGrid = contourLine(lonDeg + 180.0, 15.0, 1.05);
+  float grid = max(latGrid, lonGrid);
+
+  float eqLine = 1.0 - smoothstep(0.0, max(fwidth(latDeg), 0.05) * 1.4, abs(latDeg));
+  float pmLine = 1.0 - smoothstep(0.0, max(fwidth(lonDeg), 0.05) * 1.4, abs(lonDeg));
+  float majorGrid = max(eqLine, pmLine);
+
+  mapCol = mix(mapCol, vec3(0.24, 0.42, 0.64), grid * mix(0.08, 0.045, isLand));
+  mapCol = mix(mapCol, vec3(0.28, 0.48, 0.72), majorGrid * 0.08);
+
+  // Anti-aliased Mollweide globe boundary & subtle limb darkening
+  float limb = smoothstep(1.0, 0.82, r2);
+  mapCol *= mix(0.84, 1.0, limb);
+
+  float insideMask = 1.0 - smoothstep(1.0 - fwR, 1.0 + fwR, r2);
+  float rimGlow = exp(-abs(outerDist) * 32.0) * 0.30;
+  vec3 outerCol = voidCol + vec3(0.10, 0.26, 0.46) * exp(-max(outerDist, 0.0) * 18.0) * 0.16;
+
+  vec3 finalCol = mix(outerCol, mapCol, insideMask) + vec3(0.18, 0.40, 0.64) * rimGlow;
+  outColor = vec4(finalCol, 1.0);
+}
+`;
+
+/**
+ * Pass 1b: GPU Submarine Fiber-Optic Cables (736 systems, 16,716 curved Mollweide segments).
+ * Drawn with additive-alpha directly into the cached base map FBO so major chokepoints
+ * (Trans-Atlantic, Mediterranean, Red Sea, Malacca) naturally brighten like real fiber arteries.
+ */
+export const CABLE_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in float a_tint;
+
+uniform vec2 u_resolution;
+uniform vec2 u_camCenter;
+uniform float u_camZoom;
+uniform float u_mapScale;
+
+out float v_tint;
+
+void main() {
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  float halfH = 1.0 / u_mapScale;
+  float halfW = halfH * aspect;
+
+  vec2 camRel = (a_pos - u_camCenter) * u_camZoom;
+  vec2 ndc = vec2(
+    camRel.x / halfW,
+    camRel.y / halfH + 0.13
+  );
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  v_tint = a_tint;
+}
+`;
+
+export const CABLE_FRAG = `#version 300 es
+precision highp float;
+
+in float v_tint;
+out vec4 outColor;
+
+uniform float u_cableAlpha;
+
+void main() {
+  // Subtle oceanic fiber-optic palette variation across cable systems
+  vec3 c1 = vec3(0.10, 0.72, 0.86); // Glacial cyan
+  vec3 c2 = vec3(0.16, 0.84, 0.78); // Seafoam turquoise
+  vec3 c3 = vec3(0.24, 0.62, 0.96); // Deep cobalt-aqua
+  vec3 col = v_tint < 0.5
+    ? mix(c1, c2, v_tint * 2.0)
+    : mix(c2, c3, (v_tint - 0.5) * 2.0);
+  outColor = vec4(col, u_cableAlpha);
+}
+`;
+
+/**
+ * Pass 1c: GPU Submarine Cable Landing Stations (1,930 coastal termination points).
+ */
+export const LANDING_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_pos;
+
+uniform vec2 u_resolution;
+uniform vec2 u_camCenter;
+uniform float u_camZoom;
+uniform float u_mapScale;
+uniform float u_pointSize;
+
+void main() {
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  float halfH = 1.0 / u_mapScale;
+  float halfW = halfH * aspect;
+
+  vec2 camRel = (a_pos - u_camCenter) * u_camZoom;
+  vec2 ndc = vec2(
+    camRel.x / halfW,
+    camRel.y / halfH + 0.13
+  );
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  gl_PointSize = u_pointSize * mix(1.0, 1.65, clamp((u_camZoom - 1.0) * 0.45, 0.0, 1.0));
+}
+`;
+
+export const LANDING_FRAG = `#version 300 es
+precision highp float;
+
+out vec4 outColor;
+uniform float u_alpha;
+
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float d = length(p);
+  if (d > 1.0) discard;
+  float core = exp(-d * d * 4.5);
+  outColor = vec4(vec3(0.45, 0.92, 0.98), core * u_alpha);
+}
+`;
+
+/**
+ * Pass 2: GPU-Instanced BGP Pulse & Anomaly Shader (32,768 simultaneous pulses in 1 draw call).
+ *
+ * Instance attributes:
+ *   a_pos    (location 1): vec2(mx, my) in normalized Mollweide space
+ *   a_timing (location 2): vec2(startTimeSec, durationSec)
+ *   a_params (location 3): vec2(maxRadiusNorm, shapeId)
+ *   a_color  (location 4): vec4(r, g, b, intensity)
+ */
+export const PULSE_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_quad;
+layout(location = 1) in vec2 a_pos;
+layout(location = 2) in vec2 a_timing;
+layout(location = 3) in vec2 a_params;
+layout(location = 4) in vec4 a_color;
+
+uniform float u_time;
+uniform vec2 u_resolution;
+uniform vec2 u_camCenter;
+uniform float u_camZoom;
+uniform float u_mapScale;
+
+out vec2 v_local;
+out float v_progress;
+out float v_shape;
+out vec4 v_color;
+
+void main() {
+  float duration = max(a_timing.y, 0.001);
+  float progress = (u_time - a_timing.x) / duration;
+
+  if (progress < 0.0 || progress > 1.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_progress = -1.0;
+    return;
+  }
+
+  float shape = a_params.y;
+  // Ease-out radial expansion so shockwaves burst outward swiftly and glide to a soft dissolve
+  float eased = 1.0 - pow(1.0 - progress, 2.6);
+  float shapeMult = (shape > 1.5 && shape < 2.5) ? 1.85 : 1.0;
+  float worldRadius = a_params.x * (0.14 + 0.86 * eased) * shapeMult;
+  // Dampen pulse radius slightly when zoomed in so regional detail stays crisp
+  worldRadius /= pow(max(u_camZoom, 1.0), 0.42);
+
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  float halfH = 1.0 / u_mapScale;
+  float halfW = halfH * aspect;
+
+  vec2 camRel = (a_pos - u_camCenter) * u_camZoom;
+  vec2 worldPt = camRel + a_quad * worldRadius;
+
+  vec2 ndc = vec2(
+    worldPt.x / halfW,
+    worldPt.y / halfH + 0.13 // Matches the 0.565 vertical map center offset in MAP_FRAG
+  );
+
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  v_local = a_quad;
+  v_progress = progress;
+  v_shape = shape;
+  v_color = a_color;
+}
+`;
+
+export const PULSE_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 v_local;
+in float v_progress;
+in float v_shape;
+in vec4 v_color;
+
+out vec4 outColor;
+
+void main() {
+  if (v_progress < 0.0 || v_progress > 1.0) discard;
+
+  vec2 p = v_local;
+  float d = length(p);
+  if (d > 1.0 && v_shape < 0.5) discard;
+
+  float fade = pow(1.0 - v_progress, 1.45);
+  float intensity = 0.0;
+  float coreHot = 0.0;
+
+  if (v_shape < 0.5) {
+    // Shape 0: Crisp luminous shockwave ring + pinpoint core flash
+    float ringPos = 0.86;
+    float ringWidth = mix(0.15, 0.07, v_progress);
+    float ring = exp(-pow((d - ringPos) / ringWidth, 2.0));
+    float innerTrail = smoothstep(0.90, 0.35, d) * 0.14 * (1.0 - v_progress);
+    float core = exp(-d * d * 34.0) * pow(1.0 - v_progress, 2.4) * 0.95;
+    intensity = (ring * 0.88 + innerTrail + core) * fade;
+    coreHot = core * 0.55;
+  } else if (v_shape < 1.5) {
+    // Shape 1: Diamond / Square pulse (Route Leak)
+    float sd = abs(p.x) + abs(p.y);
+    if (sd > 1.05) discard;
+    float ring = exp(-pow((sd - 0.86) / 0.085, 2.0));
+    float core = exp(-sd * sd * 24.0) * pow(1.0 - v_progress, 2.2) * 0.85;
+    intensity = (ring * 0.95 + core) * fade;
+    coreHot = core * 0.45;
+  } else if (v_shape < 2.5) {
+    // Shape 2: Anamorphic 4-point diffraction star flare + double shockwave (Hijack / Bogon)
+    float angle = 0.26 + v_progress * 0.45;
+    float ca = cos(angle);
+    float sa = sin(angle);
+    vec2 rp = vec2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+
+    float flareEnv = pow(sin(v_progress * 3.14159265), 1.35);
+    float spikeX = exp(-abs(rp.y) * 34.0) * exp(-abs(rp.x) * 2.6);
+    float spikeY = exp(-abs(rp.x) * 34.0) * exp(-abs(rp.y) * 2.6);
+    float diag1 = exp(-abs(rp.x - rp.y) * 28.0) * exp(-length(rp) * 4.0) * 0.45;
+    float diag2 = exp(-abs(rp.x + rp.y) * 28.0) * exp(-length(rp) * 4.0) * 0.45;
+    float star = (spikeX + spikeY + diag1 + diag2) * flareEnv * 1.25;
+    float core = exp(-d * d * 44.0) * flareEnv * 1.75;
+    float shock = exp(-pow((d - 0.84) / 0.065, 2.0)) * fade * 0.82;
+    intensity = star + core + shock;
+    coreHot = core * 0.72;
+  } else {
+    // Shape 3: Equilateral Triangle Shockwave (DDoS Mitigation)
+    const float k = 1.7320508;
+    vec2 tp = p * 1.15;
+    tp.x = abs(tp.x) - 0.72;
+    tp.y = tp.y + 0.42;
+    if (tp.x + k * tp.y > 0.0) {
+      tp = vec2(tp.x - k * tp.y, -k * tp.x - tp.y) * 0.5;
+    }
+    tp.x -= clamp(tp.x, -1.44, 0.0);
+    float triDist = -length(tp) * sign(tp.y);
+    float ring = exp(-pow(triDist / 0.10, 2.0)) * step(triDist, 0.25);
+    float core = exp(-d * d * 20.0) * pow(1.0 - v_progress, 2.0) * 0.85;
+    intensity = (ring * 0.95 + core) * fade;
+    coreHot = core * 0.45;
+  }
+
+  intensity *= v_color.a;
+  if (intensity < 0.002) discard;
+
+  vec3 col = v_color.rgb * intensity + vec3(1.0, 0.97, 0.94) * coreHot * v_color.a * 0.45;
+  outColor = vec4(col, intensity);
+}
+`;
+
+/**
+ * Pass 3: Separable 9-tap Gaussian blur for silky optical bloom around BGP hotspots.
+ */
+export const BLUR_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_tex;
+uniform vec2 u_direction; // (1/w, 0) or (0, 1/h)
+
+const float WEIGHTS[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+
+void main() {
+  vec3 acc = texture(u_tex, v_uv).rgb * WEIGHTS[0];
+  for (int i = 1; i < 5; i++) {
+    vec2 off = u_direction * float(i) * 1.45;
+    acc += texture(u_tex, v_uv + off).rgb * WEIGHTS[i];
+    acc += texture(u_tex, v_uv - off).rgb * WEIGHTS[i];
+  }
+  outColor = vec4(acc, 1.0);
+}
+`;
+
+/**
+ * Pass 4: Filmic ACES-inspired highlight rolloff & composite of
+ * Elevation/Bathymetry Base Map + Crisp Pulses + Optical Bloom.
+ */
+export const COMPOSITE_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_mapTex;
+uniform sampler2D u_pulseTex;
+uniform sampler2D u_bloomTex;
+uniform float u_bloomIntensity;
+
+vec3 softHighlightCompress(vec3 x) {
+  // Smooth knee that lets stacked hotspots incandesce cleanly without harsh channel clipping
+  vec3 a = x * (x + 0.18);
+  vec3 b = x * (0.92 * x + 0.55) + 0.06;
+  return clamp(a / b, 0.0, 1.0);
+}
+
+void main() {
+  vec3 baseMap = texture(u_mapTex, v_uv).rgb;
+  vec3 pulses = texture(u_pulseTex, v_uv).rgb;
+  vec3 bloom = texture(u_bloomTex, v_uv).rgb * u_bloomIntensity;
+
+  vec3 lightEnergy = pulses + bloom;
+  // Subtle incandescent white core lift when massive routing storms stack at one hub
+  float lum = dot(lightEnergy, vec3(0.2126, 0.7152, 0.0722));
+  vec3 incandescent = mix(lightEnergy, vec3(lum), smoothstep(1.3, 4.2, lum) * 0.45);
+
+  vec3 combined = baseMap + softHighlightCompress(incandescent * 1.15);
+
+  // Subtle edge vignette to frame the 4K broadcast canvas
+  vec2 vigUv = v_uv * 2.0 - 1.0;
+  float vignette = 1.0 - dot(vigUv * vec2(0.45, 0.52), vigUv * vec2(0.45, 0.52)) * 0.28;
+  combined *= clamp(vignette, 0.72, 1.0);
+
+  outColor = vec4(combined, 1.0);
+}
+`;

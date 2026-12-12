@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+:root {
+  --hud-bg: rgba(5, 10, 19, 0.84);
+  --hud-bg-strong: rgba(4, 9, 17, 0.92);
+  --hud-border: rgba(132, 180, 230, 0.22);
+  --hud-border-bright: rgba(154, 204, 250, 0.36);
+  --text-primary: #f4f8fd;
+  --text-secondary: #c2d5e8;
+  --text-muted: #9eb6cf;
+  --rpki-valid: #00f5a0;
+  --rpki-invalid: #ff3870;
+  --rpki-unknown: #6b7f96;
+  /* Broadcast-legible root scale: 19.2px @ 1080p, 38.4px @ 4K */
+  font-size: clamp(13px, 1vw, 38.4px);
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #03060c;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--text-primary);
+  cursor: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+}
+
+.font-display {
+  font-family: 'Barlow Condensed', 'Barlow', sans-serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-panel {
+  background: var(--hud-bg);
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  border: 1px solid var(--hud-border);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(173, 210, 248, 0.08);
+}
+
+.hud-divider {
+  border-color: rgba(120, 168, 218, 0.14);
+}
+
+@keyframes live-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+.animate-live-dot {
+  animation: live-dot-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes flappy-hop {
+  0% {
+    transform: translateY(0) rotate(-6deg);
+  }
+  30% {
+    transform: translateY(-1.8rem) rotate(-14deg);
+  }
+  60% {
+    transform: translateY(0.4rem) rotate(8deg);
+  }
+  80% {
+    transform: translateY(-0.9rem) rotate(-8deg);
+  }
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+}
+
+.animate-flappy-hop {
+  animation: flappy-hop 1.4s cubic-bezier(0.32, 0.72, 0, 1) infinite;
+}
+
+@keyframes toast-fade {
+  0% {
+    opacity: 0;
+    transform: translateY(-0.4rem);
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-0.3rem);
+  }
+}
+
+.animate-toast {
+  animation: toast-fade 2.6s ease-out forwards;
+}

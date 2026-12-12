@@ -227,6 +227,31 @@ service LiveMapService {
     rpc StreamAlerts(StreamAlertsRequest) returns (stream StreamAlertsResponse);
     rpc GetRecentAlerts(GetRecentAlertsRequest) returns (GetRecentAlertsResponse);
     rpc GetFlappiestNetworks(GetFlappiestNetworksRequest) returns (GetFlappiestNetworksResponse);
+    rpc GetCloudflareOutages(GetCloudflareOutagesRequest) returns (GetCloudflareOutagesResponse);
+}
+
+message CloudflareOutage {
+    string id = 1;
+    string source = 2;
+    string outage_cause = 3;
+    string outage_type = 4;
+    string scope = 5;
+    string description = 6;
+    repeated string locations = 7;
+    repeated uint32 asns = 8;
+    string as_name = 9;
+    string start_date = 10;
+    string end_date = 11;
+    bool ongoing = 12;
+    string linked_url = 13;
+}
+
+message GetCloudflareOutagesRequest {}
+
+message GetCloudflareOutagesResponse {
+    repeated CloudflareOutage outages = 1;
+    bool configured = 2;
+    int64 updated_at = 3;
 }
 
 message GetFlappiestNetworksRequest {

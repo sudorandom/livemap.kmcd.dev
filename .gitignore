@@ -2,3 +2,6 @@
 /db
 /data
 /test_proj/
+/assets/*.mmdb
+/assets/*.mmdb.gz
+.DS_Store
