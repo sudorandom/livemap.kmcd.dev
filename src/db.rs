@@ -715,8 +715,9 @@ impl Db {
             for ct in active_types {
                 let ttl = match ct {
                     6 => Some(60i64),   // Flap
+                    8 => Some(120i64),  // PathHunting
                     4 => Some(1800i64), // Outage
-                    1 | 2 | 3 | 5 | 8 | 9 | 10 => Some(600i64),
+                    1 | 2 | 3 | 5 | 9 | 10 => Some(600i64),
                     _ => None, // Legacy unknown enum values -> normalize immediately
                 };
 

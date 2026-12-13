@@ -299,6 +299,18 @@ pub struct LastAttrs {
     pub last_update_ts: i64,
     pub host: SharedStr,
     pub withdrawn: bool,
+    #[serde(default)]
+    pub recent_flaps: u16,
+    #[serde(default)]
+    pub flap_window_start_ts: i64,
+    #[serde(default)]
+    pub last_flap_ts: i64,
+    #[serde(default)]
+    pub recent_path_changes: u16,
+    #[serde(default)]
+    pub recent_path_len_inc: u16,
+    #[serde(default)]
+    pub path_window_start_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -742,7 +754,7 @@ impl Classifier {
         }
         state.buckets.entry(minute_ts).or_default().total_messages += 1;
 
-        if ctx.is_withdrawal {
+        let (was_withdrawn, path_changed) = if ctx.is_withdrawal {
             state.buckets.entry(minute_ts).or_default().withdrawals += 1;
             if let Some(last) = state.peer_last_attrs.get_mut(session_key.as_ref()) {
                 last.withdrawn = true;
@@ -772,23 +784,32 @@ impl Classifier {
                         last_update_ts: ctx.now,
                         host: ctx.host.clone(),
                         withdrawn: true,
+                        recent_flaps: 0,
+                        flap_window_start_ts: 0,
+                        last_flap_ts: 0,
+                        recent_path_changes: 0,
+                        recent_path_len_inc: 0,
+                        path_window_start_ts: 0,
                     },
                 );
             }
             if state.classified_type == ClassificationType::Outage {
                 state.classified_time_ts = ctx.now;
             }
+            (false, false)
         } else {
-            self.update_announcement_stats(state, minute_ts, ctx, session_key);
+            let res = self.update_announcement_stats(state, minute_ts, ctx, session_key);
             if ctx.origin_asn != 0 {
                 state.last_origin_asn = ctx.origin_asn;
             }
-        }
+            res
+        };
 
         if state.classified_type != ClassificationType::None {
             let expiry = match state.classified_type {
                 ClassificationType::Outage => 1800,
                 ClassificationType::Flap => 60,
+                ClassificationType::PathHunting => 120,
                 _ => 600,
             };
             if ctx.now - state.classified_time_ts > expiry
@@ -883,6 +904,8 @@ impl Classifier {
             resolved_asn,
             ctx,
             raw_path,
+            was_withdrawn,
+            path_changed,
             lat,
             lon,
             city.clone(),
@@ -948,6 +971,10 @@ impl Classifier {
                 || state.classified_type == ClassificationType::Hijack
                 || (state.classified_type == ClassificationType::DDoSMitigation
                     && !self.is_ddos_mitigation(&prefix, ctx))
+                || (state.classified_type == ClassificationType::Flap
+                    && !ctx.is_withdrawal
+                    && !was_withdrawn)
+                || (state.classified_type == ClassificationType::PathHunting && !path_changed)
             {
                 ClassificationType::Discovery
             } else {
@@ -1140,6 +1167,8 @@ impl Classifier {
         resolved_asn: u32,
         ctx: &MessageContext,
         raw_path: &[u32],
+        was_withdrawn: bool,
+        path_changed: bool,
         lat: f32,
         lon: f32,
         city: Option<SharedStr>,
@@ -1184,6 +1213,8 @@ impl Classifier {
             elapsed as f64,
             ctx,
             raw_path,
+            was_withdrawn,
+            path_changed,
             is_bogon,
             historical_origin_asn,
             historical_origin_exact,
@@ -1279,6 +1310,8 @@ impl Classifier {
         elapsed: f64,
         ctx: &MessageContext,
         raw_path: &[u32],
+        was_withdrawn: bool,
+        path_changed: bool,
         is_bogon: bool,
         historical_origin_asn: u32,
         historical_origin_exact: bool,
@@ -1561,19 +1594,20 @@ impl Classifier {
         }
 
         // 6. Flap (40)
-        if s.total_flaps >= 3 && total_known >= 2 {
-            // If already classified as Flap, evaluate_prefix_state only refreshes classified_time_ts
-            // and discards the PendingEvent, so we only need a fast >= 2 host check.
-            let all_hosts = if old_classified_type == ClassificationType::Flap {
-                if has_at_least_n_hosts(peer_last_attrs, ctx.now, false, 2) {
-                    2
-                } else {
-                    0
+        // Require at least 2 independent hosts/peers that have EACH personally observed
+        // >= 3 W->A flap cycles within the last 3 minutes, triggered only on flap transitions.
+        if (ctx.is_withdrawal || was_withdrawn) && total_known >= 2 {
+            let flap_cutoff = ctx.now - 180;
+            let mut flapping_hosts: FastStrSet<'_> = Default::default();
+            for attr in peer_last_attrs.values() {
+                if attr.recent_flaps >= 3
+                    && attr.last_flap_ts >= flap_cutoff
+                    && attr.flap_window_start_ts >= flap_cutoff
+                {
+                    flapping_hosts.insert(attr.host.as_str());
                 }
-            } else {
-                count_unique_hosts(peer_last_attrs, ctx.now, false)
-            };
-            if all_hosts >= 2 {
+            }
+            if flapping_hosts.len() >= 2 {
                 return (
                     Some(PendingEvent {
                         prefix: prefix.to_string(),
@@ -1589,7 +1623,7 @@ impl Classifier {
                         incident_start_time: 0,
                         leak_detail: None,
                         anomaly_details: Some(AnomalyDetails {
-                            num_collectors: all_hosts,
+                            num_collectors: flapping_hosts.len(),
                             num_peers: total_known,
                             num_withdrawals: s.total_with,
                             num_announcements: s.total_ann,
@@ -1612,35 +1646,50 @@ impl Classifier {
         }
 
         // 7. Path Hunting (30)
-        if s.path_len_inc >= 2
-            && s.path_changes >= 3
-            && s.unique_peers_count >= 2
-            && has_at_least_n_hosts(peer_last_attrs, ctx.now, true, 2)
-        {
-            return (
-                Some(PendingEvent {
-                    prefix: prefix.to_string(),
-                    prefix_net: ctx.prefix_net,
-                    asn: resolved_asn,
-                    as_name: get_resolved_as_name(),
-                    peer_ip: ctx.peer.to_string(),
-                    historical_asn: historical_origin_asn,
-                    timestamp: ctx.now,
-                    classification_type: ClassificationType::PathHunting,
-                    old_classification: ClassificationType::None,
-                    incident_id: active_incident_id.map(|s| s.to_string()),
-                    incident_start_time: 0,
-                    leak_detail: None,
-                    anomaly_details: None,
-                    source: ctx.source.clone(),
-                    lat,
-                    lon,
-                    city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                    country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                    num_flaps: flap_count,
-                }),
-                needs_timer,
-            );
+        // Require at least 2 independent active hosts/peers that EACH observed >= 2 path
+        // changes with at least 1 path-length increase within the last 2 minutes.
+        if !ctx.is_withdrawal && path_changed && s.unique_peers_count >= 2 {
+            let path_cutoff = ctx.now - 120;
+            let mut hunting_hosts: FastStrSet<'_> = Default::default();
+            for attr in peer_last_attrs.values() {
+                if !attr.withdrawn
+                    && attr.recent_path_changes >= 2
+                    && attr.recent_path_len_inc >= 1
+                    && attr.path_window_start_ts >= path_cutoff
+                    && attr.last_update_ts >= path_cutoff
+                {
+                    hunting_hosts.insert(attr.host.as_str());
+                    if hunting_hosts.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+            if hunting_hosts.len() >= 2 {
+                return (
+                    Some(PendingEvent {
+                        prefix: prefix.to_string(),
+                        prefix_net: ctx.prefix_net,
+                        asn: resolved_asn,
+                        as_name: get_resolved_as_name(),
+                        peer_ip: ctx.peer.to_string(),
+                        historical_asn: historical_origin_asn,
+                        timestamp: ctx.now,
+                        classification_type: ClassificationType::PathHunting,
+                        old_classification: ClassificationType::None,
+                        incident_id: active_incident_id.map(|s| s.to_string()),
+                        incident_start_time: 0,
+                        leak_detail: None,
+                        anomaly_details: None,
+                        source: ctx.source.clone(),
+                        lat,
+                        lon,
+                        city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                        country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                        num_flaps: flap_count,
+                    }),
+                    needs_timer,
+                );
+            }
         }
 
         (None, needs_timer)
@@ -1683,62 +1732,86 @@ impl Classifier {
         minute_ts: i64,
         ctx: &MessageContext,
         session_key: &SharedStr,
-    ) {
-        let (path_changed, len_inc, len_dec, was_withdrawn) =
-            if let Some(last) = state.peer_last_attrs.get_mut(session_key.as_ref()) {
-                let pc = last.path != ctx.path_str;
-                let inc = if pc && ctx.path_len > last.last_path_len as usize {
-                    1
-                } else {
-                    0
-                };
-                let dec = if pc && ctx.path_len < last.last_path_len as usize {
-                    1
-                } else {
-                    0
-                };
-                let ww = last.withdrawn;
-                if pc {
-                    last.path = ctx.path_str.clone();
-                }
-                last.last_path_len = ctx.path_len as i32;
-                last.origin_asn = ctx.origin_asn;
-                last.med = None;
-                last.local_pref = None;
-                last.last_update_ts = ctx.now;
-                if last.host != ctx.host {
-                    last.host = ctx.host.clone();
-                }
-                last.withdrawn = false;
-                (pc, inc, dec, ww)
+    ) -> (bool, bool) {
+        let (path_changed, len_inc, len_dec, was_withdrawn) = if let Some(last) =
+            state.peer_last_attrs.get_mut(session_key.as_ref())
+        {
+            let pc = last.path != ctx.path_str;
+            let inc = if pc && ctx.path_len > last.last_path_len as usize {
+                1
             } else {
-                // Cap peers to prevent memory explosion
-                if state.peer_last_attrs.len() >= 100 {
-                    let key_to_remove = state
-                        .peer_last_attrs
-                        .iter()
-                        .find(|(_, v)| v.withdrawn)
-                        .map(|(k, _)| k.clone())
-                        .or_else(|| state.peer_last_attrs.keys().next().cloned());
-                    if let Some(k) = key_to_remove {
-                        state.peer_last_attrs.remove(&k);
-                    }
-                }
-                state.peer_last_attrs.insert(
-                    session_key.clone(),
-                    LastAttrs {
-                        path: ctx.path_str.clone(),
-                        last_path_len: ctx.path_len as i32,
-                        origin_asn: ctx.origin_asn,
-                        med: None,
-                        local_pref: None,
-                        last_update_ts: ctx.now,
-                        host: ctx.host.clone(),
-                        withdrawn: false,
-                    },
-                );
-                (true, 0, 0, false)
+                0
             };
+            let dec = if pc && ctx.path_len < last.last_path_len as usize {
+                1
+            } else {
+                0
+            };
+            let ww = last.withdrawn;
+            if pc {
+                last.path = ctx.path_str.clone();
+                if last.path_window_start_ts == 0 || ctx.now - last.path_window_start_ts > 120 {
+                    last.path_window_start_ts = ctx.now;
+                    last.recent_path_changes = 1;
+                    last.recent_path_len_inc = inc as u16;
+                } else {
+                    last.recent_path_changes = last.recent_path_changes.saturating_add(1);
+                    last.recent_path_len_inc = last.recent_path_len_inc.saturating_add(inc as u16);
+                }
+            }
+            if ww {
+                if last.flap_window_start_ts == 0 || ctx.now - last.flap_window_start_ts > 180 {
+                    last.flap_window_start_ts = ctx.now;
+                    last.recent_flaps = 1;
+                } else {
+                    last.recent_flaps = last.recent_flaps.saturating_add(1);
+                }
+                last.last_flap_ts = ctx.now;
+            }
+            last.last_path_len = ctx.path_len as i32;
+            last.origin_asn = ctx.origin_asn;
+            last.med = None;
+            last.local_pref = None;
+            last.last_update_ts = ctx.now;
+            if last.host != ctx.host {
+                last.host = ctx.host.clone();
+            }
+            last.withdrawn = false;
+            (pc, inc, dec, ww)
+        } else {
+            // Cap peers to prevent memory explosion
+            if state.peer_last_attrs.len() >= 100 {
+                let key_to_remove = state
+                    .peer_last_attrs
+                    .iter()
+                    .find(|(_, v)| v.withdrawn)
+                    .map(|(k, _)| k.clone())
+                    .or_else(|| state.peer_last_attrs.keys().next().cloned());
+                if let Some(k) = key_to_remove {
+                    state.peer_last_attrs.remove(&k);
+                }
+            }
+            state.peer_last_attrs.insert(
+                session_key.clone(),
+                LastAttrs {
+                    path: ctx.path_str.clone(),
+                    last_path_len: ctx.path_len as i32,
+                    origin_asn: ctx.origin_asn,
+                    med: None,
+                    local_pref: None,
+                    last_update_ts: ctx.now,
+                    host: ctx.host.clone(),
+                    withdrawn: false,
+                    recent_flaps: 0,
+                    flap_window_start_ts: 0,
+                    last_flap_ts: 0,
+                    recent_path_changes: 0,
+                    recent_path_len_inc: 0,
+                    path_window_start_ts: 0,
+                },
+            );
+            (false, 0, 0, false)
+        };
 
         let bucket = state.buckets.entry(minute_ts).or_default();
         bucket.announcements += 1;
@@ -1750,6 +1823,7 @@ impl Classifier {
             bucket.path_length_increases += len_inc;
             bucket.path_length_decreases += len_dec;
         }
+        (was_withdrawn, path_changed)
     }
 
     fn get_historical_asn(&self, prefix: &str, prefix_net: Option<IpNet>) -> (u32, bool) {
@@ -2507,7 +2581,7 @@ mod tests {
             ClassificationType::Flap
         );
 
-        // Host 1: another cycle
+        // Host 1 & Host 2: complete 2nd cycle (still < 3 per peer -> NOT Flap yet)
         classifier.classify_event(
             prefix.clone(),
             &mock_ctx(1003, "h1", "p1", true, 100),
@@ -2516,9 +2590,15 @@ mod tests {
             None,
             None,
         );
-        // Does not transition to fully withdrawn because h2 is still announcing
-
-        let (res, _) = classifier.classify_event(
+        classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(1003, "h2", "p2", true, 100),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        classifier.classify_event(
             prefix.clone(),
             &mock_ctx(1004, "h1", "p1", false, 100),
             0.0,
@@ -2526,14 +2606,118 @@ mod tests {
             None,
             None,
         );
+        let (res_cycle2, _) = classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(1004, "h2", "p2", false, 100),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        if let Some(ev) = res_cycle2 {
+            assert_ne!(ev.classification_type, ClassificationType::Flap);
+        }
 
-        // Now total flaps = 3. Should trigger Flap classification.
+        // Host 1 & Host 2: complete 3rd cycle -> corroborated Flap on 2 hosts
+        classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(1005, "h1", "p1", true, 100),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(1006, "h1", "p1", false, 100),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(1007, "h2", "p2", true, 100),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        let (res, _) = classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(1008, "h2", "p2", false, 100),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+
+        // Now both h1 and h2 have observed 3 W->A cycles within 3m -> Flap!
         assert!(res.is_some());
         assert_eq!(
             res.as_ref().unwrap().classification_type,
             ClassificationType::Flap
         );
-        assert_eq!(res.unwrap().num_flaps, 0); // No transition because it was never fully withdrawn
+        assert_eq!(res.unwrap().num_flaps, 0);
+    }
+
+    #[test]
+    fn test_single_bounce_and_single_path_change_not_flap_or_hunting() {
+        let classifier = setup_classifier();
+        let prefix = "4.4.4.0/24".to_string();
+
+        // 10 peers announce, withdraw once, and re-announce once (1 cycle each)
+        for i in 0..10 {
+            let h = format!("h{}", i);
+            let p = format!("p{}", i);
+            classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(1000, &h, &p, false, 100),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+        }
+        for i in 0..10 {
+            let h = format!("h{}", i);
+            let p = format!("p{}", i);
+            classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(1005, &h, &p, true, 100),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+        }
+        for i in 0..10 {
+            let h = format!("h{}", i);
+            let p = format!("p{}", i);
+            let (res, _) = classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(1010, &h, &p, false, 100),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Flap);
+            }
+        }
+
+        // Single path length increase across 10 peers must NOT trigger PathHunting
+        for i in 0..10 {
+            let mut ctx = mock_ctx(1020, &format!("h{}", i), &format!("p{}", i), false, 100);
+            ctx.path_str = "1 2 3 100".to_string().into();
+            ctx.raw_path = vec![1, 2, 3, 100];
+            ctx.path_len = 4;
+            let (res, _) = classifier.classify_event(prefix.clone(), &ctx, 0.0, 0.0, None, None);
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::PathHunting);
+            }
+        }
     }
 
     #[test]
@@ -2548,10 +2732,7 @@ mod tests {
             .insert(net, &300u32.to_be_bytes())
             .unwrap();
 
-        // 1. Trigger Flap (Priority 40)
-        // Need 3 flaps to trigger Flap classification
-        // h1: A -> W -> A (F1) -> W -> A (F2)
-        // h2: A -> W -> A (F3)
+        // 1. Trigger Flap (Priority 40): 3 W->A cycles on 2 independent hosts
         classifier.classify_event(
             prefix.clone(),
             &mock_ctx(1000, "h1", "p1", false, 300),
@@ -2569,56 +2750,43 @@ mod tests {
             None,
         );
 
-        classifier.classify_event(
-            prefix.clone(),
-            &mock_ctx(1001, "h1", "p1", true, 300),
-            0.0,
-            0.0,
-            None,
-            None,
-        );
-        classifier.classify_event(
-            prefix.clone(),
-            &mock_ctx(1001, "h2", "p2", true, 300),
-            0.0,
-            0.0,
-            None,
-            None,
-        );
-
-        classifier.classify_event(
-            prefix.clone(),
-            &mock_ctx(1002, "h1", "p1", false, 300),
-            0.0,
-            0.0,
-            None,
-            None,
-        );
-        classifier.classify_event(
-            prefix.clone(),
-            &mock_ctx(1002, "h2", "p2", false, 300),
-            0.0,
-            0.0,
-            None,
-            None,
-        ); // F1, F2
-
-        classifier.classify_event(
-            prefix.clone(),
-            &mock_ctx(1003, "h1", "p1", true, 300),
-            0.0,
-            0.0,
-            None,
-            None,
-        );
-        let (res_flap, _) = classifier.classify_event(
-            prefix.clone(),
-            &mock_ctx(1004, "h1", "p1", false, 300),
-            0.0,
-            0.0,
-            None,
-            None,
-        ); // F3
+        let mut res_flap = None;
+        for cycle in 0..3 {
+            let t = 1001 + cycle * 2;
+            classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(t, "h1", "p1", true, 300),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(t, "h2", "p2", true, 300),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(t + 1, "h1", "p1", false, 300),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            let (r, _) = classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(t + 1, "h2", "p2", false, 300),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            res_flap = r;
+        }
 
         assert!(res_flap.is_some());
         assert_eq!(
