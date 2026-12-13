@@ -1457,86 +1457,96 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut rpki_v4_counts: [u64; 4] = [0; 4];
                 let mut org_ips_approx: HashMap<Arc<String>, u64> = HashMap::new();
 
-                if let Ok(conn) = pool.get()
-                    && let Ok(mut stmt) =
-                        conn.prepare("SELECT prefix, classified_type, origin_asn FROM prefix_state")
-                {
-                    let mut rows = stmt.query([]).unwrap();
-                    let mut local_asinfo: HashMap<u32, Option<Arc<String>>> = HashMap::new();
+                // Read prefix rows quickly and release the SQLite connection immediately so
+                // long RPKI validation does not pin a WAL read snapshot open for minutes.
+                let snapshot_rows: Vec<(String, i32, u32)> = {
+                    let mut out = Vec::new();
+                    if let Ok(conn) = pool.get()
+                        && let Ok(mut stmt) = conn.prepare(
+                            "SELECT prefix, classified_type, origin_asn FROM prefix_state",
+                        )
+                        && let Ok(mut rows) = stmt.query([])
+                    {
+                        while let Ok(Some(row)) = rows.next() {
+                            let p_str: String = row.get(0).unwrap_or_default();
+                            let c_i32: i32 = row.get(1).unwrap_or(0);
+                            let o_asn: u32 = row.get(2).unwrap_or(0);
+                            out.push((p_str, c_i32, o_asn));
+                        }
+                    }
+                    out
+                };
 
-                    while let Ok(Some(row)) = rows.next() {
-                        let p_str: String = row.get(0).unwrap();
-                        let c_i32: i32 = row.get(1).unwrap();
-                        let o_asn: u32 = row.get(2).unwrap_or(0);
-                        let net_parsed = IpNet::from_str(&p_str).ok();
-                        match net_parsed {
-                            Some(IpNet::V4(v4)) => {
-                                let ct = ClassificationType::from_i32(c_i32);
-                                nets_by_class.entry(ct).or_default().push(v4);
-                                nets_all.push(v4);
+                let mut local_asinfo: HashMap<u32, Option<Arc<String>>> = HashMap::new();
+                for (p_str, c_i32, o_asn) in snapshot_rows {
+                    let net_parsed = IpNet::from_str(&p_str).ok();
+                    match net_parsed {
+                        Some(IpNet::V4(v4)) => {
+                            let ct = ClassificationType::from_i32(c_i32);
+                            nets_by_class.entry(ct).or_default().push(v4);
+                            nets_all.push(v4);
 
-                                let mut org = None;
-                                if o_asn > 0 {
-                                    org = local_asinfo
-                                        .entry(o_asn)
-                                        .or_insert_with(|| {
-                                            if let Some(bgpkit) = bgpkit_opt
-                                                && let Ok(Some(info)) = bgpkit.asinfo_get(o_asn)
-                                            {
-                                                if let Some(o) = info.as2org {
-                                                    return Some(Arc::new(o.org_name));
-                                                } else if !info.name.is_empty() {
-                                                    return Some(Arc::new(info.name));
-                                                }
+                            let mut org = None;
+                            if o_asn > 0 {
+                                org = local_asinfo
+                                    .entry(o_asn)
+                                    .or_insert_with(|| {
+                                        if let Some(bgpkit) = bgpkit_opt
+                                            && let Ok(Some(info)) = bgpkit.asinfo_get(o_asn)
+                                        {
+                                            if let Some(o) = info.as2org {
+                                                return Some(Arc::new(o.org_name));
+                                            } else if !info.name.is_empty() {
+                                                return Some(Arc::new(info.name));
                                             }
-                                            None
-                                        })
-                                        .clone();
-                                }
-
-                                if let Some(ref org_name) = org {
-                                    let ips = 1u64 << (32 - v4.prefix_len());
-                                    *org_ips_approx.entry(org_name.clone()).or_default() += ips;
-                                }
-
-                                let rpki = if rpki_loaded && let Some(bgpkit) = bgpkit_opt {
-                                    if o_asn > 0 {
-                                        match bgpkit.rpki_validate(o_asn, &p_str) {
-                                            Ok(bgpkit_commons::rpki::RpkiValidation::Valid) => 1,
-                                            Ok(bgpkit_commons::rpki::RpkiValidation::Invalid) => 2,
-                                            _ => 3,
                                         }
-                                    } else {
-                                        3
+                                        None
+                                    })
+                                    .clone();
+                            }
+
+                            if let Some(ref org_name) = org {
+                                let ips = 1u64 << (32 - v4.prefix_len());
+                                *org_ips_approx.entry(org_name.clone()).or_default() += ips;
+                            }
+
+                            let rpki = if rpki_loaded && let Some(bgpkit) = bgpkit_opt {
+                                if o_asn > 0 {
+                                    match bgpkit.rpki_validate(o_asn, &p_str) {
+                                        Ok(bgpkit_commons::rpki::RpkiValidation::Valid) => 1,
+                                        Ok(bgpkit_commons::rpki::RpkiValidation::Invalid) => 2,
+                                        _ => 3,
                                     }
                                 } else {
-                                    0
-                                };
-                                if rpki > 0 {
-                                    rpki_v4_counts[rpki as usize] += 1;
+                                    3
                                 }
+                            } else {
+                                0
+                            };
+                            if rpki > 0 {
+                                rpki_v4_counts[rpki as usize] += 1;
                             }
-                            Some(IpNet::V6(_)) => {
-                                if rpki_loaded && let Some(bgpkit) = bgpkit_opt {
-                                    let status = if o_asn > 0 {
-                                        match bgpkit.rpki_validate(o_asn, &p_str) {
-                                            Ok(bgpkit_commons::rpki::RpkiValidation::Valid) => 1,
-                                            Ok(bgpkit_commons::rpki::RpkiValidation::Invalid) => 2,
-                                            _ => 3,
-                                        }
-                                    } else {
-                                        3
-                                    };
-
-                                    match status {
-                                        1 => rpki_v6_valid += 1,
-                                        2 => rpki_v6_invalid += 1,
-                                        _ => rpki_v6_missing += 1,
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
+                        Some(IpNet::V6(_)) => {
+                            if rpki_loaded && let Some(bgpkit) = bgpkit_opt {
+                                let status = if o_asn > 0 {
+                                    match bgpkit.rpki_validate(o_asn, &p_str) {
+                                        Ok(bgpkit_commons::rpki::RpkiValidation::Valid) => 1,
+                                        Ok(bgpkit_commons::rpki::RpkiValidation::Invalid) => 2,
+                                        _ => 3,
+                                    }
+                                } else {
+                                    3
+                                };
+
+                                match status {
+                                    1 => rpki_v6_valid += 1,
+                                    2 => rpki_v6_invalid += 1,
+                                    _ => rpki_v6_missing += 1,
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
 
@@ -1656,9 +1666,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_cp = db.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(300));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            db_cp.cleanup_old_data();
+            let db_cleanup = db_cp.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                db_cleanup.cleanup_old_data();
+            })
+            .await;
             let mut class_snaps = HashMap::new();
             for (k, v) in &s_cp.class_stats {
                 class_snaps.insert(*k as i32, v.to_snapshot());
@@ -2500,6 +2515,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             HeaderName::from_static("x-grpc-web"),
         ]);
 
+    let shutdown_signal = async {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sig.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = terminate => {},
+        }
+        info!("Shutdown signal received, stopping server...");
+    };
+
     info!("Starting gRPC + gRPC-Web server on {}", addr);
     info!("Startup took {}ms", start_instant.elapsed().as_millis());
     Server::builder()
@@ -2511,8 +2550,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             state: app_state,
             classifier: classifier.clone(),
         }))
-        .serve(addr)
+        .serve_with_shutdown(addr, shutdown_signal)
         .await?;
+
+    info!("Checkpointing SQLite WAL and flushing sled before exit...");
+    let db_shutdown = db.clone();
+    let sled_shutdown = sled_db.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        db_shutdown.checkpoint_truncate();
+        let _ = sled_shutdown.flush();
+    })
+    .await;
+    info!("Clean shutdown complete.");
     Ok(())
 }
 

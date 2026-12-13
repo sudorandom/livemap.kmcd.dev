@@ -689,6 +689,12 @@ impl Db {
         }
     }
 
+    pub fn checkpoint_truncate(&self) {
+        if let Ok(conn) = self.pool.get() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+    }
+
     pub fn get_stale_prefixes(&self, stale_threshold: i64) -> Vec<(String, String)> {
         let mut results = Vec::new();
         if let Ok(conn) = self.pool.get()

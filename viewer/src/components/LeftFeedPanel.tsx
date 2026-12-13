@@ -286,7 +286,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
         : activeView === 'flappiest'
           ? '#ffa033'
           : activeView === 'countries'
-            ? '#5fd4ff'
+            ? '#ff6b4a'
             : '#c285ff';
 
   return (
@@ -390,7 +390,16 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
         {activeView === 'countries' && (
           <div className="flex flex-col gap-[0.55rem] py-[0.35rem]">
             {volatileCountries.slice(0, 4).map((c) => {
-              const barWidth = Math.max(6, Math.min(100, c.percentage * 2.5));
+              const pct = Math.max(0, Math.min(100, c.percentage));
+              const barWidth = Math.max(4, pct);
+              const barGradient =
+                pct >= 50
+                  ? 'linear-gradient(90deg, #d91e3a 0%, #ff5c6c 100%)'
+                  : pct >= 20
+                    ? 'linear-gradient(90deg, #e05a14 0%, #ff9933 100%)'
+                    : 'linear-gradient(90deg, #c98218 0%, #ffca57 100%)';
+              const valueColor =
+                pct >= 50 ? '#ff7a88' : pct >= 20 ? '#ffad5c' : '#ffd57a';
               return (
                 <div key={c.countryCode} className="space-y-[0.22rem]">
                   <div className="flex items-baseline justify-between text-[0.86rem]">
@@ -400,8 +409,11 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
                         {c.countryCode}
                       </span>
                     </span>
-                    <span className="font-mono-num text-[0.82rem] font-semibold text-[#8ae1ff]">
-                      {formatShortNumber(c.eventCount)} · {c.percentage.toFixed(1)}%
+                    <span
+                      className="font-mono-num text-[0.82rem] font-semibold"
+                      style={{ color: valueColor }}
+                    >
+                      {formatShortNumber(c.eventCount)} · {pct.toFixed(1)}%
                     </span>
                   </div>
                   <div className="h-[0.36rem] w-full rounded-full bg-[#091322] overflow-hidden">
@@ -409,7 +421,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
                       className="h-full rounded-full transition-[width] duration-700"
                       style={{
                         width: `${barWidth}%`,
-                        background: 'linear-gradient(90deg, #1d90e0 0%, #6ce0ff 100%)',
+                        background: barGradient,
                       }}
                     />
                   </div>
@@ -457,7 +469,11 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
               </div>
             )}
 
-            <div className="flex flex-col divide-y divide-[rgba(132,180,230,0.14)] border-t hud-divider pt-[0.12rem]">
+            <div
+              className={`flex flex-col divide-y divide-[rgba(132,180,230,0.14)]${
+                upstreamTransits.length > 0 ? ' border-t hud-divider pt-[0.12rem]' : ''
+              }`}
+            >
               {maxPrependedPath && (
                 <div className="py-[0.32rem]">
                   <div className="flex items-baseline justify-between gap-[0.5rem]">
