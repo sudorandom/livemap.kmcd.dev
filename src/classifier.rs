@@ -363,7 +363,7 @@ pub struct Classifier {
         dashmap::DashMap<String, parking_lot::RwLock<HashMap<String, i64>>>,
     pub upstream_transits: dashmap::DashMap<u32, std::sync::atomic::AtomicU64>,
     pub max_prepended_path: parking_lot::RwLock<Option<PrependingRecord>>,
-    pub max_prepended_len: AtomicU32,
+    pub max_prepend_count: AtomicU32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -372,6 +372,12 @@ pub struct PrependingRecord {
     pub prefix: String,
     pub path_length: u32,
     pub prepend_count: u32,
+    pub recorded_at: i64,
+}
+
+#[inline]
+pub fn is_public_asn(asn: u32) -> bool {
+    asn != 0 && asn != 23456 && !(64496..=131071).contains(&asn) && asn < 4_200_000_000
 }
 
 pub struct AggregatedStats {
@@ -520,7 +526,7 @@ impl Classifier {
             country_anomalous_prefixes: dashmap::DashMap::new(),
             upstream_transits: dashmap::DashMap::new(),
             max_prepended_path: parking_lot::RwLock::new(None),
-            max_prepended_len: AtomicU32::new(0),
+            max_prepend_count: AtomicU32::new(0),
         }
     }
 
@@ -746,12 +752,17 @@ impl Classifier {
             old_classified_type,
         );
 
-        let is_new_anomaly_transition = state.classified_type != old_classified_type
-            && state.classified_type != ClassificationType::None
-            && state.classified_type != ClassificationType::Discovery;
+        let is_volatile_anomaly_transition = state.classified_type != old_classified_type
+            && matches!(
+                state.classified_type,
+                ClassificationType::Outage
+                    | ClassificationType::Hijack
+                    | ClassificationType::RouteLeak
+                    | ClassificationType::Flap
+            );
 
-        let should_record_country_anomalous = (is_new_anomaly_transition || transition_count > 0)
-            && country.as_ref().is_some_and(|c| !c.is_empty());
+        let should_record_country_anomalous =
+            is_volatile_anomaly_transition && country.as_ref().is_some_and(|c| !c.is_empty());
 
         if result.is_none() && state.classified_type != old_classified_type {
             result = Some(PendingEvent {
@@ -899,11 +910,12 @@ impl Classifier {
 
         let db_op = if self.state_db.is_some() {
             let class_changed = state.classified_type != old_classified_type;
+            let is_brand_new = prev_update_ts == 0 && !ctx.is_withdrawal;
             let withdrawal_persist_due =
                 ctx.is_withdrawal && ctx.now - state.last_db_persist_ts >= 30;
             if !has_active && ctx.now - prev_update_ts > 86400 {
                 Some((None, 0i64, 0i32, 0u32))
-            } else if class_changed || withdrawal_persist_due {
+            } else if class_changed || withdrawal_persist_due || is_brand_new {
                 state.last_db_persist_ts = ctx.now;
                 serde_json::to_string(&*state).ok().map(|data| {
                     let p_asn = if ctx.origin_asn != 0 {
@@ -945,7 +957,7 @@ impl Classifier {
         }
 
         if !ctx.is_withdrawal && !raw_path.is_empty() {
-            self.record_path_stats(raw_path, &prefix, resolved_asn);
+            self.record_path_stats(raw_path, &prefix, resolved_asn, ctx.now);
         }
 
         if should_record_country_total && let Some(ref c) = country {
@@ -960,17 +972,21 @@ impl Classifier {
         }
 
         if should_record_country_anomalous && let Some(ref c) = country {
-            let country_code = c.as_str();
-            if let Some(map) = self.country_anomalous_prefixes.get(country_code) {
-                map.write().insert(prefix.clone(), ctx.now);
-            } else {
-                let map = parking_lot::RwLock::new(HashMap::new());
-                map.write().insert(prefix.clone(), ctx.now);
-                self.country_anomalous_prefixes.insert((**c).clone(), map);
-            }
+            self.record_country_anomalous(c.as_str(), prefix.clone(), ctx.now);
         }
 
         (result, needs_timer)
+    }
+
+    fn record_country_anomalous(&self, country_code: &str, prefix: String, now: i64) {
+        if let Some(map) = self.country_anomalous_prefixes.get(country_code) {
+            map.write().insert(prefix, now);
+        } else {
+            let map = parking_lot::RwLock::new(HashMap::new());
+            map.write().insert(prefix, now);
+            self.country_anomalous_prefixes
+                .insert(country_code.to_string(), map);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1642,7 +1658,7 @@ impl Classifier {
             }
             let cur_flags = if asn != 0 { self.get_as_flags(asn) } else { 0 };
             if prev != 0
-                && (prev_flags & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
+                && (prev_flags & AS_FLAG_TIER1) != 0
                 && (cur_flags & AS_FLAG_TIER1) == 0
                 && !self.provider_db.contains_key(&(prev, asn))
             {
@@ -1653,11 +1669,26 @@ impl Classifier {
         }
     }
 
-    fn record_path_stats(&self, raw_path: &[u32], prefix: &str, origin_asn: u32) {
+    pub fn expire_prepended_path(&self, now: i64) {
+        let expired = self
+            .max_prepended_path
+            .read()
+            .as_ref()
+            .is_some_and(|p| now - p.recorded_at >= 3600);
+        if expired {
+            let mut cur = self.max_prepended_path.write();
+            if cur.as_ref().is_some_and(|p| now - p.recorded_at >= 3600) {
+                *cur = None;
+                self.max_prepend_count.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn record_path_stats(&self, raw_path: &[u32], prefix: &str, origin_asn: u32, now: i64) {
         if let Some(&last) = raw_path.last()
             && let Some(&upstream) = raw_path.iter().rev().skip(1).find(|&&a| a != last)
             && upstream != origin_asn
-            && upstream != 0
+            && is_public_asn(upstream)
         {
             if let Some(counter) = self.upstream_transits.get(&upstream) {
                 counter.fetch_add(1, Ordering::Relaxed);
@@ -1670,49 +1701,45 @@ impl Classifier {
         }
 
         let path_len = raw_path.len() as u32;
-        if path_len >= 6 && path_len >= self.max_prepended_len.load(Ordering::Relaxed) {
-            let mut max_prepends = 1u32;
-            if raw_path.len() <= 32 {
-                for (i, &asn) in raw_path.iter().enumerate() {
-                    if asn == 0 {
-                        continue;
-                    }
-                    let mut count = 1u32;
-                    for &other in &raw_path[i + 1..] {
-                        if other == asn {
-                            count += 1;
-                        }
-                    }
-                    if count > max_prepends {
-                        max_prepends = count;
-                    }
+        if path_len >= 4 {
+            // Find the longest consecutive run of the same public ASN (true AS-path prepending)
+            let mut best_run = 0u32;
+            let mut best_asn = 0u32;
+            let mut cur_asn = 0u32;
+            let mut cur_run = 0u32;
+            for &asn in raw_path {
+                if asn == cur_asn {
+                    cur_run += 1;
+                } else {
+                    cur_asn = asn;
+                    cur_run = 1;
                 }
-            } else {
-                let mut counts = HashMap::new();
-                for &asn in raw_path {
-                    if asn != 0 {
-                        *counts.entry(asn).or_insert(0u32) += 1;
-                    }
+                if cur_run > best_run && is_public_asn(asn) {
+                    best_run = cur_run;
+                    best_asn = asn;
                 }
-                max_prepends = counts.values().copied().max().unwrap_or(1);
             }
 
-            let mut cur = self.max_prepended_path.write();
-            let should_update = match *cur {
-                Some(ref p) => {
-                    path_len > p.path_length
-                        || (path_len == p.path_length && max_prepends > p.prepend_count)
+            if best_run >= 3 && best_run >= self.max_prepend_count.load(Ordering::Relaxed) {
+                let mut cur = self.max_prepended_path.write();
+                let should_update = match *cur {
+                    Some(ref p) => {
+                        now - p.recorded_at >= 3600
+                            || best_run > p.prepend_count
+                            || (best_run == p.prepend_count && path_len > p.path_length)
+                    }
+                    None => true,
+                };
+                if should_update {
+                    self.max_prepend_count.store(best_run, Ordering::Relaxed);
+                    *cur = Some(PrependingRecord {
+                        asn: best_asn,
+                        prefix: prefix.to_string(),
+                        path_length: path_len,
+                        prepend_count: best_run,
+                        recorded_at: now,
+                    });
                 }
-                None => true,
-            };
-            if should_update {
-                self.max_prepended_len.store(path_len, Ordering::Relaxed);
-                *cur = Some(PrependingRecord {
-                    asn: origin_asn,
-                    prefix: prefix.to_string(),
-                    path_length: path_len,
-                    prepend_count: max_prepends,
-                });
             }
         }
     }
@@ -1750,7 +1777,7 @@ impl Classifier {
             return None;
         }
 
-        // 1. Type 1: Hairpin Turn (Provider-Customer-Provider)
+        // 1. Hairpin Turn (Tier-1 Provider -> Customer -> Tier-1 Provider)
         for i in 0..path.len() - 2 {
             let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
             if p1 != p3
@@ -1758,62 +1785,30 @@ impl Classifier {
                 && p2 != p3
                 && self.is_provider(p1, p2)
                 && self.is_provider(p3, p2)
+                && !self.is_likely_sibling(p1, p2)
+                && !self.is_likely_sibling(p2, p3)
             {
                 return Some((LeakType::Hairpin, p2, p1));
             }
         }
 
-        // 2. Type 2: Lateral ISP-ISP-ISP Leak
+        // 2. Valley-Free Violation: Tier-1 -> non-Tier-1 -> Tier-1
         for i in 0..path.len() - 2 {
             let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
             if p1 != p3
                 && p1 != p2
                 && p2 != p3
-                && (self.get_as_flags(p1) & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
-                && (self.get_as_flags(p2) & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
-                && (self.get_as_flags(p3) & (AS_FLAG_TIER1 | AS_FLAG_LARGE)) != 0
-            {
-                return Some((LeakType::Lateral, p2, p1));
-            }
-        }
-
-        // 3. Type 3/4: Provider to Peer / Peer to Provider
-        for i in 0..path.len() - 2 {
-            let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
-            if p1 != p3 && p1 != p2 && p2 != p3 {
-                // If p1 provides to p2, but p3 does NOT provide to p2 AND p2 does NOT provide to p3 (they are peers)
-                if self.is_provider(p1, p2)
-                    && !self.is_provider(p3, p2)
-                    && !self.is_provider(p2, p3)
-                {
-                    return Some((LeakType::ValleyFreeViolation, p2, p1));
-                }
-
-                // If p2 and p1 are peers, and p3 provides to p2
-                if !self.is_provider(p1, p2)
-                    && !self.is_provider(p2, p1)
-                    && self.is_provider(p3, p2)
-                {
-                    return Some((LeakType::ValleyFreeViolation, p2, p3));
-                }
-            }
-        }
-
-        // Fallback: Valley-Free Violation: Customer to Provider to Provider/Peer
-        for i in 0..path.len() - 2 {
-            let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
-            if self.is_tier1(p1)
+                && self.is_tier1(p1)
                 && !self.is_tier1(p2)
                 && self.is_tier1(p3)
-                && p1 != p3
-                && p1 != p2
-                && p2 != p3
+                && !self.is_likely_sibling(p1, p2)
+                && !self.is_likely_sibling(p2, p3)
             {
                 return Some((LeakType::ValleyFreeViolation, p2, p3));
             }
         }
 
-        // Old Hairpin Turn Fallback: Route goes A -> B -> A
+        // 3. Non-consecutive AS-Path Loop: A -> B -> A
         for i in 0..path.len() - 2 {
             let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
             if p1 == p3 && p1 != p2 {
@@ -2090,6 +2085,12 @@ impl Classifier {
                 && let Some(data) = db_json
             {
                 db.upsert_prefix_state(prefix, &data, last_update_ts, c_type, resolved_asn);
+            }
+
+            if let Some(ref c) = country
+                && !c.is_empty()
+            {
+                self.record_country_anomalous(c.as_str(), prefix.to_string(), now);
             }
 
             let event = PendingEvent {
@@ -2568,5 +2569,78 @@ mod tests {
         check_v6("2001:db8:1234:5678::1", Some((48, 20)));
         check_v6("2001:db8:1234::", Some((64, 30)));
         check_v6("2001:db8:1234::abcd", Some((64, 30)));
+    }
+
+    #[test]
+    fn test_route_leak_no_false_positives_and_real_leaks() {
+        let classifier = setup_classifier();
+        // Learn provider edge Tier1 (174) -> Regional ISP (39998)
+        classifier.update_provider_info(&[174, 39998, 39999]);
+
+        // Normal Tier1 -> Regional ISP -> Customer must NOT be flagged as a leak
+        assert_eq!(
+            classifier.find_route_leak_candidate(&[174, 39998, 39999]),
+            None
+        );
+
+        // Normal Tier1 -> Tier1 -> Large origin (Google 15169) must NOT be flagged as a leak
+        assert_eq!(
+            classifier.find_route_leak_candidate(&[174, 2914, 15169]),
+            None
+        );
+
+        // Real Tier1 -> non-Tier1 -> Tier1 valley-free violation MUST be flagged
+        let leak = classifier.find_route_leak_candidate(&[174, 39998, 2914]);
+        assert!(matches!(
+            leak,
+            Some((LeakType::ValleyFreeViolation, 39998, 2914))
+        ));
+
+        // Real non-consecutive AS-path loop A -> B -> A MUST be flagged
+        let loop_leak = classifier.find_route_leak_candidate(&[39998, 39999, 39998]);
+        assert!(matches!(loop_leak, Some((LeakType::Hairpin, 39999, 39998))));
+    }
+
+    #[test]
+    fn test_prepend_tracking_and_expiry() {
+        let classifier = setup_classifier();
+
+        // Long un-prepended path must NOT record a prepend
+        classifier.record_path_stats(
+            &[174, 2914, 3356, 1299, 6453, 3257, 701, 15169],
+            "1.1.1.0/24",
+            15169,
+            1000,
+        );
+        assert!(classifier.max_prepended_path.read().is_none());
+
+        // Private ASN prepending must be ignored
+        classifier.record_path_stats(
+            &[174, 65001, 65001, 65001, 65001, 15169],
+            "1.1.1.0/24",
+            15169,
+            1000,
+        );
+        assert!(classifier.max_prepended_path.read().is_none());
+
+        // Middle transit AS 2914 prepending 4x must attribute 2914 (not origin 15169)
+        classifier.record_path_stats(
+            &[174, 2914, 2914, 2914, 2914, 15169],
+            "8.8.8.0/24",
+            15169,
+            1000,
+        );
+        {
+            let rec = classifier.max_prepended_path.read();
+            let rec = rec.as_ref().unwrap();
+            assert_eq!(rec.asn, 2914);
+            assert_eq!(rec.prepend_count, 4);
+            assert_eq!(rec.path_length, 6);
+        }
+
+        // Expires after 1 hour
+        classifier.expire_prepended_path(4600);
+        assert!(classifier.max_prepended_path.read().is_none());
+        assert_eq!(classifier.max_prepend_count.load(Ordering::Relaxed), 0);
     }
 }

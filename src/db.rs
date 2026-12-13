@@ -497,7 +497,7 @@ impl Db {
             let now = chrono::Utc::now().timestamp();
             let day_ago = now - 86400;
 
-            let query = "SELECT asn, count(*) as c FROM events WHERE event_type = 6 AND ts >= ?1 GROUP BY asn ORDER BY c DESC LIMIT ?2";
+            let query = "SELECT asn, count(*) as c FROM events WHERE event_type = 6 AND ts >= ?1 AND asn != 0 GROUP BY asn ORDER BY c DESC LIMIT ?2";
             if let Ok(mut stmt) = conn.prepare_cached(query) {
                 if let Ok(mut rows) = stmt.query(params![day_ago, limit]) {
                     while let Ok(Some(row)) = rows.next() {
@@ -528,7 +528,7 @@ impl Db {
             let query = "
                 SELECT asn, count(*) as c
                 FROM events
-                WHERE event_type = 6 AND ts >= ?1
+                WHERE event_type = 6 AND ts >= ?1 AND asn != 0
                 GROUP BY asn
                 HAVING c >= 5
                 ORDER BY c DESC
@@ -556,11 +556,11 @@ impl Db {
 
                 let mut event_rate = 0.0;
                 if let Ok(mut rate_stmt) = conn.prepare_cached(
-                    "SELECT count(*) FROM prefix_state WHERE origin_asn = ?1 AND last_update_ts >= ?2",
-                ) && let Ok(updates_in_5m) =
+                    "SELECT count(*) FROM events WHERE asn = ?1 AND event_type = 6 AND ts >= ?2",
+                ) && let Ok(flaps_in_5m) =
                     rate_stmt.query_row([asn as i64, window_start], |r| r.get::<_, i64>(0))
                 {
-                    event_rate = (updates_in_5m as f32) / 300.0;
+                    event_rate = (flaps_in_5m as f32) / 300.0;
                 }
 
                 flappiest_networks.push(FlappyNetwork {
@@ -577,7 +577,21 @@ impl Db {
     pub fn get_classification_stats(&self) -> HashMap<ClassificationType, ClassificationStats> {
         let mut stats = HashMap::new();
         if let Ok(conn) = self.pool.get() {
-            let query = "SELECT classified_type, count(*) as total, count(CASE WHEN instr(prefix, ':') = 0 THEN 1 END) as ipv4_total, count(DISTINCT origin_asn) FILTER (WHERE origin_asn != 0) as asns FROM prefix_state GROUP BY classified_type";
+            // Normalize legacy/merged classification codes in SQL so unknown values never
+            // overwrite Discovery (0) and DISTINCT ASN counts are exact for merged rows.
+            let query = "
+                SELECT
+                    CASE
+                        WHEN classified_type IN (0, 1, 9) THEN 0
+                        WHEN classified_type IN (3, 10) THEN 3
+                        WHEN classified_type IN (2, 4, 5, 6, 8) THEN classified_type
+                        ELSE 0
+                    END as normalized_type,
+                    count(*) as total,
+                    count(CASE WHEN instr(prefix, ':') = 0 THEN 1 END) as ipv4_total,
+                    count(DISTINCT origin_asn) FILTER (WHERE origin_asn != 0) as asns
+                FROM prefix_state
+                GROUP BY normalized_type";
             if let Ok(mut stmt) = conn.prepare_cached(query)
                 && let Ok(mut rows) = stmt.query([])
             {
@@ -680,9 +694,78 @@ impl Db {
         alerts
     }
 
-    pub fn cleanup_old_data(&self) {
+    pub fn expire_stale_classifications(&self, now: i64) -> usize {
+        let mut total_expired = 0usize;
         if let Ok(conn) = self.pool.get() {
-            let day_ago = chrono::Utc::now().timestamp() - 86400;
+            // Find only non-zero classification buckets via idx_prefix_state_type
+            let active_types: Vec<i32> = conn
+                .prepare_cached(
+                    "SELECT DISTINCT classified_type FROM prefix_state WHERE classified_type != 0",
+                )
+                .ok()
+                .and_then(|mut s| {
+                    s.query_map([], |r| r.get::<_, i32>(0))
+                        .ok()
+                        .map(|rows| rows.filter_map(Result::ok).collect())
+                })
+                .unwrap_or_default();
+
+            for ct in active_types {
+                let ttl = match ct {
+                    6 => Some(60i64),   // Flap
+                    4 => Some(1800i64), // Outage
+                    1 | 2 | 3 | 5 | 8 | 9 | 10 => Some(600i64),
+                    _ => None, // Legacy unknown enum values -> normalize immediately
+                };
+
+                match ttl {
+                    None => {
+                        if let Ok(n) = conn.execute(
+                            "UPDATE prefix_state SET classified_type = 0 WHERE classified_type = ?1",
+                            [ct],
+                        ) {
+                            total_expired += n;
+                        }
+                    }
+                    Some(ttl_secs) => {
+                        let cutoff = now - ttl_secs;
+                        for _ in 0..100 {
+                            let updated = conn
+                                .prepare_cached(
+                                    "UPDATE prefix_state
+                                     SET classified_type = 0
+                                     WHERE prefix IN (
+                                         SELECT prefix FROM prefix_state
+                                         WHERE classified_type = ?1 AND last_update_ts < ?2
+                                         LIMIT 5000
+                                     )",
+                                )
+                                .ok()
+                                .and_then(|mut s| s.execute(params![ct, cutoff]).ok())
+                                .unwrap_or(0);
+                            total_expired += updated;
+                            if updated < 5000 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        total_expired
+    }
+
+    pub fn cleanup_old_data(&self) {
+        let now = chrono::Utc::now().timestamp();
+        let expired = self.expire_stale_classifications(now);
+        if expired > 0 {
+            log::info!(
+                "[DB] Expired {} stale prefix classifications back to normal state.",
+                expired
+            );
+        }
+        if let Ok(conn) = self.pool.get() {
+            let day_ago = now - 86400;
             let _ = conn.execute("DELETE FROM events WHERE ts < ?1", [day_ago]);
             let _ = conn.execute("DELETE FROM recent_alerts WHERE timestamp < ?1", [day_ago]);
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -787,5 +870,121 @@ mod tests {
             Some("{\"v\":2}")
         );
         assert_eq!(db.get_prefix_state("2.2.2.0/24"), None);
+    }
+
+    #[tokio::test]
+    async fn test_classification_stats_normalizes_legacy_and_merged() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("stats_norm.db");
+        let db = Db::new(path.to_str().unwrap(), None);
+
+        let pool = db.get_pool();
+        if let Ok(mut conn) = pool.get() {
+            let tx = conn.transaction().unwrap();
+            let rows = [
+                ("1.0.0.0/24", 0, 100),
+                ("1.0.1.0/24", 0, 101),
+                ("2001:db8::/32", 0, 101),
+                ("1.0.2.0/24", 11, 102), // legacy enum value
+                ("1.0.3.0/24", 12, 103), // legacy enum value
+                ("1.0.4.0/24", 1, 100),  // Bogon -> Discovery, overlapping ASN 100
+                ("2.0.0.0/24", 3, 200),  // RouteLeak
+                ("2.0.1.0/24", 10, 200), // MinorRouteLeak -> RouteLeak, same ASN 200
+                ("2.0.2.0/24", 10, 201), // MinorRouteLeak -> RouteLeak, new ASN 201
+            ];
+            for (pfx, ct, asn) in rows {
+                tx.execute(
+                    "INSERT INTO prefix_state (prefix, state, last_update_ts, classified_type, origin_asn) VALUES (?1, '{}', 1000, ?2, ?3)",
+                    params![pfx, ct, asn],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+
+        let (global, by_class) = db.get_summary_db_stats();
+        assert_eq!(global.prefix_count, 9);
+        assert_eq!(global.ipv4_prefix_count, 8);
+        assert_eq!(global.ipv6_prefix_count, 1);
+        assert_eq!(global.asn_count, 6);
+
+        let disc = by_class.get(&ClassificationType::None).unwrap();
+        assert_eq!(disc.total_prefixes, 6);
+        assert_eq!(disc.ipv4_prefixes, 5);
+        assert_eq!(disc.ipv6_prefixes, 1);
+        assert_eq!(disc.asn_count, 4); // 100, 101, 102, 103 (100 not double-counted)
+
+        let leak = by_class.get(&ClassificationType::RouteLeak).unwrap();
+        assert_eq!(leak.total_prefixes, 3);
+        assert_eq!(leak.asn_count, 2); // 200, 201 (200 not double-counted)
+    }
+
+    #[tokio::test]
+    async fn test_expire_stale_classifications_and_flappiest_rate() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("expire.db");
+        let db = Db::new(path.to_str().unwrap(), None);
+
+        let now = chrono::Utc::now().timestamp();
+        let pool = db.get_pool();
+        if let Ok(mut conn) = pool.get() {
+            let tx = conn.transaction().unwrap();
+            // Stale flap (> 60s), fresh flap (< 60s), stale outage (> 1800s), fresh outage, legacy type 12
+            let rows = [
+                ("10.0.1.0/24", now - 120, 6, 100),
+                ("10.0.2.0/24", now - 10, 6, 100),
+                ("10.0.3.0/24", now - 2000, 4, 200),
+                ("10.0.4.0/24", now - 500, 4, 200),
+                ("10.0.5.0/24", now - 10, 12, 300),
+            ];
+            for (pfx, ts, ct, asn) in rows {
+                tx.execute(
+                    "INSERT INTO prefix_state (prefix, state, last_update_ts, classified_type, origin_asn) VALUES (?1, '{}', ?2, ?3, ?4)",
+                    params![pfx, ts, ct, asn],
+                )
+                .unwrap();
+            }
+            // Insert 60 flap events for ASN 100 in last 5m (rate = 60/300 = 0.2/s) and 10 for ASN 0 (should be ignored)
+            for i in 0..60 {
+                tx.execute(
+                    "INSERT INTO events (prefix, asn, event_type, ts) VALUES ('10.0.2.0/24', 100, 6, ?1)",
+                    params![now - i],
+                )
+                .unwrap();
+            }
+            for i in 0..10 {
+                tx.execute(
+                    "INSERT INTO events (prefix, asn, event_type, ts) VALUES ('10.0.0.0/24', 0, 6, ?1)",
+                    params![now - i],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+
+        let expired = db.expire_stale_classifications(now);
+        assert_eq!(expired, 3); // stale flap, stale outage, legacy type 12
+
+        let by_class = db.get_classification_stats();
+        assert_eq!(
+            by_class
+                .get(&ClassificationType::Flap)
+                .map(|s| s.total_prefixes),
+            Some(1)
+        );
+        assert_eq!(
+            by_class
+                .get(&ClassificationType::Outage)
+                .map(|s| s.total_prefixes),
+            Some(1)
+        );
+
+        let top = db.get_top_stats();
+        assert_eq!(top.flappiest_networks.len(), 1);
+        assert_eq!(top.flappiest_networks[0].asn, 100);
+        assert_eq!(top.flappiest_networks[0].flap_count, 60);
+        assert!((top.flappiest_networks[0].event_rate - 0.2).abs() < 0.01);
     }
 }

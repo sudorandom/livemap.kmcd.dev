@@ -116,7 +116,7 @@ function CloudflareOutageRow({ item, nowMs }: { item: CloudflareOutageItem; nowM
         : `AS${item.asns[0]}`
       : '';
 
-  const elapsed = formatElapsed(item.startDate, nowMs);
+  const elapsed = formatElapsed(item.ongoing ? item.startDate : item.endDate || item.startDate, nowMs);
 
   return (
     <div className="py-[0.52rem] border-b hud-divider last:border-b-0">
@@ -372,7 +372,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
                       </span>
                       <span className="font-mono-num text-[0.8rem] font-semibold text-[#ffc56b] shrink-0">
                         {formatShortNumber(net.flapCount)} flaps
-                        {net.eventRate > 0 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
+                        {net.eventRate >= 0.05 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
                       </span>
                     </div>
                     <div className="text-[0.8rem] text-[#b6cae0] pl-[1.3rem] truncate mt-[0.1rem]">

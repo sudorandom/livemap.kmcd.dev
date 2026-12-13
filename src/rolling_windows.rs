@@ -159,7 +159,8 @@ impl RollingWindows {
         }
 
         let (ipv4_ips, is_ipv6) = match prefix_net.or_else(|| IpNet::from_str(&prefix).ok()) {
-            Some(IpNet::V4(v4)) => (1u64 << (32 - v4.prefix_len()), false),
+            Some(IpNet::V4(v4)) if v4.prefix_len() > 0 => (1u64 << (32 - v4.prefix_len()), false),
+            Some(IpNet::V4(_)) => (0, false),
             Some(IpNet::V6(_)) => (0, true),
             None => (0, false),
         };
@@ -179,10 +180,12 @@ impl RollingWindows {
             lat,
             lon,
         });
-        self.by_location
-            .entry((lat_q, lon_q, class))
-            .or_default()
-            .push(entry.clone());
+        if lat != 0.0 || lon != 0.0 {
+            self.by_location
+                .entry((lat_q, lon_q, class))
+                .or_default()
+                .push(entry.clone());
+        }
         self.by_asn
             .entry((asn, class))
             .or_default()

@@ -262,7 +262,9 @@ export function mapSummaryResponse(
   const flappiest = resp.flappiestNetworkStats.slice(0, 8);
   const topAsn = flappiest.length > 0 ? flappiest[0].asn : 0;
   const flappiestChangedAtMs =
-    topAsn !== 0 && topAsn !== prev.topFlappiestAsn ? nowMs : prev.flappiestChangedAtMs;
+    prev.topFlappiestAsn !== 0 && topAsn !== 0 && topAsn !== prev.topFlappiestAsn
+      ? nowMs
+      : prev.flappiestChangedAtMs;
 
   // Expire anomalies older than 10 minutes (matching Go's updateMetrics)
   const anomalyCutoff = nowMs - 10 * 60 * 1000;
@@ -275,7 +277,7 @@ export function mapSummaryResponse(
   ].slice(-75);
 
   const maxPrependedPath =
-    resp.maxPrependedPath && resp.maxPrependedPath.prependCount > 0
+    resp.maxPrependedPath && resp.maxPrependedPath.prependCount >= 2
       ? {
           asn: resp.maxPrependedPath.asn,
           asName: resp.maxPrependedPath.asName,
@@ -283,7 +285,7 @@ export function mapSummaryResponse(
           pathLength: resp.maxPrependedPath.pathLength,
           prependCount: resp.maxPrependedPath.prependCount,
         }
-      : prev.maxPrependedPath;
+      : null;
 
   return {
     ...prev,
@@ -329,7 +331,10 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
   if (alert.percentageIncrease <= 0) return null;
   if (alert.impactedIpv4Ips < 5000n && alert.impactedIpv6Prefixes < 500) return null;
 
-  const ct = normalizeClassification(alert.classification);
+  let ct = normalizeClassification(alert.classification);
+  if (ct === Classification.MINOR_ROUTE_LEAK) {
+    ct = Classification.ROUTE_LEAK;
+  }
   const meta = getClassificationMeta(ct);
 
   const impactParts: string[] = [];
@@ -393,7 +398,17 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
   let lon: number | undefined;
   let shortLabel = detailValue;
 
-  if (alert.location && (alert.location.lat !== 0 || alert.location.lon !== 0)) {
+  if (alert.alertType === AlertType.BY_COUNTRY) {
+    const code = (alert.country || alert.location?.country || '').toUpperCase();
+    shortLabel = countryNameFromCode(code);
+    if (alert.location && (alert.location.lat !== 0 || alert.location.lon !== 0)) {
+      lat = alert.location.lat;
+      lon = alert.location.lon;
+    } else if (code && COUNTRY_CENTROIDS[code]) {
+      lat = COUNTRY_CENTROIDS[code][0];
+      lon = COUNTRY_CENTROIDS[code][1];
+    }
+  } else if (alert.location && (alert.location.lat !== 0 || alert.location.lon !== 0)) {
     lat = alert.location.lat;
     lon = alert.location.lon;
     shortLabel = alert.location.city || countryNameFromCode(alert.location.country);

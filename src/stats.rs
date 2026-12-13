@@ -30,9 +30,9 @@ pub struct StatsSnapshot {
 
 impl CumulativeStats {
     pub fn cleanup_buckets(&self, now: i64) {
-        let last = self.last_bucket_ts.load(Ordering::Relaxed) as i64;
+        let last = self.last_bucket_ts.load(Ordering::Acquire) as i64;
         if last == 0 {
-            self.last_bucket_ts.store(now as u64, Ordering::Relaxed);
+            self.last_bucket_ts.store(now as u64, Ordering::Release);
             return;
         }
         if now > last {
@@ -43,10 +43,10 @@ impl CumulativeStats {
                 }
             } else {
                 for t in (last + 1)..=now {
-                    self.rate_buckets[(t % 60) as usize].store(0, Ordering::Relaxed);
+                    self.rate_buckets[t.rem_euclid(60) as usize].store(0, Ordering::Relaxed);
                 }
             }
-            self.last_bucket_ts.store(now as u64, Ordering::Relaxed);
+            self.last_bucket_ts.store(now as u64, Ordering::Release);
         }
     }
 
@@ -54,32 +54,50 @@ impl CumulativeStats {
     pub fn add_event(&self, ts: i64) {
         self.msg_count.fetch_add(1, Ordering::Relaxed);
         self.cleanup_buckets(ts);
-        self.rate_buckets[(ts % 60) as usize].fetch_add(1, Ordering::Relaxed);
+        self.rate_buckets[ts.rem_euclid(60) as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn get_window_count(&self, now: i64) -> u64 {
+        let last = self.last_bucket_ts.load(Ordering::Acquire) as i64;
+        if last == 0 || now - last >= 60 {
+            return 0;
+        }
+        let min_ts = (now - 59).max(last - 59);
+        let max_ts = now.min(last);
+        if min_ts > max_ts {
+            return 0;
+        }
+        let mut total = 0u64;
+        for ts in min_ts..=max_ts {
+            total += self.rate_buckets[ts.rem_euclid(60) as usize].load(Ordering::Relaxed);
+        }
+        total
     }
 
     pub fn get_current_rate(&self, now: i64, start_ts: i64) -> f32 {
-        self.cleanup_buckets(now);
-        let last = self.last_bucket_ts.load(Ordering::Relaxed) as i64;
-        if now - last >= 60 {
+        let total = self.get_window_count(now);
+        if total == 0 {
             return 0.0;
         }
         let elapsed = (now - start_ts).max(1);
         let divisor = elapsed.min(60) as f32;
-        let total: u64 = self
-            .rate_buckets
-            .iter()
-            .map(|b| b.load(Ordering::Relaxed))
-            .sum();
         total as f32 / divisor
     }
 
     pub fn get_rate_for_window(&self, now: i64, window_secs: i64) -> f32 {
-        self.cleanup_buckets(now);
+        let last = self.last_bucket_ts.load(Ordering::Acquire) as i64;
         let window = window_secs.clamp(1, 60);
-        let mut total = 0;
-        for i in 0..window {
-            let ts = now - i;
-            total += self.rate_buckets[(ts % 60) as usize].load(Ordering::Relaxed);
+        if last == 0 || now - last >= window {
+            return 0.0;
+        }
+        let min_ts = (now - window + 1).max(last - 59);
+        let max_ts = now.min(last);
+        if min_ts > max_ts {
+            return 0.0;
+        }
+        let mut total = 0u64;
+        for ts in min_ts..=max_ts {
+            total += self.rate_buckets[ts.rem_euclid(60) as usize].load(Ordering::Relaxed);
         }
         total as f32 / window as f32
     }

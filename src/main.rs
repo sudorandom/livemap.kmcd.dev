@@ -282,11 +282,7 @@ impl LiveMap for LiveMapService {
             let mut total_count = 0;
             if let Some(s) = self.state.class_stats.get(&k) {
                 rate = s.get_current_rate(now, start_ts);
-                window_count = s
-                    .rate_buckets
-                    .iter()
-                    .map(|b| b.load(Ordering::Relaxed))
-                    .sum::<u64>() as u32;
+                window_count = s.get_window_count(now) as u32;
                 total_count = s.msg_count.load(Ordering::Relaxed);
             }
             let lookup_key = if k == ClassificationType::Discovery {
@@ -913,6 +909,38 @@ fn get_alert_key(alert: &Alert) -> String {
     )
 }
 
+fn compute_alert_spike(total_count: usize, count_recent: i32) -> (i32, f32) {
+    let count_old = total_count as i32 - count_recent;
+    let avg_old = (count_old as f32 / 4.0).ceil() as i32;
+    let delta = count_recent - avg_old;
+    let percentage_increase = if avg_old > 0 {
+        ((delta as f32 / avg_old as f32) * 100.0).min(999.0)
+    } else if count_recent >= 2 {
+        ((count_recent as f32) * 100.0).min(999.0)
+    } else {
+        0.0
+    };
+    (delta, percentage_increase)
+}
+
+fn aggregate_alert_ipv4(unique_prefixes: &HashSet<&str>) -> u64 {
+    let mut nets: Vec<ipnet::Ipv4Net> = Vec::new();
+    for &p in unique_prefixes {
+        if let Ok(IpNet::V4(v4)) = IpNet::from_str(p)
+            && v4.prefix_len() > 0
+        {
+            nets.push(v4);
+        }
+    }
+    if nets.is_empty() {
+        return 0;
+    }
+    ipnet::Ipv4Net::aggregate(&nets)
+        .iter()
+        .map(|n| 1u64 << (32 - n.prefix_len()))
+        .sum()
+}
+
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -942,6 +970,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(DiskTrie::new(seen_tree.clone())),
     ));
     let db_for_classifier = db.clone();
+    // Expire any stale prefix classifications from previous runs in the background
+    let db_startup_expire = db.clone();
+    tokio::spawn(async move {
+        let now = Utc::now().timestamp();
+        let _ = tokio::task::spawn_blocking(move || {
+            let expired = db_startup_expire.expire_stale_classifications(now);
+            if expired > 0 {
+                info!(
+                    "[DB] Startup cleanup expired {} stale prefix classifications.",
+                    expired
+                );
+                db_startup_expire.checkpoint_truncate();
+            }
+        })
+        .await;
+    });
     info!("Initializing classifier...");
     let classifier = Arc::new(Classifier::new(
         50000,
@@ -1161,20 +1205,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 if anything_changed {
-                    // We need to give a copy to the global state.
-                    // Since it's not Clone, we'll move it in and create a new one for the background.
-                    if let Some(mut c_bg) = classifier_bg.bgpkit.try_write() {
-                        info!("Applying granular BGPKIT updates and clearing caches.");
-                        let current_master = MASTER_BGPKIT.lock().take().unwrap();
-                        *c_bg = Some(current_master);
-                        classifier_bg.clear_cache();
+                    // Ensure all 3 datasets (as_info, bogons, rpki) are present before swapping
+                    // so refreshing one dataset never wipes out the other two.
+                    let mut current_master = MASTER_BGPKIT.lock().take().unwrap();
+                    let completed_master = tokio::task::spawn_blocking(move || {
+                        if current_master.asinfo_get(13335).ok().flatten().is_none() {
+                            let _ = current_master.load_asinfo_cached();
+                        }
+                        if current_master.bogons_match("10.0.0.0/8").is_err() {
+                            let _ = current_master.load_bogons();
+                        }
+                        if current_master.rpki_validate(0, "0.0.0.0/0").is_err() {
+                            let _ = current_master.load_rpki(None);
+                        }
+                        current_master
+                    })
+                    .await;
 
-                        // Background worker starts fresh for next cycle, but we MUST load cached data
-                        // so we don't lose it in the next swap.
-                        let mut next_master = bgpkit_commons::BgpkitCommons::new();
-                        let _ = next_master.load_asinfo_cached();
-                        let _ = next_master.load_bogons();
-                        *MASTER_BGPKIT.lock() = Some(next_master);
+                    if let Ok(ready_master) = completed_master {
+                        if let Some(mut c_bg) = classifier_bg.bgpkit.try_write() {
+                            info!("Applying granular BGPKIT updates and clearing caches.");
+                            *c_bg = Some(ready_master);
+                            classifier_bg.clear_cache();
+                            *MASTER_BGPKIT.lock() = Some(bgpkit_commons::BgpkitCommons::new());
+                        } else {
+                            *MASTER_BGPKIT.lock() = Some(ready_master);
+                        }
+                    } else {
+                        *MASTER_BGPKIT.lock() = Some(bgpkit_commons::BgpkitCommons::new());
                     }
                 }
 
@@ -1348,12 +1406,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::time::sleep(Duration::from_secs(5)).await;
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut tick_count: u64 = 0;
         loop {
             interval.tick().await;
+            tick_count = tick_count.wrapping_add(1);
             let now = Utc::now().timestamp();
-            let cutoff = now - 3600;
+            let anom_cutoff = now - 600;
+            let total_cutoff = now - 86400;
 
-            // 1. Top upstream transit providers
+            // 1. Top upstream transit providers (decay every 10m so shares stay current)
+            c_mem_stats.expire_prepended_path(now);
+            if tick_count.is_multiple_of(40) {
+                let mut to_remove: Vec<u32> = Vec::new();
+                for entry in c_mem_stats.upstream_transits.iter() {
+                    let prev = entry.value().load(Ordering::Relaxed);
+                    let decayed = prev >> 1;
+                    entry.value().store(decayed, Ordering::Relaxed);
+                    if decayed == 0 {
+                        to_remove.push(*entry.key());
+                    }
+                }
+                for asn in to_remove {
+                    c_mem_stats
+                        .upstream_transits
+                        .remove_if(&asn, |_, v| v.load(Ordering::Relaxed) == 0);
+                }
+            }
             let mut transits: Vec<(u32, u64)> = Vec::new();
             let mut total_transit_routes: u64 = 0;
             for entry in c_mem_stats.upstream_transits.iter() {
@@ -1383,27 +1461,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *s_mem_stats.top_upstream_transits.write() = top_transits;
             }
 
-            // 2. Top volatile countries (pruning entries older than 1 hour)
+            // 2. Top volatile countries (10m incident window against 24h active prefix baseline)
+            if tick_count.is_multiple_of(20) {
+                for entry in c_mem_stats.country_total_prefixes.iter() {
+                    entry.value().write().retain(|_, ts| *ts >= total_cutoff);
+                }
+            }
             let mut volatile: Vec<livemap_proto::CountryInstabilityStats> = Vec::new();
             for entry in c_mem_stats.country_anomalous_prefixes.iter() {
                 let country_code = entry.key().clone();
                 let anom_count = {
                     let mut w = entry.value().write();
-                    w.retain(|_, ts| *ts >= cutoff);
+                    w.retain(|_, ts| *ts >= anom_cutoff);
                     w.len() as u32
                 };
-                if anom_count < 2 {
+                if anom_count < 5 {
                     continue;
                 }
                 let total_count =
                     if let Some(tmap) = c_mem_stats.country_total_prefixes.get(&country_code) {
                         let mut w = tmap.write();
-                        w.retain(|_, ts| *ts >= cutoff);
+                        w.retain(|_, ts| *ts >= total_cutoff);
                         w.len() as u32
                     } else {
-                        anom_count
+                        0
                     };
-                if total_count >= 15 {
+                if total_count >= 50 {
                     let pct = ((anom_count as f32 / total_count as f32) * 100.0).min(100.0);
                     volatile.push(livemap_proto::CountryInstabilityStats {
                         country_code,
@@ -1455,7 +1538,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut nets_by_class: HashMap<ClassificationType, Vec<ipnet::Ipv4Net>> = HashMap::new();
                 let mut nets_all: Vec<ipnet::Ipv4Net> = Vec::new();
                 let mut rpki_v4_counts: [u64; 4] = [0; 4];
-                let mut org_ips_approx: HashMap<Arc<String>, u64> = HashMap::new();
+                let mut org_nets: HashMap<Arc<String>, Vec<ipnet::Ipv4Net>> = HashMap::new();
 
                 // Read prefix rows quickly and release the SQLite connection immediately so
                 // long RPKI validation does not pin a WAL read snapshot open for minutes.
@@ -1479,38 +1562,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let mut local_asinfo: HashMap<u32, Option<Arc<String>>> = HashMap::new();
                 for (p_str, c_i32, o_asn) in snapshot_rows {
+                    let raw_ct = ClassificationType::from_i32(c_i32);
+                    let normalized_ct = match raw_ct {
+                        ClassificationType::Bogon | ClassificationType::Discovery => {
+                            ClassificationType::None
+                        }
+                        ClassificationType::MinorRouteLeak => ClassificationType::RouteLeak,
+                        other => other,
+                    };
+                    let exclude_from_baseline = matches!(
+                        raw_ct,
+                        ClassificationType::Bogon
+                            | ClassificationType::Hijack
+                            | ClassificationType::Outage
+                    );
+
                     let net_parsed = IpNet::from_str(&p_str).ok();
                     match net_parsed {
                         Some(IpNet::V4(v4)) => {
-                            let ct = ClassificationType::from_i32(c_i32);
-                            nets_by_class.entry(ct).or_default().push(v4);
-                            nets_all.push(v4);
+                            if v4.prefix_len() > 0 {
+                                nets_by_class.entry(normalized_ct).or_default().push(v4);
+                                nets_all.push(v4);
 
-                            let mut org = None;
-                            if o_asn > 0 {
-                                org = local_asinfo
-                                    .entry(o_asn)
-                                    .or_insert_with(|| {
-                                        if let Some(bgpkit) = bgpkit_opt
-                                            && let Ok(Some(info)) = bgpkit.asinfo_get(o_asn)
-                                        {
-                                            if let Some(o) = info.as2org {
-                                                return Some(Arc::new(o.org_name));
-                                            } else if !info.name.is_empty() {
-                                                return Some(Arc::new(info.name));
+                                if !exclude_from_baseline && o_asn > 0 {
+                                    let org = local_asinfo
+                                        .entry(o_asn)
+                                        .or_insert_with(|| {
+                                            if let Some(bgpkit) = bgpkit_opt
+                                                && let Ok(Some(info)) = bgpkit.asinfo_get(o_asn)
+                                            {
+                                                if let Some(o) = info.as2org {
+                                                    return Some(Arc::new(o.org_name));
+                                                } else if !info.name.is_empty() {
+                                                    return Some(Arc::new(info.name));
+                                                }
                                             }
-                                        }
-                                        None
-                                    })
-                                    .clone();
+                                            None
+                                        })
+                                        .clone();
+
+                                    if let Some(org_name) = org {
+                                        org_nets.entry(org_name).or_default().push(v4);
+                                    }
+                                }
                             }
 
-                            if let Some(ref org_name) = org {
-                                let ips = 1u64 << (32 - v4.prefix_len());
-                                *org_ips_approx.entry(org_name.clone()).or_default() += ips;
-                            }
-
-                            let rpki = if rpki_loaded && let Some(bgpkit) = bgpkit_opt {
+                            let rpki = if !exclude_from_baseline
+                                && rpki_loaded
+                                && let Some(bgpkit) = bgpkit_opt
+                            {
                                 if o_asn > 0 {
                                     match bgpkit.rpki_validate(o_asn, &p_str) {
                                         Ok(bgpkit_commons::rpki::RpkiValidation::Valid) => 1,
@@ -1528,7 +1628,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         Some(IpNet::V6(_)) => {
-                            if rpki_loaded && let Some(bgpkit) = bgpkit_opt {
+                            if !exclude_from_baseline
+                                && rpki_loaded
+                                && let Some(bgpkit) = bgpkit_opt
+                            {
                                 let status = if o_asn > 0 {
                                     match bgpkit.rpki_validate(o_asn, &p_str) {
                                         Ok(bgpkit_commons::rpki::RpkiValidation::Valid) => 1,
@@ -1569,8 +1672,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     c_ipv4.insert(ct, count_ips_ref(&nets));
                 }
 
-                let (largest_org_name, largest_org_ips) = org_ips_approx
+                let (largest_org_name, largest_org_ips) = org_nets
                     .into_iter()
+                    .map(|(name, nets)| (name, count_ips_ref(&nets)))
                     .max_by_key(|(_, ips)| *ips)
                     .map(|(name, ips)| (name.to_string(), ips))
                     .unwrap_or_default();
@@ -1724,10 +1828,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // Check by Location
                 for (&(lat_q, lon_q, class), v) in &rw.by_location {
+                    if lat_q == 0 && lon_q == 0 {
+                        continue;
+                    }
                     let mut unique_prefixes: std::collections::HashSet<&str> =
                         std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
-                    let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
                     let mut city_counts: std::collections::HashMap<&str, usize> =
                         std::collections::HashMap::new();
@@ -1739,11 +1845,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::collections::HashSet::new();
                     for e in v {
                         unique_asns.insert(e.asn);
-                        if unique_prefixes.insert(e.prefix.as_str()) {
-                            ipv4_count += e.ipv4_ips;
-                            if e.is_ipv6 {
-                                ipv6_prefixes += 1;
-                            }
+                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
+                            ipv6_prefixes += 1;
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
@@ -1756,15 +1859,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             *country_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
                     }
+                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
                     let count = v.len() as u32;
-                    let count_old = v.len() as i32 - count_recent;
-                    let avg_old = (count_old as f32 / 4.0).ceil() as i32;
-                    let delta = count_recent - avg_old;
-                    let percentage_increase = if avg_old > 0 {
-                        (delta as f32 / avg_old as f32) * 100.0
-                    } else {
-                        0.0
-                    };
+                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
                     let mut anomaly_score = 0.0;
                     for &p in &recent_prefixes {
                         if let Some(ph) = rw.prefix_stats.get(p) {
@@ -1782,7 +1879,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|(c, _)| c)
                         .unwrap_or("");
 
-                    let alert_key = format!("loc:{}:{}:{}", lat_q, lon_q, top_country);
+                    let alert_key =
+                        format!("loc:{}:{}:{}:{}", lat_q, lon_q, top_country, class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
                     if (ipv4_count >= 5000 || ipv6_prefixes >= 500)
                         && percentage_increase > 10.0
@@ -1826,7 +1924,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for (&(asn, class), v) in &rw.by_asn {
                     let mut unique_prefixes: std::collections::HashSet<&str> =
                         std::collections::HashSet::new();
-                    let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
                     let mut as_name: &str = "";
                     let mut city_counts: std::collections::HashMap<&str, usize> =
@@ -1839,11 +1936,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut recent_prefixes: std::collections::HashSet<&str> =
                         std::collections::HashSet::new();
                     for e in v {
-                        if unique_prefixes.insert(e.prefix.as_str()) {
-                            ipv4_count += e.ipv4_ips;
-                            if e.is_ipv6 {
-                                ipv6_prefixes += 1;
-                            }
+                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
+                            ipv6_prefixes += 1;
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
@@ -1858,19 +1952,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(ref c) = e.country {
                             *country_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
-                        total_lat += e.lat;
-                        total_lon += e.lon;
-                        latlon_count += 1;
+                        if e.lat != 0.0 || e.lon != 0.0 {
+                            total_lat += e.lat;
+                            total_lon += e.lon;
+                            latlon_count += 1;
+                        }
                     }
+                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
                     let count = v.len() as u32;
-                    let count_old = v.len() as i32 - count_recent;
-                    let avg_old = (count_old as f32 / 4.0).ceil() as i32;
-                    let delta = count_recent - avg_old;
-                    let percentage_increase = if avg_old > 0 {
-                        (delta as f32 / avg_old as f32) * 100.0
-                    } else {
-                        0.0
-                    };
+                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
                     let mut anomaly_score = 0.0;
                     for &p in &recent_prefixes {
                         if let Some(ph) = rw.prefix_stats.get(p) {
@@ -1888,7 +1978,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|(c, _)| c)
                         .unwrap_or("");
 
-                    let alert_key = format!("asn:{}", asn);
+                    let alert_key = format!("asn:{}:{}", asn, class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
                     if (ipv4_count >= 5000 || ipv6_prefixes >= 500)
                         && percentage_increase > 0.0
@@ -1941,7 +2031,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut unique_prefixes: std::collections::HashSet<&str> =
                         std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
-                    let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
                     let mut city_counts: std::collections::HashMap<&str, usize> =
                         std::collections::HashMap::new();
@@ -1952,11 +2041,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::collections::HashSet::new();
                     for e in v {
                         unique_asns.insert(e.asn);
-                        if unique_prefixes.insert(e.prefix.as_str()) {
-                            ipv4_count += e.ipv4_ips;
-                            if e.is_ipv6 {
-                                ipv6_prefixes += 1;
-                            }
+                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
+                            ipv6_prefixes += 1;
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
@@ -1965,19 +2051,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(ref c) = e.city {
                             *city_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
-                        total_lat += e.lat;
-                        total_lon += e.lon;
-                        latlon_count += 1;
+                        if e.lat != 0.0 || e.lon != 0.0 {
+                            total_lat += e.lat;
+                            total_lon += e.lon;
+                            latlon_count += 1;
+                        }
                     }
+                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
                     let count = v.len() as u32;
-                    let count_old = v.len() as i32 - count_recent;
-                    let avg_old = (count_old as f32 / 4.0).ceil() as i32;
-                    let delta = count_recent - avg_old;
-                    let percentage_increase = if avg_old > 0 {
-                        (delta as f32 / avg_old as f32) * 100.0
-                    } else {
-                        0.0
-                    };
+                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
                     let mut anomaly_score = 0.0;
                     for &p in &recent_prefixes {
                         if let Some(ph) = rw.prefix_stats.get(p) {
@@ -1990,7 +2072,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|(c, _)| c)
                         .unwrap_or("");
 
-                    let alert_key = format!("country:{}", country);
+                    let alert_key = format!("country:{}:{}", country, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
                     if (ipv4_count >= 50000 || ipv6_prefixes >= 500)
                         && percentage_increase > 10.0
@@ -2043,7 +2125,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut unique_prefixes: std::collections::HashSet<&str> =
                         std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
-                    let mut ipv4_count = 0u64;
                     let mut ipv6_prefixes = 0u32;
                     let mut city_counts: std::collections::HashMap<&str, usize> =
                         std::collections::HashMap::new();
@@ -2056,11 +2137,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::collections::HashSet::new();
                     for e in v {
                         unique_asns.insert(e.asn);
-                        if unique_prefixes.insert(e.prefix.as_str()) {
-                            ipv4_count += e.ipv4_ips;
-                            if e.is_ipv6 {
-                                ipv6_prefixes += 1;
-                            }
+                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
+                            ipv6_prefixes += 1;
                         }
                         if e.ts >= now_tick - 60 {
                             count_recent += 1;
@@ -2072,19 +2150,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(ref c) = e.country {
                             *country_counts.entry(c.as_str()).or_insert(0) += 1;
                         }
-                        total_lat += e.lat;
-                        total_lon += e.lon;
-                        latlon_count += 1;
+                        if e.lat != 0.0 || e.lon != 0.0 {
+                            total_lat += e.lat;
+                            total_lon += e.lon;
+                            latlon_count += 1;
+                        }
                     }
+                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
                     let count = v.len() as u32;
-                    let count_old = v.len() as i32 - count_recent;
-                    let avg_old = (count_old as f32 / 4.0).ceil() as i32;
-                    let delta = count_recent - avg_old;
-                    let percentage_increase = if avg_old > 0 {
-                        (delta as f32 / avg_old as f32) * 100.0
-                    } else {
-                        0.0
-                    };
+                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
                     let mut anomaly_score = 0.0;
                     for &p in &recent_prefixes {
                         if let Some(ph) = rw.prefix_stats.get(p) {
@@ -2102,7 +2176,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|(c, _)| c)
                         .unwrap_or("");
 
-                    let alert_key = format!("org:{}", org);
+                    let alert_key = format!("org:{}:{}", org, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
                     if (ipv4_count >= 20000 || ipv6_prefixes >= 500)
                         && percentage_increase > 0.0
@@ -2342,6 +2416,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .entry(pending.asn)
                                 .or_insert_with(|| c_ingest.get_as_org(pending.asn))
                                 .clone();
+                            let alert_class = match pending.classification_type {
+                                ClassificationType::MinorRouteLeak => ClassificationType::RouteLeak,
+                                other => other,
+                            };
                             rw_updates.push((
                                 pending.lat,
                                 pending.lon,
@@ -2350,7 +2428,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 org,
                                 pending.country.clone(),
                                 pending.city.clone(),
-                                pending.classification_type,
+                                alert_class,
                                 now,
                                 pending.prefix.clone(),
                                 pending.prefix_net,
@@ -2569,3 +2647,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod rolling_windows_test;
 #[cfg(test)]
 mod stats_test;
+
+#[cfg(test)]
+mod alert_helper_tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_alert_spike_handles_zero_baseline_and_caps() {
+        // Sudden spike from 0 prior events
+        let (delta, pct) = compute_alert_spike(5, 5);
+        assert_eq!(delta, 5);
+        assert_eq!(pct, 500.0);
+
+        // Single stray event from 0 prior events should not spike
+        let (_, pct_single) = compute_alert_spike(1, 1);
+        assert_eq!(pct_single, 0.0);
+
+        // Extreme spike capped at 999%
+        let (_, pct_capped) = compute_alert_spike(101, 100);
+        assert_eq!(pct_capped, 999.0);
+
+        // Steady traffic (no increase)
+        let (delta_flat, pct_flat) = compute_alert_spike(25, 5);
+        assert_eq!(delta_flat, 0);
+        assert_eq!(pct_flat, 0.0);
+    }
+
+    #[test]
+    fn test_aggregate_alert_ipv4_deduplicates_and_skips_default_route() {
+        let mut prefixes: HashSet<&str> = HashSet::new();
+        prefixes.insert("198.51.100.0/24"); // 256 IPs
+        prefixes.insert("198.51.100.0/25"); // overlapping subset
+        prefixes.insert("0.0.0.0/0"); // default route must be ignored
+        prefixes.insert("2001:db8::/32"); // IPv6 ignored
+        assert_eq!(aggregate_alert_ipv4(&prefixes), 256);
+    }
+}
