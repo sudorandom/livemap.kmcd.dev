@@ -404,32 +404,23 @@ fn extract_as_path(as_path: Option<&AsPath>) -> (Vec<u32>, usize, SharedStr) {
 }
 
 #[inline]
-fn has_ddos_community(communities: Option<&Vec<MetaCommunity>>) -> bool {
+fn has_ddos_community(communities: Option<&Vec<MetaCommunity>>, net: IpNet) -> bool {
+    let (is_eligible, is_host_route) = match net {
+        IpNet::V4(v4) => (v4.prefix_len() >= 24, v4.prefix_len() == 32),
+        IpNet::V6(v6) => (v6.prefix_len() >= 48, v6.prefix_len() == 128),
+    };
+    if !is_eligible {
+        return false;
+    }
     let Some(comms) = communities else {
         return false;
     };
     for comm in comms {
-        match comm {
-            MetaCommunity::Plain(Community::Custom(_, val)) => {
-                if *val == 666 {
-                    return true;
-                }
-            }
-            MetaCommunity::Plain(_) => {}
-            MetaCommunity::Large(lc) => {
-                if lc.to_string().ends_with(":666") {
-                    return true;
-                }
-            }
-            MetaCommunity::Extended(ec) => {
-                if ec.to_string().ends_with(":666") {
-                    return true;
-                }
-            }
-            MetaCommunity::Ipv6Extended(ec) => {
-                if ec.to_string().ends_with(":666") {
-                    return true;
-                }
+        if let MetaCommunity::Plain(Community::Custom(asn, 666)) = comm {
+            // RFC 7999 well-known BLACKHOLE (65535:666) on /24+ v4 or /48+ v6,
+            // or legacy provider ASN:666 strictly on host routes (/32 v4, /128 v6).
+            if u32::from(*asn) == 65535 || is_host_route {
+                return true;
             }
         }
     }
@@ -567,7 +558,8 @@ fn process_ris_live_message_sync(
             }
         };
 
-        let is_ddos_community = !is_withdrawal && has_ddos_community(elem.communities.as_ref());
+        let is_ddos_community =
+            !is_withdrawal && has_ddos_community(elem.communities.as_ref(), net);
         let prefix_str = elem.prefix.to_string();
 
         let ctx = MessageContext {
@@ -717,7 +709,8 @@ fn process_routeviews_message_sync(
                 Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
                 None => (0.0, 0.0, None, None),
             };
-            let is_ddos_community = !is_withdrawal && has_ddos_community(elem.communities.as_ref());
+            let is_ddos_community =
+                !is_withdrawal && has_ddos_community(elem.communities.as_ref(), net);
             let prefix_str = elem.prefix.to_string();
 
             let ctx = MessageContext {
@@ -961,14 +954,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("Failed to open sled database");
     info!("Opening sled trees...");
     let seen_tree = sled_db.open_tree("seen").expect("Failed to open seen tree");
+    let seen_trie = DiskTrie::new(seen_tree.clone());
+    let purged_seen = seen_trie.purge_short_prefixes();
+    if purged_seen > 0 {
+        info!(
+            "Purged {} poisoned ultra-short prefix(es) (< /8 v4 or < /16 v6) from seen DB.",
+            purged_seen
+        );
+    }
     let checkpoint_db = sled_db
         .open_tree("checkpoints")
         .expect("Failed to open checkpoints tree");
     info!("Opening SQLite state DB at {}...", state_db_path);
-    let db = Arc::new(Db::new(
-        &state_db_path,
-        Some(DiskTrie::new(seen_tree.clone())),
-    ));
+    let db = Arc::new(Db::new(&state_db_path, Some(seen_trie.clone())));
     let db_for_classifier = db.clone();
     // Expire any stale prefix classifications from previous runs in the background
     let db_startup_expire = db.clone();
@@ -2681,5 +2679,45 @@ mod alert_helper_tests {
         prefixes.insert("0.0.0.0/0"); // default route must be ignored
         prefixes.insert("2001:db8::/32"); // IPv6 ignored
         assert_eq!(aggregate_alert_ipv4(&prefixes), 256);
+    }
+
+    #[test]
+    fn test_has_ddos_community_strict_rfc7999_and_host_routes() {
+        let rfc7999 = vec![MetaCommunity::Plain(Community::Custom(
+            Asn::from(65535u32),
+            666,
+        ))];
+        let provider_666 = vec![MetaCommunity::Plain(Community::Custom(
+            Asn::from(137409u32),
+            666,
+        ))];
+        let large_666 = vec![MetaCommunity::Large(
+            bgpkit_parser::models::LargeCommunity::new(137409, [1, 666]),
+        )];
+
+        let v4_21 = IpNet::from_str("188.94.24.0/21").unwrap();
+        let v4_24 = IpNet::from_str("198.51.100.0/24").unwrap();
+        let v4_32 = IpNet::from_str("198.51.100.42/32").unwrap();
+        let v6_32 = IpNet::from_str("2a11:53c2::/32").unwrap();
+        let v6_48 = IpNet::from_str("2001:db8:1::/48").unwrap();
+        let v6_128 = IpNet::from_str("2001:db8:1::1/128").unwrap();
+
+        // RFC 7999 (65535:666) allowed on /24+ v4 and /48+ v6, rejected on /21 v4 and /32 v6
+        assert!(!has_ddos_community(Some(&rfc7999), v4_21));
+        assert!(has_ddos_community(Some(&rfc7999), v4_24));
+        assert!(has_ddos_community(Some(&rfc7999), v4_32));
+        assert!(!has_ddos_community(Some(&rfc7999), v6_32));
+        assert!(has_ddos_community(Some(&rfc7999), v6_48));
+        assert!(has_ddos_community(Some(&rfc7999), v6_128));
+
+        // Non-RFC7999 provider ASN:666 only allowed on host routes (/32 v4, /128 v6)
+        assert!(!has_ddos_community(Some(&provider_666), v4_24));
+        assert!(has_ddos_community(Some(&provider_666), v4_32));
+        assert!(!has_ddos_community(Some(&provider_666), v6_48));
+        assert!(has_ddos_community(Some(&provider_666), v6_128));
+
+        // Large communities ending in :666 never match
+        assert!(!has_ddos_community(Some(&large_666), v4_32));
+        assert!(!has_ddos_community(Some(&large_666), v6_128));
     }
 }

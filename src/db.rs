@@ -266,7 +266,9 @@ impl Db {
 
         if let Some(s) = seen_db {
             for (prefix, asn) in seen_ops {
-                let _ = s.insert(prefix, &asn.to_be_bytes());
+                if crate::classifier::DiskTrie::is_valid_bgp_seen_prefix(prefix) {
+                    let _ = s.insert(prefix, &asn.to_be_bytes());
+                }
             }
         }
 

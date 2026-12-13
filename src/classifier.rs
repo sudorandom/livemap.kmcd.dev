@@ -49,61 +49,144 @@ impl DiskTrie {
         }
         Ok(())
     }
+    pub fn is_valid_bgp_seen_prefix(prefix: IpNet) -> bool {
+        match prefix {
+            IpNet::V4(v4) => v4.prefix_len() >= 8,
+            IpNet::V6(v6) => v6.prefix_len() >= 16,
+        }
+    }
+
+    /// Purge poisoned ultra-short prefixes (< /8 IPv4, < /16 IPv6 such as 0.0.0.0/0 and ::/0)
+    /// from the sled seen tree in O(1) key removals without scanning the entire database.
+    pub fn purge_short_prefixes(&self) -> usize {
+        let mut removed = 0usize;
+        // All 255 possible IPv4 prefixes with prefix_len in 0..8
+        for len in 0u8..8 {
+            let count = 1u32 << len;
+            let shift = 32 - len;
+            for i in 0..count {
+                let addr = std::net::Ipv4Addr::from(i.wrapping_shl(shift as u32));
+                let key = Self::make_key_v4(addr, len);
+                if self.tree.remove(key).ok().flatten().is_some() {
+                    removed += 1;
+                }
+            }
+        }
+        // Common IPv6 default/ultra-short prefixes (::/0..::/15 and 2000::/3..2000::/15)
+        for len in 0u8..16 {
+            let key_zero = Self::make_key_v6(std::net::Ipv6Addr::UNSPECIFIED, len);
+            if self.tree.remove(key_zero).ok().flatten().is_some() {
+                removed += 1;
+            }
+            if len >= 3 {
+                let key_2000 =
+                    Self::make_key_v6(std::net::Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0), len);
+                if self.tree.remove(key_2000).ok().flatten().is_some() {
+                    removed += 1;
+                }
+            }
+        }
+        removed
+    }
+
     pub fn lookup_lpm_v4(&self, ip: std::net::Ipv4Addr) -> sled::Result<Option<(u8, Vec<u8>)>> {
-        let mut cur = u32::from(ip);
-        let mut high_len: u8 = 32;
+        self.lookup_lpm_v4_bounded(ip, 32, 0)
+    }
+
+    pub fn lookup_lpm_v4_bounded(
+        &self,
+        ip: std::net::Ipv4Addr,
+        max_len: u8,
+        min_len: u8,
+    ) -> sled::Result<Option<(u8, Vec<u8>)>> {
+        let max_len = max_len.min(32);
+        let mask = if max_len == 0 {
+            0u32
+        } else {
+            u32::MAX << (32 - max_len)
+        };
+        let mut cur = u32::from(ip) & mask;
+        let mut high_len: u8 = max_len;
         loop {
-            let low_len: u8 = if cur == 0 {
+            if high_len < min_len {
+                break;
+            }
+            let raw_low_len: u8 = if cur == 0 {
                 0
             } else {
                 32 - cur.trailing_zeros() as u8
             };
-            let octets = cur.to_be_bytes();
-            let upper = [4, octets[0], octets[1], octets[2], octets[3], high_len + 1];
-            if let Some((k, v)) = self.tree.get_lt(upper)?
-                && k.len() == 6
-                && k[0] == 4
-                && k[1..5] == octets
-                && k[5] >= low_len
-                && k[5] <= high_len
-            {
-                return Ok(Some((k[5], v.to_vec())));
+            let low_len = raw_low_len.max(min_len);
+            if low_len <= high_len {
+                let octets = cur.to_be_bytes();
+                let upper = [4, octets[0], octets[1], octets[2], octets[3], high_len + 1];
+                if let Some((k, v)) = self.tree.get_lt(upper)?
+                    && k.len() == 6
+                    && k[0] == 4
+                    && k[1..5] == octets
+                    && k[5] >= low_len
+                    && k[5] <= high_len
+                {
+                    return Ok(Some((k[5], v.to_vec())));
+                }
             }
-            if low_len == 0 {
+            if raw_low_len <= min_len {
                 break;
             }
-            high_len = low_len - 1;
+            high_len = raw_low_len - 1;
             cur &= cur - 1;
         }
         Ok(None)
     }
+
     pub fn lookup_lpm_v6(&self, ip: std::net::Ipv6Addr) -> sled::Result<Option<(u8, Vec<u8>)>> {
-        let mut cur = u128::from_be_bytes(ip.octets());
-        let mut high_len: u8 = 128;
+        self.lookup_lpm_v6_bounded(ip, 128, 0)
+    }
+
+    pub fn lookup_lpm_v6_bounded(
+        &self,
+        ip: std::net::Ipv6Addr,
+        max_len: u8,
+        min_len: u8,
+    ) -> sled::Result<Option<(u8, Vec<u8>)>> {
+        let max_len = max_len.min(128);
+        let mask = if max_len == 0 {
+            0u128
+        } else {
+            u128::MAX << (128 - max_len)
+        };
+        let mut cur = u128::from_be_bytes(ip.octets()) & mask;
+        let mut high_len: u8 = max_len;
         loop {
-            let low_len: u8 = if cur == 0 {
+            if high_len < min_len {
+                break;
+            }
+            let raw_low_len: u8 = if cur == 0 {
                 0
             } else {
                 128 - cur.trailing_zeros() as u8
             };
-            let octets = cur.to_be_bytes();
-            let mut upper = [0u8; 18];
-            upper[0] = 6;
-            upper[1..17].copy_from_slice(&octets);
-            upper[17] = high_len + 1;
-            if let Some((k, v)) = self.tree.get_lt(upper)?
-                && k.len() == 18
-                && k[0] == 6
-                && k[1..17] == octets
-                && k[17] >= low_len
-                && k[17] <= high_len
-            {
-                return Ok(Some((k[17], v.to_vec())));
+            let low_len = raw_low_len.max(min_len);
+            if low_len <= high_len {
+                let octets = cur.to_be_bytes();
+                let mut upper = [0u8; 18];
+                upper[0] = 6;
+                upper[1..17].copy_from_slice(&octets);
+                upper[17] = high_len + 1;
+                if let Some((k, v)) = self.tree.get_lt(upper)?
+                    && k.len() == 18
+                    && k[0] == 6
+                    && k[1..17] == octets
+                    && k[17] >= low_len
+                    && k[17] <= high_len
+                {
+                    return Ok(Some((k[17], v.to_vec())));
+                }
             }
-            if low_len == 0 {
+            if raw_low_len <= min_len {
                 break;
             }
-            high_len = low_len - 1;
+            high_len = raw_low_len - 1;
             cur &= cur - 1;
         }
         Ok(None)
@@ -251,6 +334,8 @@ pub struct PrefixState {
     pub last_country_recorded: Option<SharedStr>,
     #[serde(skip)]
     pub last_db_persist_ts: i64,
+    #[serde(skip)]
+    pub historical_origin_exact: bool,
 }
 
 impl Default for PrefixState {
@@ -285,6 +370,7 @@ impl Default for PrefixState {
             last_country_recorded_ts: 0,
             last_country_recorded: None,
             last_db_persist_ts: 0,
+            historical_origin_exact: false,
         }
     }
 }
@@ -603,38 +689,45 @@ impl Classifier {
                 loaded_opt = serde_json::from_str::<PrefixState>(&data).ok();
             }
 
-            let mut hist = loaded_opt
-                .as_ref()
-                .map(|s| s.historical_origin_asn)
-                .unwrap_or(0);
-            let mut checked_hist = false;
-            if hist == 0 && self.seen_db.is_some() {
-                hist = self.get_historical_asn(&prefix, ctx.prefix_net);
-                checked_hist = true;
-            }
+            let (hist, hist_exact, checked_hist) = if self.seen_db.is_some() {
+                let (h, exact) = self.get_historical_asn(&prefix, ctx.prefix_net);
+                (h, exact, true)
+            } else {
+                let h = loaded_opt
+                    .as_ref()
+                    .map(|s| s.historical_origin_asn)
+                    .unwrap_or(0);
+                (h, h != 0, false)
+            };
 
             states = shard.lock();
             if let Some(s) = states.get_mut(&prefix) {
                 if s.historical_origin_asn == 0 && hist != 0 {
                     s.historical_origin_asn = hist;
+                    s.historical_origin_exact = hist_exact;
                 }
                 if checked_hist {
                     s.last_historical_check_ts = ctx.now;
                 }
             } else {
                 let mut new_state = loaded_opt.unwrap_or_default();
-                if new_state.historical_origin_asn == 0 && hist != 0 {
-                    new_state.historical_origin_asn = hist;
-                }
                 if checked_hist {
+                    // Always prefer the clean bounded seen_db lookup on cold load so poisoned
+                    // legacy historical_origin_asn values (e.g. from 0.0.0.0/0) self-heal.
+                    new_state.historical_origin_asn = hist;
+                    new_state.historical_origin_exact = hist_exact;
                     new_state.last_historical_check_ts = ctx.now;
+                } else {
+                    new_state.historical_origin_exact = new_state.historical_origin_asn != 0;
                 }
                 states.put(prefix.clone(), new_state);
             }
         }
 
         let state = states.get_mut(&prefix).unwrap();
-        let historical_origin_asn = state.historical_origin_asn;
+        let mut historical_origin_asn = state.historical_origin_asn;
+        let mut historical_origin_exact = state.historical_origin_exact;
+        let mut self_heal_seen = false;
 
         let old_classified_type = state.classified_type;
         let prev_update_ts = state.last_update_ts;
@@ -738,10 +831,55 @@ impl Classifier {
         state.city = city.clone();
         state.country = country.clone();
 
+        if !ctx.is_withdrawal
+            && ctx.origin_asn != 0
+            && historical_origin_asn != 0
+            && ctx.origin_asn != historical_origin_asn
+        {
+            let rpki_status = self.rpki_validate(ctx.origin_asn, &prefix);
+            let is_parent_transiting_subprefix =
+                !historical_origin_exact && raw_path.contains(&historical_origin_asn);
+
+            // Check if ctx.origin_asn has been the sole established origin for > 1h (permanent IP transfer)
+            let is_established_transfer = if rpki_status == 3 && historical_origin_exact {
+                let mut new_origin_peers = 0usize;
+                let mut old_origin_peers = 0usize;
+                let mut oldest_new_ts = i64::MAX;
+                for attr in state.peer_last_attrs.values() {
+                    if attr.withdrawn {
+                        continue;
+                    }
+                    if attr.origin_asn == ctx.origin_asn {
+                        new_origin_peers += 1;
+                        if attr.last_update_ts > 0 && attr.last_update_ts < oldest_new_ts {
+                            oldest_new_ts = attr.last_update_ts;
+                        }
+                    } else if attr.origin_asn == historical_origin_asn {
+                        old_origin_peers += 1;
+                    }
+                }
+                old_origin_peers == 0
+                    && new_origin_peers >= 5
+                    && oldest_new_ts < i64::MAX
+                    && ctx.now - oldest_new_ts >= 3600
+            } else {
+                false
+            };
+
+            if rpki_status == 1 || is_parent_transiting_subprefix || is_established_transfer {
+                state.historical_origin_asn = ctx.origin_asn;
+                state.historical_origin_exact = true;
+                historical_origin_asn = ctx.origin_asn;
+                historical_origin_exact = true;
+                self_heal_seen = true;
+            }
+        }
+
         let (mut result, needs_timer, transition_count, has_active) = self.evaluate_prefix_state(
             &prefix,
             state,
             historical_origin_asn,
+            historical_origin_exact,
             resolved_asn,
             ctx,
             raw_path,
@@ -808,6 +946,8 @@ impl Classifier {
             let emitted_classification = if state.classified_type == ClassificationType::RouteLeak
                 || state.classified_type == ClassificationType::MinorRouteLeak
                 || state.classified_type == ClassificationType::Hijack
+                || (state.classified_type == ClassificationType::DDoSMitigation
+                    && !self.is_ddos_mitigation(&prefix, ctx))
             {
                 ClassificationType::Discovery
             } else {
@@ -852,8 +992,8 @@ impl Classifier {
             });
         }
 
-        let mut should_record_seen =
-            !ctx.is_withdrawal && historical_origin_asn == 0 && ctx.origin_asn != 0;
+        let mut should_record_seen = self_heal_seen
+            || (!ctx.is_withdrawal && historical_origin_asn == 0 && ctx.origin_asn != 0);
 
         if result.is_none() && !ctx.is_withdrawal && historical_origin_asn == 0 {
             result = Some(PendingEvent {
@@ -945,6 +1085,7 @@ impl Classifier {
         if let Some(ref db) = self.state_db {
             if should_record_seen
                 && let Some(net) = ctx.prefix_net.or_else(|| IpNet::from_str(&prefix).ok())
+                && DiskTrie::is_valid_bgp_seen_prefix(net)
             {
                 db.record_seen(net, ctx.origin_asn);
             }
@@ -995,6 +1136,7 @@ impl Classifier {
         prefix: &str,
         state: &mut PrefixState,
         historical_origin_asn: u32,
+        historical_origin_exact: bool,
         resolved_asn: u32,
         ctx: &MessageContext,
         raw_path: &[u32],
@@ -1044,6 +1186,7 @@ impl Classifier {
             raw_path,
             is_bogon,
             historical_origin_asn,
+            historical_origin_exact,
             resolved_asn,
             lat,
             lon,
@@ -1138,6 +1281,7 @@ impl Classifier {
         raw_path: &[u32],
         is_bogon: bool,
         historical_origin_asn: u32,
+        historical_origin_exact: bool,
         resolved_asn: u32,
         lat: f32,
         lon: f32,
@@ -1160,61 +1304,78 @@ impl Classifier {
         };
 
         // 1. Hijack (100)
-        if historical_origin_asn != 0
+        // Only flag when:
+        // - Origin differs from historical ASN, isn't a sibling, and historical ASN is NOT transiting it
+        // - Either RPKI is explicitly Invalid (2) (catches both exact & sub-prefix hijacks),
+        //   OR RPKI is Unknown (3) with an EXACT prefix match (never from supernet LPM alone).
+        // - In production (state_db present), wait until RPKI is loaded (rpki_status != 0).
+        if !ctx.is_withdrawal
+            && historical_origin_asn != 0
             && ctx.origin_asn != 0
             && ctx.origin_asn != historical_origin_asn
             && !self.is_likely_sibling(ctx.origin_asn, historical_origin_asn)
-            && self.rpki_validate(ctx.origin_asn, prefix) != 1
+            && !raw_path.contains(&historical_origin_asn)
         {
-            let cutoff = ctx.now - 3600;
-            let mut hosts: FastStrSet<'_> = Default::default();
-            let mut ctx_host_active = false;
-            for attr in peer_last_attrs.values() {
-                if attr.withdrawn && attr.last_update_ts < cutoff {
-                    continue;
-                }
-                if !attr.withdrawn {
-                    if attr.host.as_str() == ctx.host.as_str() {
-                        ctx_host_active = true;
+            let rpki_status = self.rpki_validate(ctx.origin_asn, prefix);
+            let rpki_allows_hijack = match rpki_status {
+                2 => true,                                               // RPKI Invalid
+                3 => historical_origin_exact, // RPKI Unknown: exact prefix only
+                0 => self.state_db.is_none() && historical_origin_exact, // Unit tests without RPKI
+                _ => false,                   // RPKI Valid (1)
+            };
+            if rpki_allows_hijack {
+                let cutoff = ctx.now - 3600;
+                let mut hosts: FastStrSet<'_> = Default::default();
+                let mut ctx_host_active = false;
+                for attr in peer_last_attrs.values() {
+                    if attr.withdrawn && attr.last_update_ts < cutoff {
+                        continue;
                     }
-                    if attr.origin_asn == ctx.origin_asn {
-                        hosts.insert(attr.host.as_str());
+                    if !attr.withdrawn {
+                        if attr.host.as_str() == ctx.host.as_str() {
+                            ctx_host_active = true;
+                        }
+                        if attr.origin_asn == ctx.origin_asn {
+                            hosts.insert(attr.host.as_str());
+                        }
                     }
                 }
-            }
-            if !ctx_host_active {
-                hosts.insert(ctx.host.as_str());
-            }
-            if hosts.len() >= 5 {
-                best = Some(PendingEvent {
-                    prefix: prefix.to_string(),
-                    prefix_net: ctx.prefix_net,
-                    asn: resolved_asn,
-                    as_name: get_resolved_as_name(),
-                    peer_ip: ctx.peer.to_string(),
-                    historical_asn: historical_origin_asn,
-                    timestamp: ctx.now,
-                    classification_type: ClassificationType::Hijack,
-                    old_classification: ClassificationType::None,
-                    incident_id: active_incident_id.map(|s| s.to_string()),
-                    incident_start_time: 0,
-                    leak_detail: Some(LeakDetail {
-                        leak_type: LeakType::None,
-                        leaker_asn: ctx.origin_asn,
-                        victim_asn: historical_origin_asn,
-                        leaker_as_name: self.get_as_name(ctx.origin_asn).unwrap_or_default(),
-                        victim_as_name: self.get_as_name(historical_origin_asn).unwrap_or_default(),
-                        leaker_rpki_status: self.rpki_validate(ctx.origin_asn, prefix),
-                        victim_rpki_status: self.rpki_validate(historical_origin_asn, prefix),
-                    }),
-                    anomaly_details: None,
-                    source: ctx.source.clone(),
-                    lat,
-                    lon,
-                    city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                    country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                    num_flaps: flap_count,
-                });
+                if !ctx_host_active {
+                    hosts.insert(ctx.host.as_str());
+                }
+                if hosts.len() >= 5 {
+                    best = Some(PendingEvent {
+                        prefix: prefix.to_string(),
+                        prefix_net: ctx.prefix_net,
+                        asn: resolved_asn,
+                        as_name: get_resolved_as_name(),
+                        peer_ip: ctx.peer.to_string(),
+                        historical_asn: historical_origin_asn,
+                        timestamp: ctx.now,
+                        classification_type: ClassificationType::Hijack,
+                        old_classification: ClassificationType::None,
+                        incident_id: active_incident_id.map(|s| s.to_string()),
+                        incident_start_time: 0,
+                        leak_detail: Some(LeakDetail {
+                            leak_type: LeakType::None,
+                            leaker_asn: ctx.origin_asn,
+                            victim_asn: historical_origin_asn,
+                            leaker_as_name: self.get_as_name(ctx.origin_asn).unwrap_or_default(),
+                            victim_as_name: self
+                                .get_as_name(historical_origin_asn)
+                                .unwrap_or_default(),
+                            leaker_rpki_status: rpki_status,
+                            victim_rpki_status: self.rpki_validate(historical_origin_asn, prefix),
+                        }),
+                        anomaly_details: None,
+                        source: ctx.source.clone(),
+                        lat,
+                        lon,
+                        city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                        country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                        num_flaps: flap_count,
+                    });
+                }
             }
         }
 
@@ -1356,34 +1517,43 @@ impl Classifier {
         }
 
         // 5. DDoS Mitigation (50)
-        if s.unique_peers_count >= 3
-            && self.is_ddos_mitigation(ctx)
-            && has_at_least_n_hosts(peer_last_attrs, ctx.now, true, 3)
-        {
-            return (
-                Some(PendingEvent {
-                    prefix: prefix.to_string(),
-                    prefix_net: ctx.prefix_net,
-                    asn: resolved_asn,
-                    as_name: get_resolved_as_name(),
-                    peer_ip: ctx.peer.to_string(),
-                    historical_asn: historical_origin_asn,
-                    timestamp: ctx.now,
-                    classification_type: ClassificationType::DDoSMitigation,
-                    old_classification: ClassificationType::None,
-                    incident_id: active_incident_id.map(|s| s.to_string()),
-                    incident_start_time: 0,
-                    leak_detail: None,
-                    anomaly_details: None,
-                    source: ctx.source.clone(),
-                    lat,
-                    lon,
-                    city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                    country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                    num_flaps: flap_count,
-                }),
-                needs_timer,
-            );
+        if !ctx.is_withdrawal && self.is_ddos_mitigation(prefix, ctx) {
+            let is_host_route = ctx
+                .prefix_net
+                .or_else(|| IpNet::from_str(prefix).ok())
+                .is_some_and(|n| match n {
+                    IpNet::V4(v4) => v4.prefix_len() == 32,
+                    IpNet::V6(v6) => v6.prefix_len() == 128,
+                });
+            if is_host_route
+                || (s.unique_peers_count >= 3
+                    && has_at_least_n_hosts(peer_last_attrs, ctx.now, true, 3))
+            {
+                return (
+                    Some(PendingEvent {
+                        prefix: prefix.to_string(),
+                        prefix_net: ctx.prefix_net,
+                        asn: resolved_asn,
+                        as_name: get_resolved_as_name(),
+                        peer_ip: ctx.peer.to_string(),
+                        historical_asn: historical_origin_asn,
+                        timestamp: ctx.now,
+                        classification_type: ClassificationType::DDoSMitigation,
+                        old_classification: ClassificationType::None,
+                        incident_id: active_incident_id.map(|s| s.to_string()),
+                        incident_start_time: 0,
+                        leak_detail: None,
+                        anomaly_details: None,
+                        source: ctx.source.clone(),
+                        lat,
+                        lon,
+                        city: city.as_ref().map(|s: &SharedStr| s.to_string()),
+                        country: country.as_ref().map(|s: &SharedStr| s.to_string()),
+                        num_flaps: flap_count,
+                    }),
+                    needs_timer,
+                );
+            }
         }
 
         if min_priority > 40 {
@@ -1582,28 +1752,44 @@ impl Classifier {
         }
     }
 
-    fn get_historical_asn(&self, prefix: &str, prefix_net: Option<IpNet>) -> u32 {
+    fn get_historical_asn(&self, prefix: &str, prefix_net: Option<IpNet>) -> (u32, bool) {
         if let Some(ref seen_db) = self.seen_db
             && let Some(net) = prefix_net.or_else(|| IpNet::from_str(prefix).ok())
         {
             match net {
                 IpNet::V4(v4) => {
-                    if let Ok(Some((_, val))) = seen_db.lookup_lpm_v4(v4.network())
+                    let plen = v4.prefix_len();
+                    if plen < 8 {
+                        return (0, false);
+                    }
+                    if let Ok(Some((matched_len, val))) =
+                        seen_db.lookup_lpm_v4_bounded(v4.network(), plen, 8)
                         && val.len() == 4
                     {
-                        return u32::from_be_bytes(val.try_into().unwrap());
+                        return (
+                            u32::from_be_bytes(val.try_into().unwrap()),
+                            matched_len == plen,
+                        );
                     }
                 }
                 IpNet::V6(v6) => {
-                    if let Ok(Some((_, val))) = seen_db.lookup_lpm_v6(v6.network())
+                    let plen = v6.prefix_len();
+                    if plen < 16 {
+                        return (0, false);
+                    }
+                    if let Ok(Some((matched_len, val))) =
+                        seen_db.lookup_lpm_v6_bounded(v6.network(), plen, 16)
                         && val.len() == 4
                     {
-                        return u32::from_be_bytes(val.try_into().unwrap());
+                        return (
+                            u32::from_be_bytes(val.try_into().unwrap()),
+                            matched_len == plen,
+                        );
                     }
                 }
             }
         }
-        0
+        (0, false)
     }
 
     fn is_bogon(&self, prefix: &str, ctx: &MessageContext) -> bool {
@@ -1820,13 +2006,26 @@ impl Classifier {
     }
 
     #[inline]
-    fn is_ddos_mitigation(&self, ctx: &MessageContext) -> bool {
+    fn is_ddos_mitigation(&self, prefix: &str, ctx: &MessageContext) -> bool {
+        if ctx.is_withdrawal {
+            return false;
+        }
+        let eligible_len = ctx
+            .prefix_net
+            .or_else(|| IpNet::from_str(prefix).ok())
+            .is_none_or(|n| match n {
+                IpNet::V4(v4) => v4.prefix_len() >= 24,
+                IpNet::V6(v6) => v6.prefix_len() >= 48,
+            });
+        if !eligible_len {
+            return false;
+        }
         if ctx.is_ddos_community {
             return true;
         }
         if !ctx.comm_str.is_empty() {
             for comm in ctx.comm_str.split_whitespace() {
-                if comm == "65535:666" || comm.ends_with(":666") {
+                if comm == "65535:666" {
                     return true;
                 }
             }
@@ -2642,5 +2841,105 @@ mod tests {
         classifier.expire_prepended_path(4600);
         assert!(classifier.max_prepended_path.read().is_none());
         assert_eq!(classifier.max_prepend_count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn test_hijack_ignores_default_routes_supernets_and_more_specifics() {
+        let (classifier, _tmp) = setup_classifier_with_db();
+        let trie = classifier.seen_db.as_ref().unwrap();
+
+        // Poison seen_db with 0.0.0.0/0 -> 29169 and ::/0 -> 35708
+        trie.insert(
+            IpNet::from_str("0.0.0.0/0").unwrap(),
+            &29169u32.to_be_bytes(),
+        )
+        .unwrap();
+        trie.insert(IpNet::from_str("::/0").unwrap(), &35708u32.to_be_bytes())
+            .unwrap();
+
+        // Insert a customer /24 inside an ISP /16 and an ISP /16 -> 174
+        trie.insert(
+            IpNet::from_str("38.0.0.0/8").unwrap(),
+            &174u32.to_be_bytes(),
+        )
+        .unwrap();
+        trie.insert(
+            IpNet::from_str("198.51.100.0/24").unwrap(),
+            &64001u32.to_be_bytes(),
+        )
+        .unwrap();
+
+        // 1. Default route must NOT match normal prefixes in get_historical_asn
+        assert_eq!(
+            classifier.get_historical_asn("102.36.196.0/23", None),
+            (0, false)
+        );
+        assert_eq!(
+            classifier.get_historical_asn("2a14:7580:e130::/44", None),
+            (0, false)
+        );
+
+        // 2. More-specific /24 must NOT match its covering /23
+        assert_eq!(
+            classifier.get_historical_asn("198.51.100.0/23", None),
+            (0, false)
+        );
+
+        // 3. Supernet /8 match returns exact=false and does NOT trigger hijack without RPKI Invalid
+        assert_eq!(
+            classifier.get_historical_asn("38.237.0.0/16", None),
+            (174, false)
+        );
+        for i in 0..6 {
+            let host = format!("h{}", i);
+            let peer = format!("p{}", i);
+            let (res, _) = classifier.classify_event(
+                "38.237.0.0/16".to_string(),
+                &mock_ctx(2000 + i, &host, &peer, false, 398465),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Hijack);
+            }
+        }
+
+        // 4. Exact match where historical ASN is in raw_path (transit provider) must NOT hijack
+        for i in 0..6 {
+            let mut ctx = mock_ctx(
+                2100 + i,
+                &format!("h{}", i),
+                &format!("p{}", i),
+                false,
+                64002,
+            );
+            ctx.raw_path = vec![174, 64001, 64002];
+            let (res, _) = classifier.classify_event(
+                "198.51.100.0/24".to_string(),
+                &ctx,
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Hijack);
+            }
+        }
+
+        // 5. purge_short_prefixes removes 0.0.0.0/0 and ::/0
+        let purged = trie.purge_short_prefixes();
+        assert_eq!(purged, 2);
+        assert_eq!(
+            trie.lookup_lpm_v4("102.36.196.0".parse().unwrap()).unwrap(),
+            None
+        );
+        assert_eq!(
+            trie.lookup_lpm_v6("2a14:7580:e130::".parse().unwrap())
+                .unwrap(),
+            None
+        );
     }
 }
