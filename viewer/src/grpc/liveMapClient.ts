@@ -125,6 +125,8 @@ export interface TelemetrySnapshot {
   volatileCountries: VolatileCountryItem[];
   upstreamTransits: UpstreamTransitItem[];
   maxPrependedPath: MaxPrependInfo | null;
+  largestOrgName: string;
+  largestOrgIpv4Count: bigint;
   rateHistory: RateHistoryPoint[];
   cloudflareOutages: CloudflareOutageItem[];
   cloudflareConfigured: boolean;
@@ -172,6 +174,8 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     volatileCountries: [],
     upstreamTransits: [],
     maxPrependedPath: null,
+    largestOrgName: '',
+    largestOrgIpv4Count: 0n,
     rateHistory: [],
     cloudflareOutages: [],
     cloudflareConfigured: false,
@@ -233,16 +237,20 @@ export function mapSummaryResponse(
   }
 
   for (const pc of resp.classificationCounts) {
-    const ct = normalizeClassification(pc.classification);
-    if (ct === Classification.BOGON) continue;
+    let ct = normalizeClassification(pc.classification);
+    if (ct === Classification.MINOR_ROUTE_LEAK) {
+      ct = Classification.ROUTE_LEAK;
+    } else if (ct === Classification.BOGON) {
+      ct = Classification.DISCOVERY;
+    }
     const entry = rowMap.get(ct);
     if (!entry) continue;
     entry.rate += pc.messagesPerSecond;
     entry.totalCount += pc.totalCount;
-    if (pc.asnCount > entry.asnCount) entry.asnCount = pc.asnCount;
-    if (pc.ipv4PrefixCount > entry.ipv4PrefixCount) entry.ipv4PrefixCount = pc.ipv4PrefixCount;
-    if (pc.ipv6PrefixCount > entry.ipv6PrefixCount) entry.ipv6PrefixCount = pc.ipv6PrefixCount;
-    if (pc.ipv4Count > entry.ipv4Count) entry.ipv4Count = pc.ipv4Count;
+    entry.asnCount += pc.asnCount;
+    entry.ipv4PrefixCount += pc.ipv4PrefixCount;
+    entry.ipv6PrefixCount += pc.ipv6PrefixCount;
+    entry.ipv4Count += pc.ipv4Count;
   }
 
   const rows = Array.from(rowMap.values()).sort((a, b) => {
@@ -281,6 +289,9 @@ export function mapSummaryResponse(
     ...prev,
     anomalies,
     maxPrependedPath,
+    largestOrgName: resp.largestOrgName || prev.largestOrgName,
+    largestOrgIpv4Count:
+      resp.largestOrgIpv4Count > 0n ? resp.largestOrgIpv4Count : prev.largestOrgIpv4Count,
     rateHistory: nextHistory,
     messagesPerSecond: resp.messagesPerSecond,
     asnCount: resp.asnCount,

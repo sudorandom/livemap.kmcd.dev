@@ -274,7 +274,7 @@ impl LiveMap for LiveMapService {
         let db_stats = self.state.cached_class_db_stats.read();
         let ipv4_counts = self.state.cached_class_ipv4_counts.read();
         let mut classification_counts = Vec::new();
-        let indices = [1, 2, 3, 4, 5, 6, 8, 9];
+        let indices = [1, 2, 3, 4, 5, 6, 8, 9, 10];
         for i in indices {
             let k = ClassificationType::from_i32(i);
             let mut rate = 0.0;
@@ -1186,7 +1186,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, mut rx) = mpsc::channel::<(PendingEvent, bool)>(200000);
     let geo = Arc::new(Geolocation::new(args.mmdb));
     let mut class_stats = HashMap::new();
-    for i in [1, 2, 3, 4, 5, 6, 8, 9] {
+    for i in [1, 2, 3, 4, 5, 6, 8, 9, 10] {
         class_stats.insert(ClassificationType::from_i32(i), CumulativeStats::default());
     }
     let mut global_stats = CumulativeStats::default();
@@ -1340,6 +1340,90 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+
+    // Lightweight 15-second aggregator for in-memory upstream transits and regional volatility
+    let s_mem_stats = app_state.clone();
+    let c_mem_stats = classifier.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let now = Utc::now().timestamp();
+            let cutoff = now - 3600;
+
+            // 1. Top upstream transit providers
+            let mut transits: Vec<(u32, u64)> = Vec::new();
+            let mut total_transit_routes: u64 = 0;
+            for entry in c_mem_stats.upstream_transits.iter() {
+                let count = entry.value().load(Ordering::Relaxed);
+                if count > 0 {
+                    total_transit_routes += count;
+                    transits.push((*entry.key(), count));
+                }
+            }
+            if total_transit_routes > 0 {
+                transits.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+                transits.truncate(8);
+                let top_transits: Vec<livemap_proto::UpstreamTransitStats> = transits
+                    .into_iter()
+                    .map(|(asn, count)| {
+                        let as_name = c_mem_stats
+                            .get_as_name(asn)
+                            .unwrap_or_else(|| format!("AS{}", asn));
+                        livemap_proto::UpstreamTransitStats {
+                            asn,
+                            as_name,
+                            route_count: count.min(u32::MAX as u64) as u32,
+                            percentage: (count as f32 / total_transit_routes as f32) * 100.0,
+                        }
+                    })
+                    .collect();
+                *s_mem_stats.top_upstream_transits.write() = top_transits;
+            }
+
+            // 2. Top volatile countries (pruning entries older than 1 hour)
+            let mut volatile: Vec<livemap_proto::CountryInstabilityStats> = Vec::new();
+            for entry in c_mem_stats.country_anomalous_prefixes.iter() {
+                let country_code = entry.key().clone();
+                let anom_count = {
+                    let mut w = entry.value().write();
+                    w.retain(|_, ts| *ts >= cutoff);
+                    w.len() as u32
+                };
+                if anom_count < 2 {
+                    continue;
+                }
+                let total_count =
+                    if let Some(tmap) = c_mem_stats.country_total_prefixes.get(&country_code) {
+                        let mut w = tmap.write();
+                        w.retain(|_, ts| *ts >= cutoff);
+                        w.len() as u32
+                    } else {
+                        anom_count
+                    };
+                if total_count >= 15 {
+                    let pct = ((anom_count as f32 / total_count as f32) * 100.0).min(100.0);
+                    volatile.push(livemap_proto::CountryInstabilityStats {
+                        country_code,
+                        event_count: anom_count,
+                        percentage: pct,
+                        total_count,
+                    });
+                }
+            }
+            volatile.sort_by(|a, b| {
+                b.percentage
+                    .partial_cmp(&a.percentage)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.event_count.cmp(&a.event_count))
+            });
+            volatile.truncate(8);
+            *s_mem_stats.top_volatile_countries.write() = volatile;
+        }
+    });
+
     let s_heavy = app_state.clone();
     let db_heavy = db.clone();
     let heavy_classifier = classifier.clone();
@@ -2173,7 +2257,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         } else if pending.source == "routeviews" {
                             s_ingest.routeviews_stats.add_event(now);
                         }
-                        if let Some(cs) = s_ingest.class_stats.get(&pending.classification_type) {
+                        let stats_class = match pending.classification_type {
+                            ClassificationType::None => ClassificationType::Discovery,
+                            other => other,
+                        };
+                        if let Some(cs) = s_ingest.class_stats.get(&stats_class) {
                             cs.add_event(now);
                         }
 

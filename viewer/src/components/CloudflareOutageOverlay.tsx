@@ -164,50 +164,42 @@ export function CloudflareOutageOverlay({
     return true;
   };
 
-  // 1. Ongoing Cloudflare Radar outages (up to 4)
+  const MAX_MAP_MARKERS = 3;
+
+  // 1. Always prefer ongoing Cloudflare Radar alerts first (up to MAX_MAP_MARKERS)
   const seenCountries = new Set<string>();
-  let cfAdded = 0;
   for (const o of outages) {
+    if (markers.length >= MAX_MAP_MARKERS) break;
     if (!o.ongoing || o.locations.length === 0) continue;
     const code = o.locations[0].toUpperCase();
     if (seenCountries.has(code)) continue;
     const coords = COUNTRY_CENTROIDS[code];
     if (!coords) continue;
     seenCountries.add(code);
-    if (
-      tryAddMarker(
-        o.id,
-        'cf',
-        'CF',
-        countryNameFromCode(code),
-        formatOutageCause(o.outageCause),
-        coords[0],
-        coords[1],
-      )
-    ) {
-      cfAdded++;
-      if (cfAdded >= 4) break;
-    }
+    tryAddMarker(
+      o.id,
+      'cf',
+      'CF',
+      countryNameFromCode(code),
+      formatOutageCause(o.outageCause),
+      coords[0],
+      coords[1],
+    );
   }
 
-  // 2. Active major BGP alerts with coordinates (up to 3)
-  let bgpAdded = 0;
+  // 2. Fill any remaining slots (up to 3 total) with active major BGP anomalies
   for (const a of anomalies) {
+    if (markers.length >= MAX_MAP_MARKERS) break;
     if (a.resolved || a.lat === undefined || a.lon === undefined) continue;
-    if (
-      tryAddMarker(
-        a.id,
-        'bgp',
-        'BGP',
-        a.shortLabel || a.detailValue,
-        a.typeLabel,
-        a.lat,
-        a.lon,
-      )
-    ) {
-      bgpAdded++;
-      if (bgpAdded >= 3) break;
-    }
+    tryAddMarker(
+      a.id,
+      'bgp',
+      'BGP',
+      a.shortLabel || a.detailValue,
+      a.typeLabel,
+      a.lat,
+      a.lon,
+    );
   }
 
   if (markers.length === 0) return null;

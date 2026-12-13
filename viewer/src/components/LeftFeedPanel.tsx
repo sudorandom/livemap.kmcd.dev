@@ -171,11 +171,26 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     volatileCountries,
     upstreamTransits,
     maxPrependedPath,
+    largestOrgName,
+    largestOrgIpv4Count,
+    ipv4PrefixCount,
+    ipv6PrefixCount,
     lastAnomalyAddedAtMs,
     flappiestChangedAtMs,
   } = telemetry;
 
-  const hasBackbone = upstreamTransits.length > 0 || maxPrependedPath !== null;
+  const totalPrefixes = ipv4PrefixCount + ipv6PrefixCount;
+  const ipv6SharePct = totalPrefixes > 0 ? (ipv6PrefixCount / totalPrefixes) * 100 : 0;
+  const hasBackbone =
+    upstreamTransits.length > 0 ||
+    maxPrependedPath !== null ||
+    (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
+  const activeCloudflare = cloudflareOutages.filter((o) => o.ongoing);
+  const featuredCloudflare = activeCloudflare.slice(0, 3);
+  const featuredBgpAnomalies = anomalies.slice(0, Math.max(0, 3 - featuredCloudflare.length));
+  const hasMajorAnomalies = featuredCloudflare.length > 0 || featuredBgpAnomalies.length > 0;
+  const hasExtraCloudflareView =
+    cloudflareOutages.some((o) => !o.ongoing) || activeCloudflare.length > 3;
 
   const [activeView, setActiveView] = useState<FeedView>('anomalies');
   const [fading, setFading] = useState(false);
@@ -188,8 +203,8 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
 
   useEffect(() => {
     const available: FeedView[] = [];
-    if (anomalies.length > 0) available.push('anomalies');
-    if (cloudflareOutages.length > 0) available.push('cloudflare');
+    if (hasMajorAnomalies) available.push('anomalies');
+    if (hasExtraCloudflareView) available.push('cloudflare');
     if (flappiestNetworks.length > 0) available.push('flappiest');
     if (volatileCountries.length > 0) available.push('countries');
     if (hasBackbone) available.push('backbone');
@@ -200,7 +215,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     const priorityHoldMs = isDemo ? 7_000 : 15_000;
 
     const recentAnomaly =
-      anomalies.length > 0 && Date.now() - lastAnomalyAddedAtMs < priorityHoldMs;
+      hasMajorAnomalies && Date.now() - lastAnomalyAddedAtMs < priorityHoldMs;
     if (recentAnomaly && activeView !== 'anomalies') {
       setActiveView('anomalies');
       return;
@@ -214,7 +229,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     if (available.length === 1) return;
 
     const timer = window.setInterval(() => {
-      if (anomalies.length > 0 && Date.now() - lastAnomalyAddedAtMs < priorityHoldMs) {
+      if (hasMajorAnomalies && Date.now() - lastAnomalyAddedAtMs < priorityHoldMs) {
         return;
       }
       setFading(true);
@@ -230,8 +245,8 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     return () => window.clearInterval(timer);
   }, [
     telemetry.connectionState,
-    anomalies.length,
-    cloudflareOutages.length,
+    hasMajorAnomalies,
+    hasExtraCloudflareView,
     flappiestNetworks.length,
     volatileCountries.length,
     hasBackbone,
@@ -240,8 +255,8 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
   ]);
 
   const hasAnything =
-    anomalies.length > 0 ||
-    cloudflareOutages.length > 0 ||
+    hasMajorAnomalies ||
+    hasExtraCloudflareView ||
     flappiestNetworks.length > 0 ||
     volatileCountries.length > 0 ||
     hasBackbone;
@@ -276,7 +291,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
 
   return (
     <section
-      className="hud-panel rounded-[0.5rem] px-[1.05rem] py-[0.7rem] w-[29rem] max-h-[16.8rem] flex flex-col overflow-hidden transition-opacity duration-300"
+      className="hud-panel rounded-[0.5rem] px-[1.05rem] py-[0.7rem] w-[29rem] max-h-[22rem] flex flex-col overflow-hidden transition-opacity duration-300"
       style={{ opacity: fading ? 0 : 1 }}
     >
       <div className="flex items-center justify-between pb-[0.52rem] mb-[0.35rem] border-b hud-divider shrink-0">
@@ -293,8 +308,8 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
         <div className="flex items-center gap-[0.34rem]">
           {(['anomalies', 'cloudflare', 'flappiest', 'countries', 'backbone'] as FeedView[]).map((v) => {
             const exists =
-              (v === 'anomalies' && anomalies.length > 0) ||
-              (v === 'cloudflare' && cloudflareOutages.length > 0) ||
+              (v === 'anomalies' && hasMajorAnomalies) ||
+              (v === 'cloudflare' && hasExtraCloudflareView) ||
               (v === 'flappiest' && flappiestNetworks.length > 0) ||
               (v === 'countries' && volatileCountries.length > 0) ||
               (v === 'backbone' && hasBackbone);
@@ -316,7 +331,10 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
       <div className="overflow-hidden flex-1 min-h-0">
         {activeView === 'anomalies' && (
           <div className="flex flex-col">
-            {anomalies.slice(0, 2).map((item) => (
+            {featuredCloudflare.map((item) => (
+              <CloudflareOutageRow key={item.id} item={item} nowMs={nowMs} />
+            ))}
+            {featuredBgpAnomalies.map((item) => (
               <AnomalyRow key={item.id} item={item} />
             ))}
           </div>
@@ -324,7 +342,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
 
         {activeView === 'cloudflare' && (
           <div className="flex flex-col">
-            {cloudflareOutages.slice(0, 2).map((item) => (
+            {cloudflareOutages.slice(0, 3).map((item) => (
               <CloudflareOutageRow key={item.id} item={item} nowMs={nowMs} />
             ))}
           </div>
@@ -402,52 +420,95 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
         )}
 
         {activeView === 'backbone' && (
-          <div className="flex flex-col gap-[0.48rem] py-[0.22rem]">
-            {upstreamTransits.slice(0, 3).map((t) => {
-              const barWidth = Math.max(8, Math.min(100, t.percentage * 1.9));
-              return (
-                <div key={t.asn} className="space-y-[0.18rem]">
-                  <div className="flex items-baseline justify-between gap-[0.5rem] text-[0.82rem]">
-                    <span className="text-[#f4f8fd] font-semibold truncate">
-                      {t.asName || `AS${t.asn}`}
-                      <span className="font-mono-num text-[0.72rem] text-[#9eb6cf] ml-[0.38rem]">
-                        AS{t.asn}
-                      </span>
-                    </span>
-                    <span className="font-mono-num text-[0.78rem] font-semibold text-[#d4a6ff] shrink-0">
-                      {t.percentage.toFixed(1)}%
-                    </span>
-                  </div>
-                  <div className="h-[0.3rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-700"
-                      style={{
-                        width: `${barWidth}%`,
-                        background: 'linear-gradient(90deg, #8b4dff 0%, #cfa0ff 100%)',
-                      }}
-                    />
-                  </div>
+          <div className="flex flex-col gap-[0.42rem] py-[0.18rem]">
+            {upstreamTransits.length > 0 && (
+              <div className="flex flex-col gap-[0.38rem]">
+                <div className="font-mono-num text-[0.68rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase">
+                  Top Upstream Transits
                 </div>
-              );
-            })}
-
-            {maxPrependedPath && (
-              <div className="mt-[0.2rem] pt-[0.42rem] border-t hud-divider">
-                <div className="flex items-baseline justify-between gap-[0.5rem]">
-                  <span className="font-mono-num text-[0.7rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
-                    Longest AS-Path Prepend
-                  </span>
-                  <span className="font-mono-num text-[0.76rem] font-bold text-[#ffda85]">
-                    {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
-                  </span>
-                </div>
-                <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.12rem]">
-                  AS{maxPrependedPath.asn}
-                  {maxPrependedPath.asName ? ` ${maxPrependedPath.asName}` : ''} ·{' '}
-                  <span className="font-mono-num text-[#9edfff]">{maxPrependedPath.prefix}</span>
-                </div>
+                {upstreamTransits.slice(0, 3).map((t) => {
+                  const maxTransitPct = Math.max(1, upstreamTransits[0]?.percentage ?? 1);
+                  const barWidth = Math.max(10, Math.min(100, (t.percentage / maxTransitPct) * 100));
+                  return (
+                    <div key={t.asn} className="space-y-[0.14rem]">
+                      <div className="flex items-baseline justify-between gap-[0.5rem] text-[0.8rem]">
+                        <span className="text-[#f4f8fd] font-semibold truncate">
+                          {t.asName || `AS${t.asn}`}
+                          <span className="font-mono-num text-[0.7rem] text-[#9eb6cf] ml-[0.35rem]">
+                            AS{t.asn}
+                          </span>
+                        </span>
+                        <span className="font-mono-num text-[0.76rem] font-semibold text-[#d4a6ff] shrink-0">
+                          {t.percentage.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="h-[0.26rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-[width] duration-700"
+                          style={{
+                            width: `${barWidth}%`,
+                            background: 'linear-gradient(90deg, #8b4dff 0%, #cfa0ff 100%)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
+
+            <div className="flex flex-col divide-y divide-[rgba(132,180,230,0.14)] border-t hud-divider pt-[0.12rem]">
+              {maxPrependedPath && (
+                <div className="py-[0.32rem]">
+                  <div className="flex items-baseline justify-between gap-[0.5rem]">
+                    <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                      Longest AS-Path Prepend
+                    </span>
+                    <span className="font-mono-num text-[0.74rem] font-bold text-[#ffda85] shrink-0">
+                      {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
+                    </span>
+                  </div>
+                  <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.08rem]">
+                    AS{maxPrependedPath.asn}
+                    {maxPrependedPath.asName ? ` ${maxPrependedPath.asName}` : ''} ·{' '}
+                    <span className="font-mono-num text-[#9edfff]">{maxPrependedPath.prefix}</span>
+                  </div>
+                </div>
+              )}
+
+              {largestOrgName && largestOrgIpv4Count > 0n && (
+                <div className="py-[0.32rem]">
+                  <div className="flex items-baseline justify-between gap-[0.5rem]">
+                    <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                      Largest IPv4 Holder
+                    </span>
+                    <span className="font-mono-num text-[0.74rem] font-bold text-[#6ce0ff] shrink-0">
+                      {formatShortNumber(largestOrgIpv4Count)} IPs
+                    </span>
+                  </div>
+                  <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.08rem]">
+                    {largestOrgName}
+                  </div>
+                </div>
+              )}
+
+              {totalPrefixes > 0 && (
+                <div className="py-[0.32rem]">
+                  <div className="flex items-baseline justify-between gap-[0.5rem]">
+                    <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                      IPv6 Routing Table Share
+                    </span>
+                    <span className="font-mono-num text-[0.74rem] font-bold text-[#59ffc4] shrink-0">
+                      {ipv6SharePct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="font-mono-num text-[0.74rem] text-[#b6cae0] truncate mt-[0.08rem]">
+                    {formatShortNumber(ipv6PrefixCount)} IPv6 / {formatShortNumber(totalPrefixes)}{' '}
+                    total prefixes
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

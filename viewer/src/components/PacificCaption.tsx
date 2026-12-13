@@ -17,8 +17,8 @@ const PACIFIC_PHRASES: CaptionPhrase[] = [
     body: 'Every pulse is a route announced, shifted, or lost.',
   },
   {
-    lead: 'Blue is steady chatter. Orange is a link struggling to hold.',
-    body: 'Red is a break or a wrong turn.',
+    lead: 'Red marks a broken or leaked route; orange is a flapping link.',
+    body: 'Everything in blue is normal routing traffic.',
   },
   {
     lead: 'Waves of purple mean routers are testing alternate paths.',
@@ -63,7 +63,7 @@ export function PacificCaption({ camera, mapScale, aspect }: PacificCaptionProps
     };
   }, []);
 
-  const pos = geoToViewportPercent(-38, -130, camera, mapScale, aspect);
+  const pos = geoToViewportPercent(-26, -135, camera, mapScale, aspect);
   if (!pos) return null;
 
   const zoomVisible = camera.zoom < 1.18;

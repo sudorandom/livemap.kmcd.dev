@@ -447,10 +447,12 @@ export class DemoStreamRunner {
           { countryCode: 'ID', eventCount: 1480, percentage: 6.6 },
         ],
         upstreamTransits: [
-          { asn: 3356, asName: 'LEVEL3 / LUMEN', routeCount: 412_000, percentage: 43.1 },
-          { asn: 174, asName: 'COGENT-174', routeCount: 368_000, percentage: 38.5 },
-          { asn: 1299, asName: 'ARELION', routeCount: 318_000, percentage: 33.2 },
+          { asn: 3356, asName: 'LEVEL3 / LUMEN', routeCount: 412_000, percentage: 18.4 },
+          { asn: 174, asName: 'COGENT-174', routeCount: 368_000, percentage: 14.9 },
+          { asn: 1299, asName: 'ARELION', routeCount: 318_000, percentage: 11.7 },
         ],
+        largestOrgName: 'DoD Network Information Center',
+        largestOrgIpv4Count: 214_820_000n,
         cloudflareConfigured: true,
         cloudflareOutages: [
           {
