@@ -73,8 +73,9 @@ void main() {
   float fwR = max(fwidth(r2), 0.002);
 
   if (r2 > 1.02) {
-    float atm = exp(-outerDist * 18.0) * 0.16;
-    vec3 col = voidCol + vec3(0.09, 0.24, 0.42) * atm;
+    float atm = exp(-outerDist * 18.0) * 0.14;
+    float rimGlow = exp(-outerDist * 36.0) * 0.22;
+    vec3 col = voidCol + vec3(0.09, 0.24, 0.42) * atm + vec3(0.18, 0.40, 0.64) * rimGlow;
     outColor = vec4(col, 1.0);
     return;
   }
@@ -182,14 +183,15 @@ void main() {
     float cosLat = cos(latRad);
     vec3 spherePos = vec3(cosLat * cos(lonRad), sin(latRad), cosLat * sin(lonRad));
     float sunDot = dot(spherePos, u_sunDir);
-    float dayFactor = smoothstep(-0.14, 0.16, sunDot);
-    // Gentle cool night shading that keeps elevation and bathymetry clearly legible
-    vec3 nightTint = vec3(0.68, 0.74, 0.88);
-    vec3 dayTint = vec3(1.04, 1.03, 1.0);
+    float dayFactor = smoothstep(-0.12, 0.10, sunDot);
+    // Deep cool night shadow vs crisp sunlit day side
+    vec3 nightTint = vec3(0.32, 0.40, 0.58);
+    vec3 dayTint = vec3(1.16, 1.15, 1.12);
     mapCol *= mix(nightTint, dayTint, dayFactor);
-    // Whisper-soft atmospheric twilight glow along the solar terminator arc
-    float twilight = exp(-pow((sunDot - 0.005) / 0.065, 2.0));
-    mapCol += vec3(0.28, 0.14, 0.08) * twilight * mix(0.22, 0.34, isLand);
+    // Crisp anti-aliased daylight terminator line along sunDot == 0
+    float termFw = max(fwidth(sunDot), 0.0008);
+    float termLine = 1.0 - smoothstep(termFw * 0.4, termFw * 1.8, abs(sunDot));
+    mapCol = mix(mapCol, vec3(0.95, 0.84, 0.60), termLine * 0.48);
   }
 
   // --- ANALYTICAL MOLLWEIDE GRATICULE (15 deg grid, Equator & Prime Meridian) ---
@@ -211,8 +213,8 @@ void main() {
   mapCol *= mix(0.84, 1.0, limb);
 
   float insideMask = 1.0 - smoothstep(1.0 - fwR, 1.0 + fwR, r2);
-  float rimGlow = exp(-abs(outerDist) * 32.0) * 0.30;
-  vec3 outerCol = voidCol + vec3(0.10, 0.26, 0.46) * exp(-max(outerDist, 0.0) * 18.0) * 0.16;
+  float rimGlow = exp(-abs(outerDist) * 36.0) * 0.22;
+  vec3 outerCol = voidCol + vec3(0.09, 0.24, 0.42) * exp(-max(outerDist, 0.0) * 18.0) * 0.14;
 
   vec3 finalCol = mix(outerCol, mapCol, insideMask) + vec3(0.18, 0.40, 0.64) * rimGlow;
   outColor = vec4(finalCol, 1.0);
@@ -400,42 +402,47 @@ void main() {
   float d = length(p);
   if (d > 1.0 && v_shape < 0.5) discard;
 
-  float fade = pow(1.0 - v_progress, 1.45);
+  // Hold high-intensity error pulses solidly visible longer before fading out
+  float isError = smoothstep(0.70, 0.95, v_color.a);
+  float fade = mix(pow(1.0 - v_progress, 1.45), pow(1.0 - v_progress, 0.78), isError);
   float intensity = 0.0;
   float coreHot = 0.0;
 
   if (v_shape < 0.5) {
     // Shape 0: Crisp luminous shockwave ring + pinpoint core flash
     float ringPos = 0.86;
-    float ringWidth = mix(0.15, 0.07, v_progress);
+    float ringWidth = mix(mix(0.15, 0.07, v_progress), mix(0.20, 0.11, v_progress), isError);
     float ring = exp(-pow((d - ringPos) / ringWidth, 2.0));
-    float innerTrail = smoothstep(0.90, 0.35, d) * 0.14 * (1.0 - v_progress);
-    float core = exp(-d * d * 34.0) * pow(1.0 - v_progress, 2.4) * 0.95;
-    intensity = (ring * 0.88 + innerTrail + core) * fade;
+    float innerTrail = smoothstep(0.92, 0.28, d) * mix(0.14, 0.38, isError) * (1.0 - v_progress * 0.75);
+    float core = exp(-d * d * mix(34.0, 22.0, isError)) * pow(1.0 - v_progress, mix(2.4, 1.4, isError)) * mix(0.95, 1.35, isError);
+    intensity = (ring * mix(0.88, 1.15, isError) + innerTrail + core) * fade;
     coreHot = core * 0.55;
   } else if (v_shape < 1.5) {
     // Shape 1: Diamond / Square pulse (Route Leak)
     float sd = abs(p.x) + abs(p.y);
     if (sd > 1.05) discard;
-    float ring = exp(-pow((sd - 0.86) / 0.085, 2.0));
-    float core = exp(-sd * sd * 24.0) * pow(1.0 - v_progress, 2.2) * 0.85;
-    intensity = (ring * 0.95 + core) * fade;
+    float ring = exp(-pow((sd - 0.85) / 0.125, 2.0));
+    float innerFill = smoothstep(0.92, 0.20, sd) * 0.34 * (1.0 - v_progress * 0.7);
+    float core = exp(-sd * sd * 18.0) * pow(1.0 - v_progress, 1.4) * 1.15;
+    intensity = (ring * 1.18 + innerFill + core) * fade;
     coreHot = core * 0.45;
   } else if (v_shape < 2.5) {
-    // Shape 2: Anamorphic 4-point diffraction star flare + double shockwave (Hijack / Bogon)
+    // Shape 2: Anamorphic 4-point diffraction star flare + shockwave (Hijack / Bogon)
     float angle = 0.26 + v_progress * 0.45;
     float ca = cos(angle);
     float sa = sin(angle);
     vec2 rp = vec2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
 
-    float flareEnv = pow(sin(v_progress * 3.14159265), 1.35);
-    float spikeX = exp(-abs(rp.y) * 34.0) * exp(-abs(rp.x) * 2.6);
-    float spikeY = exp(-abs(rp.x) * 34.0) * exp(-abs(rp.y) * 2.6);
-    float diag1 = exp(-abs(rp.x - rp.y) * 28.0) * exp(-length(rp) * 4.0) * 0.45;
-    float diag2 = exp(-abs(rp.x + rp.y) * 28.0) * exp(-length(rp) * 4.0) * 0.45;
-    float star = (spikeX + spikeY + diag1 + diag2) * flareEnv * 1.25;
-    float core = exp(-d * d * 44.0) * flareEnv * 1.75;
-    float shock = exp(-pow((d - 0.84) / 0.065, 2.0)) * fade * 0.82;
+    // Fast-attack, solid-sustain flare envelope so rare hijacks stay crisp and unmistakable
+    float attack = smoothstep(0.0, 0.06, v_progress);
+    float flareEnv = attack * pow(1.0 - v_progress, 0.88);
+    float spikeX = exp(-abs(rp.y) * 26.0) * exp(-abs(rp.x) * 2.3);
+    float spikeY = exp(-abs(rp.x) * 26.0) * exp(-abs(rp.y) * 2.3);
+    float diag1 = exp(-abs(rp.x - rp.y) * 24.0) * exp(-length(rp) * 3.5) * 0.50;
+    float diag2 = exp(-abs(rp.x + rp.y) * 24.0) * exp(-length(rp) * 3.5) * 0.50;
+    float star = (spikeX + spikeY + diag1 + diag2) * flareEnv * 1.38;
+    float core = exp(-d * d * 32.0) * flareEnv * 1.95;
+    float shock = exp(-pow((d - 0.84) / 0.095, 2.0)) * fade * 1.10;
     intensity = star + core + shock;
     coreHot = core * 0.72;
   } else {
@@ -449,17 +456,20 @@ void main() {
     }
     tp.x -= clamp(tp.x, -1.44, 0.0);
     float triDist = -length(tp) * sign(tp.y);
-    float ring = exp(-pow(triDist / 0.10, 2.0)) * step(triDist, 0.25);
-    float core = exp(-d * d * 20.0) * pow(1.0 - v_progress, 2.0) * 0.85;
-    intensity = (ring * 0.95 + core) * fade;
+    float ring = exp(-pow(triDist / 0.13, 2.0)) * step(triDist, 0.25);
+    float innerFill = smoothstep(0.15, -0.45, triDist) * 0.28 * (1.0 - v_progress * 0.7);
+    float core = exp(-d * d * 16.0) * pow(1.0 - v_progress, 1.5) * 1.05;
+    intensity = (ring * 1.15 + innerFill + core) * fade;
     coreHot = core * 0.45;
   }
 
   intensity *= v_color.a;
   if (intensity < 0.002) discard;
 
-  vec3 col = v_color.rgb * intensity + vec3(1.0, 0.97, 0.94) * coreHot * v_color.a * 0.45;
-  outColor = vec4(col, intensity);
+  vec3 col = v_color.rgb * intensity + vec3(1.0, 0.97, 0.94) * coreHot * v_color.a * 0.40;
+  // Store opacity weight in alpha so strong error pulses occlude bright map terrain cleanly
+  float opacity = clamp(intensity * mix(0.45, 1.35, isError), 0.0, 1.0);
+  outColor = vec4(col, opacity);
 }
 `;
 
@@ -512,15 +522,20 @@ vec3 softHighlightCompress(vec3 x) {
 
 void main() {
   vec3 baseMap = texture(u_mapTex, v_uv).rgb;
-  vec3 pulses = texture(u_pulseTex, v_uv).rgb;
+  vec4 pulseSample = texture(u_pulseTex, v_uv);
+  vec3 pulses = pulseSample.rgb;
   vec3 bloom = texture(u_bloomTex, v_uv).rgb * u_bloomIntensity;
+
+  // Dim the base map underneath strong error pulses so crimson/violet alerts look rich & opaque
+  float occlude = smoothstep(0.38, 1.0, pulseSample.a) * 0.78;
+  vec3 dimmedBase = baseMap * (1.0 - occlude);
 
   vec3 lightEnergy = pulses + bloom;
   // Subtle incandescent white core lift when massive routing storms stack at one hub
   float lum = dot(lightEnergy, vec3(0.2126, 0.7152, 0.0722));
-  vec3 incandescent = mix(lightEnergy, vec3(lum), smoothstep(1.3, 4.2, lum) * 0.45);
+  vec3 incandescent = mix(lightEnergy, vec3(lum), smoothstep(1.6, 4.5, lum) * 0.38);
 
-  vec3 combined = baseMap + softHighlightCompress(incandescent * 1.15);
+  vec3 combined = dimmedBase + softHighlightCompress(incandescent * 1.18);
 
   // Subtle edge vignette to frame the 4K broadcast canvas
   vec2 vigUv = v_uv * 2.0 - 1.0;

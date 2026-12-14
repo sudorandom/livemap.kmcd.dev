@@ -208,7 +208,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
 
     const isDemo = telemetry.connectionState === 'demo';
     const rotateMs = isDemo ? 10_000 : 24_000;
-    const priorityHoldMs = isDemo ? 7_000 : 15_000;
+    const priorityHoldMs = isDemo ? 8_000 : 20_000;
 
     const recentAnomaly =
       hasMajorAnomalies && Date.now() - lastAnomalyAddedAtMs < priorityHoldMs;

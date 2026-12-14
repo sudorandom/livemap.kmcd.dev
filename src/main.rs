@@ -283,11 +283,15 @@ impl LiveMapTrait for LiveMapServiceImpl {
                 ),
                 None => (0, 0, 0, 0),
             };
-            let mut final_ipv4_count = ipv4_counts.get(&lookup_key).cloned().unwrap_or(0);
-            if final_ipv4_count == 0 {
-                // Approximate fallback for the first 10 minutes until the heavy IP aggregation runs
-                final_ipv4_count = v4_p_count as u64 * 256;
-            }
+            let final_ipv4_count = if v4_p_count == 0 {
+                0
+            } else {
+                match ipv4_counts.get(&lookup_key).copied().unwrap_or(0) {
+                    // Approximate fallback until the heavy IP aggregation runs
+                    0 => v4_p_count as u64 * 256,
+                    c => c,
+                }
+            };
             classification_counts.push(ClassificationCount {
                 classification: map_classification(k).into(),
                 count: window_count,
@@ -2787,7 +2791,10 @@ mod connect_rpc_tests {
             cached_global_ipv6_prefix_count: AtomicU64::new(20),
             cached_global_ipv4_count: AtomicU64::new(20480),
             cached_class_db_stats: RwLock::new(HashMap::new()),
-            cached_class_ipv4_counts: RwLock::new(HashMap::new()),
+            cached_class_ipv4_counts: RwLock::new(HashMap::from([(
+                ClassificationType::Outage,
+                256,
+            )])),
             loading_historical: AtomicBool::new(false),
             top_flappiest_networks: RwLock::new(Vec::new()),
             top_largest_org_name: RwLock::new("TestOrg".to_string()),
@@ -2851,6 +2858,13 @@ mod connect_rpc_tests {
         assert_eq!(summary.asn_count, 42);
         assert_eq!(summary.prefix_count, 100);
         assert_eq!(summary.largest_org_name, "TestOrg");
+        let outage_row = summary
+            .classification_counts
+            .iter()
+            .find(|c| c.classification.as_known() == Some(ProtoClassification::Outage))
+            .expect("Outage classification row");
+        assert_eq!(outage_row.ipv4_prefix_count, 0);
+        assert_eq!(outage_row.ipv4_count, 0);
 
         let outages = client
             .get_cloudflare_outages(GetCloudflareOutagesRequest::default())

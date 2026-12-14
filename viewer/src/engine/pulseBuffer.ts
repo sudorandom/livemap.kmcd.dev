@@ -138,17 +138,22 @@ export class PulseSmoothingBuffer {
       }
 
       const meta = getClassificationMeta(item.classification);
-      // Organic jitter so dense urban hubs fan into crisp luminous constellations
-      const jitterLat = item.lat + (Math.random() - 0.5) * 1.15;
-      const jitterLon = item.lon + (Math.random() - 0.5) * 1.15;
+      const isCritical = meta.tier === 'critical';
+      // Keep rare critical events tightly anchored to their epicenter while fanning dense routine hubs
+      const jitterSpan = isCritical ? 0.45 : 1.15;
+      const jitterLat = item.lat + (Math.random() - 0.5) * jitterSpan;
+      const jitterLon = item.lon + (Math.random() - 0.5) * jitterSpan;
       const { mx, my } = projectMollweide(jitterLat, jitterLon);
 
-      // Normalized Mollweide radius (height = 2.0 units) — crisp radar pings that preserve relief detail
-      const isDiscovery = item.classification === Classification.DISCOVERY;
-      const baseRad = isDiscovery ? 0.0085 : 0.0135;
-      const growth = baseRad * 0.92;
-      const maxRadius = Math.min(0.115, baseRad + Math.log(Math.max(1, item.count)) * growth);
-      const duration = 1.2 + Math.random() * 0.8;
+      // Normalized Mollweide radius (height = 2.0 units) scaled cleanly by severity
+      const baseRad = meta.baseRadius;
+      const growth = baseRad * (isCritical ? 0.38 : 0.92);
+      const maxRadius = Math.min(
+        meta.maxRadius,
+        baseRad + Math.log(Math.max(1, item.count)) * growth,
+      );
+      const [minDur, maxDur] = meta.durationSec;
+      const duration = minDur + Math.random() * (maxDur - minDur);
 
       renderer.addPulse(
         mx,
@@ -162,6 +167,30 @@ export class PulseSmoothingBuffer {
         meta.gpuRgb[2],
         meta.gpuIntensity,
       );
+
+      // Emit a subtle staggered echo ring for critical anomalies
+      if (meta.waves > 1) {
+        for (let w = 1; w < meta.waves; w++) {
+          const delaySec = w * 0.48;
+          // Pair anamorphic flares (Hijack) with a crisp radial shockwave ring
+          const echoShape = meta.shape === 2 ? 0 : meta.shape;
+          const echoRadius = maxRadius * (1.0 + w * 0.16);
+          const echoDuration = duration * 0.85;
+          const echoIntensity = meta.gpuIntensity * Math.pow(0.50, w);
+          renderer.addPulse(
+            mx,
+            my,
+            nowSec + delaySec,
+            echoDuration,
+            echoRadius,
+            echoShape,
+            meta.gpuRgb[0],
+            meta.gpuRgb[1],
+            meta.gpuRgb[2],
+            echoIntensity,
+          );
+        }
+      }
       emitted++;
     }
 

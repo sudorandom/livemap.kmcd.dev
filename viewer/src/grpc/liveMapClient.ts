@@ -445,9 +445,11 @@ export function mergeAnomaly(
   item: CriticalAnomalyItem,
   nowMs: number,
 ): { list: CriticalAnomalyItem[]; isNew: boolean } {
-  const cutoff = nowMs - 10 * 60 * 1000;
   const isNew = !list.some((a) => a.id === item.id);
-  const filtered = list.filter((a) => a.timestampMs > cutoff && a.id !== item.id);
+  const filtered = list.filter((a) => {
+    const ttlMs = a.priority >= 3 ? 12 * 60 * 1000 : 10 * 60 * 1000;
+    return a.timestampMs > nowMs - ttlMs && a.id !== item.id;
+  });
   const next = [item, ...filtered];
   next.sort((a, b) => {
     if (a.resolved !== b.resolved) return a.resolved ? 1 : -1;
@@ -467,6 +469,7 @@ export class ConnectLiveMapClient {
   private readonly callbacks: LiveMapStreamCallbacks;
   private abortController: AbortController | null = null;
   private stopped = false;
+  private readonly lastAlertBurstAt = new Map<string, number>();
 
   constructor(
     endpoint: string,
@@ -630,6 +633,16 @@ export class ConnectLiveMapClient {
             lastAnomalyAddedAtMs: merged.isNew ? nowMs : prev.lastAnomalyAddedAtMs,
           };
         });
+        const prevBurstAt = this.lastAlertBurstAt.get(item.id) ?? 0;
+        if (item.lat !== undefined && item.lon !== undefined && nowMs - prevBurstAt >= 60_000) {
+          this.lastAlertBurstAt.set(item.id, nowMs);
+          if (this.lastAlertBurstAt.size > 128) {
+            for (const [k, ts] of this.lastAlertBurstAt) {
+              if (nowMs - ts > 20 * 60 * 1000) this.lastAlertBurstAt.delete(k);
+            }
+          }
+          this.pulseBuffer.ingest(item.lat, item.lon, item.classification, 12);
+        }
       }
     } catch {
       // Wait for primary stream to trigger reconnect if needed

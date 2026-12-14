@@ -232,12 +232,12 @@ export function CloudflareOutageOverlay({
           >
             <div className="relative flex items-center justify-center">
               <span
-                className="absolute w-[2.3rem] h-[2.3rem] rounded-full border animate-ping"
-                style={{ borderColor: ringBorder }}
+                className="absolute w-[2.5rem] h-[2.5rem] rounded-full border animate-ping"
+                style={{ borderColor: ringBorder, animationDuration: '1.8s' }}
               />
               <span
-                className="w-[0.65rem] h-[0.65rem] rounded-full border border-[#ffe4dc]"
-                style={{ backgroundColor: dotBg, boxShadow: `0 0 14px ${glow}` }}
+                className="w-[0.7rem] h-[0.7rem] rounded-full border border-[#ffe8e2]"
+                style={{ backgroundColor: dotBg, boxShadow: `0 0 16px ${glow}` }}
               />
             </div>
 

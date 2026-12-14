@@ -68,9 +68,9 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
   {
     classification: Classification.OUTAGE,
     typeLabel: 'OUTAGE',
-    impactLine: '184.2K IPv4 IPs · 412 IPv6 Prefixes (+380%)',
+    impactLine: '14.3K IPv4 IPs · 18 IPv6 Prefixes (+240%)',
     detailLabel: 'Location',
-    detailValue: 'Marseille, France across 14 networks',
+    detailValue: 'Marseille, France across 4 networks',
     uiHex: '#ff5252',
     priority: 4,
     resolved: false,
@@ -81,14 +81,14 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
   {
     classification: Classification.ROUTE_LEAK,
     typeLabel: 'ROUTE LEAK',
-    impactLine: '62.5K IPv4 IPs',
+    impactLine: '24.6K IPv4 IPs',
     detailLabel: 'Victim',
     detailValue: 'AS13335 CLOUDFLARENET',
     secondaryLabel: 'Leaker',
     secondaryValue: 'AS264575 V.TAL REDE NEUTRA',
     leakerRpki: RPKIStatus.RPKI_STATUS_INVALID,
     victimRpki: RPKIStatus.RPKI_STATUS_VALID,
-    prefixesSummary: '104.16.0.0/16 · Sao Paulo, BR',
+    prefixesSummary: '104.16.0.0/18 · Sao Paulo, BR',
     uiHex: '#ff5c6c',
     priority: 4,
     resolved: false,
@@ -99,14 +99,14 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
   {
     classification: Classification.HIJACK,
     typeLabel: 'HIJACK',
-    impactLine: '16.4K IPv4 IPs',
+    impactLine: '1.0K IPv4 IPs',
     detailLabel: 'Victim',
-    detailValue: 'AS15169 GOOGLE',
+    detailValue: 'AS2497 IIJ',
     secondaryLabel: 'Origin',
-    secondaryValue: 'AS4134 CHINANET-BACKBONE',
+    secondaryValue: 'AS45899 VNPT CORP',
     leakerRpki: RPKIStatus.RPKI_STATUS_INVALID,
     victimRpki: RPKIStatus.RPKI_STATUS_VALID,
-    prefixesSummary: '8.8.8.0/24 · Tokyo, JP',
+    prefixesSummary: '202.232.0.0/22 · Tokyo, JP',
     uiHex: '#ff475c',
     priority: 4,
     resolved: false,
@@ -117,9 +117,9 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
   {
     classification: Classification.OUTAGE,
     typeLabel: 'OUTAGE',
-    impactLine: '128.0K IPv4 IPs · 290 IPv6 Prefixes (+295%)',
+    impactLine: '8.2K IPv4 IPs · 12 IPv6 Prefixes (+190%)',
     detailLabel: 'Location',
-    detailValue: 'Ashburn, United States across 9 networks',
+    detailValue: 'Ashburn, United States across 3 networks',
     uiHex: '#ff5252',
     priority: 4,
     resolved: false,
@@ -130,11 +130,11 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
   {
     classification: Classification.ROUTE_LEAK,
     typeLabel: 'ROUTE LEAK',
-    impactLine: '49.2K IPv4 IPs',
+    impactLine: '16.4K IPv4 IPs',
     detailLabel: 'Victim',
     detailValue: 'AS1221 TELSTRA',
     secondaryLabel: 'Leaker',
-    secondaryValue: 'AS45899 VNPT CORP',
+    secondaryValue: 'AS17974 PT TELEKOMUNIKASI',
     leakerRpki: RPKIStatus.RPKI_STATUS_INVALID,
     victimRpki: RPKIStatus.RPKI_STATUS_VALID,
     prefixesSummary: '203.0.113.0/18 · Sydney, AU',
@@ -184,29 +184,38 @@ export class DemoStreamRunner {
         let cls = Classification.DISCOVERY;
         let count = 1 + Math.floor(Math.random() * 8);
 
-        if (r < 0.012) {
-          cls = Classification.HIJACK;
-          count = 2 + Math.floor(Math.random() * 5);
-        } else if (r < 0.032) {
-          cls = Classification.ROUTE_LEAK;
-          count = 4 + Math.floor(Math.random() * 12);
-        } else if (r < 0.065) {
-          cls = Classification.OUTAGE;
-          count = 6 + Math.floor(Math.random() * 18);
-        } else if (r < 0.21) {
+        if (r < 0.022) {
           cls = Classification.FLAP;
-          count = 3 + Math.floor(Math.random() * 15);
-        } else if (r < (burstWave ? 0.54 : 0.36)) {
+          count = 2 + Math.floor(Math.random() * 8);
+        } else if (r < (burstWave ? 0.30 : 0.18)) {
           cls = Classification.PATH_HUNTING;
-          count = 4 + Math.floor(Math.random() * 20);
-        } else if (r < 0.40) {
-          cls = Classification.DDOS_MITIGATION;
-          count = 2 + Math.floor(Math.random() * 6);
+          count = 3 + Math.floor(Math.random() * 14);
         }
 
         const spreadLat = hub.lat + (Math.random() - 0.5) * 4.5;
         const spreadLon = hub.lon + (Math.random() - 0.5) * 6.5;
         this.pulseBuffer.ingest(spreadLat, spreadLon, cls, count);
+      }
+
+      // Pace rare high-severity anomalies so demo mode clearly showcases errors (~2-3/s total)
+      const rareRoll = Math.random();
+      if (rareRoll < 0.24) {
+        const hub = pickWeightedHub();
+        const kindRoll = Math.random();
+        const cls =
+          kindRoll < 0.16
+            ? Classification.HIJACK
+            : kindRoll < 0.42
+              ? Classification.OUTAGE
+              : kindRoll < 0.76
+                ? Classification.ROUTE_LEAK
+                : Classification.DDOS_MITIGATION;
+        this.pulseBuffer.ingest(
+          hub.lat + (Math.random() - 0.5) * 2.5,
+          hub.lon + (Math.random() - 0.5) * 3.5,
+          cls,
+          1 + Math.floor(Math.random() * 5),
+        );
       }
     }, 90);
 
@@ -216,25 +225,32 @@ export class DemoStreamRunner {
   }
 
   private seedInitialPulses(): void {
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 140; i++) {
       const hub = pickWeightedHub();
       const r = Math.random();
       const cls =
-        r < 0.04
-          ? Classification.HIJACK
-          : r < 0.12
-            ? Classification.OUTAGE
-            : r < 0.28
-              ? Classification.FLAP
-              : r < 0.52
-                ? Classification.PATH_HUNTING
-                : Classification.DISCOVERY;
+        r < 0.025
+          ? Classification.FLAP
+          : r < 0.19
+            ? Classification.PATH_HUNTING
+            : Classification.DISCOVERY;
       this.pulseBuffer.ingest(
         hub.lat + (Math.random() - 0.5) * 5,
         hub.lon + (Math.random() - 0.5) * 7,
         cls,
-        3 + Math.floor(Math.random() * 25),
+        2 + Math.floor(Math.random() * 16),
       );
+    }
+    // Seed a few initial errors so demo mode immediately shows each anomaly shape
+    for (const cls of [
+      Classification.ROUTE_LEAK,
+      Classification.ROUTE_LEAK,
+      Classification.OUTAGE,
+      Classification.HIJACK,
+      Classification.DDOS_MITIGATION,
+    ]) {
+      const h = pickWeightedHub();
+      this.pulseBuffer.ingest(h.lat, h.lon, cls, 3);
     }
   }
 
@@ -246,16 +262,16 @@ export class DemoStreamRunner {
 
     // Periodic convergence wave synchronized with pulse bursts
     const waveFactor = Math.max(0, Math.sin(this.summaryTicks * 0.24));
-    const huntingBoost = waveFactor > 0.72 ? 2.4 : 1.0 + waveFactor * 0.45;
+    const huntingBoost = waveFactor > 0.72 ? 2.1 : 1.0 + waveFactor * 0.35;
 
     const rates: Record<Classification, number> = {
-      [Classification.HIJACK]: jitter(0.8, 0.4),
-      [Classification.ROUTE_LEAK]: jitter(3.4, 0.3),
-      [Classification.OUTAGE]: jitter(11.6, 0.25),
-      [Classification.FLAP]: jitter(184.2, 0.15),
-      [Classification.PATH_HUNTING]: jitter(412.5 * huntingBoost, 0.18),
-      [Classification.DDOS_MITIGATION]: jitter(14.8, 0.2),
-      [Classification.DISCOVERY]: jitter(1940.0 * (1 + waveFactor * 0.15), 0.12),
+      [Classification.HIJACK]: jitter(0.4, 0.45),
+      [Classification.ROUTE_LEAK]: jitter(1.2, 0.35),
+      [Classification.OUTAGE]: jitter(0.8, 0.4),
+      [Classification.FLAP]: jitter(255.0, 0.14),
+      [Classification.PATH_HUNTING]: jitter(2650.0 * huntingBoost, 0.16),
+      [Classification.DDOS_MITIGATION]: jitter(0.9, 0.35),
+      [Classification.DISCOVERY]: jitter(14400.0 * (1 + waveFactor * 0.12), 0.09),
       [Classification.BOGON]: 0,
       [Classification.MINOR_ROUTE_LEAK]: 0,
       [Classification.UNSPECIFIED]: 0,
@@ -265,13 +281,13 @@ export class DemoStreamRunner {
       Classification,
       { asns: number; v4p: number; v4ip: bigint; v6p: number; total: bigint }
     > = {
-      [Classification.HIJACK]: { asns: 4, v4p: 7, v4ip: 16_384n, v6p: 2, total: 142n },
-      [Classification.ROUTE_LEAK]: { asns: 19, v4p: 48, v4ip: 62_464n, v6p: 11, total: 1_840n },
-      [Classification.OUTAGE]: { asns: 83, v4p: 312, v4ip: 428_032n, v6p: 94, total: 9_620n },
-      [Classification.FLAP]: { asns: 1_420, v4p: 4_810, v4ip: 3_940_000n, v6p: 1_190, total: 284_100n },
-      [Classification.PATH_HUNTING]: { asns: 6_840, v4p: 28_400, v4ip: 42_100_000n, v6p: 7_220, total: 892_400n },
-      [Classification.DDOS_MITIGATION]: { asns: 47, v4p: 112, v4ip: 28_672n, v6p: 18, total: 14_320n },
-      [Classification.DISCOVERY]: { asns: 76_412, v4p: 942_180, v4ip: 3_180_000_000n, v6p: 218_400, total: 18_420_000n },
+      [Classification.HIJACK]: { asns: 2, v4p: 3, v4ip: 1_280n, v6p: 1, total: 18n },
+      [Classification.ROUTE_LEAK]: { asns: 78, v4p: 94, v4ip: 51_200n, v6p: 158, total: 1_120n },
+      [Classification.OUTAGE]: { asns: 4, v4p: 9, v4ip: 14_336n, v6p: 3, total: 64n },
+      [Classification.FLAP]: { asns: 52, v4p: 39, v4ip: 25_600n, v6p: 54, total: 184_200n },
+      [Classification.PATH_HUNTING]: { asns: 965, v4p: 1_680, v4ip: 3_880_000n, v6p: 2_980, total: 1_920_000n },
+      [Classification.DDOS_MITIGATION]: { asns: 56, v4p: 284, v4ip: 312n, v6p: 2, total: 4_820n },
+      [Classification.DISCOVERY]: { asns: 86_420, v4p: 1_084_200, v4ip: 2_910_000_000n, v6p: 298_400, total: 48_600_000n },
       [Classification.BOGON]: { asns: 0, v4p: 0, v4ip: 0n, v6p: 0, total: 0n },
       [Classification.MINOR_ROUTE_LEAK]: { asns: 0, v4p: 0, v4ip: 0n, v6p: 0, total: 0n },
       [Classification.UNSPECIFIED]: { asns: 0, v4p: 0, v4ip: 0n, v6p: 0, total: 0n },
@@ -348,14 +364,12 @@ export class DemoStreamRunner {
       freshAlertTpl = DEMO_ANOMALIES[this.anomalyCursor % DEMO_ANOMALIES.length];
       this.anomalyCursor++;
       if (freshAlertTpl.lat !== undefined && freshAlertTpl.lon !== undefined) {
-        for (let i = 0; i < 12; i++) {
-          this.pulseBuffer.ingest(
-            freshAlertTpl.lat + (Math.random() - 0.5) * 1.5,
-            freshAlertTpl.lon + (Math.random() - 0.5) * 1.5,
-            freshAlertTpl.classification,
-            18,
-          );
-        }
+        this.pulseBuffer.ingest(
+          freshAlertTpl.lat,
+          freshAlertTpl.lon,
+          freshAlertTpl.classification,
+          8,
+        );
       }
     }
 
@@ -421,18 +435,18 @@ export class DemoStreamRunner {
           pathLength: 19,
           prependCount: 14,
         },
-        asnCount: 76_842,
-        ipv4PrefixCount: 956_420,
-        ipv6PrefixCount: 221_840,
+        asnCount: 86_520,
+        ipv4PrefixCount: 1_086_400,
+        ipv6PrefixCount: 298_600,
         loadingHistorical: false,
         rows,
         rpki: {
-          validIpv4: 538_000n,
-          invalidIpv4: 9_400n,
-          notFoundIpv4: 409_020n,
-          validIpv6: 141_200n,
-          invalidIpv6: 1_950n,
-          notFoundIpv6: 78_690n,
+          validIpv4: 608_400n,
+          invalidIpv4: 4_350n,
+          notFoundIpv4: 473_650n,
+          validIpv6: 186_200n,
+          invalidIpv6: 1_190n,
+          notFoundIpv6: 111_210n,
         },
         flappiestNetworks,
         topFlappiestAsn: topAsn,
@@ -440,11 +454,11 @@ export class DemoStreamRunner {
         anomalies,
         lastAnomalyAddedAtMs,
         volatileCountries: [
-          { countryCode: 'BR', eventCount: 4120, percentage: 18.4 },
-          { countryCode: 'US', eventCount: 3890, percentage: 17.3 },
-          { countryCode: 'IN', eventCount: 2640, percentage: 11.8 },
-          { countryCode: 'DE', eventCount: 1920, percentage: 8.6 },
-          { countryCode: 'ID', eventCount: 1480, percentage: 6.6 },
+          { countryCode: 'BR', eventCount: 412, percentage: 2.8 },
+          { countryCode: 'IN', eventCount: 318, percentage: 2.1 },
+          { countryCode: 'ID', eventCount: 194, percentage: 1.7 },
+          { countryCode: 'US', eventCount: 684, percentage: 1.2 },
+          { countryCode: 'DE', eventCount: 142, percentage: 0.9 },
         ],
         upstreamTransits: [
           { asn: 3356, asName: 'LEVEL3 / LUMEN', routeCount: 412_000, percentage: 18.4 },
