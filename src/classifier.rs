@@ -7,9 +7,85 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const OUTAGE_HOLDOFF_SECS: i64 = 45;
+pub const OUTAGE_RECENT_WITHDRAWAL_WINDOW_SECS: i64 = 300;
+pub const OUTAGE_MIN_WITHDRAWN_HOSTS: usize = 5;
+pub const OUTAGE_MIN_WITHDRAWN_PEERS: usize = 10;
+pub const OUTAGE_MIN_WITHDRAWN_RATIO: f64 = 0.85;
+pub const OUTAGE_TTL_SECS: i64 = 900;
+
+pub const EXCLUDED_ASNS: &[u32] = &[749, 8003, 12654, 6447, 398324, 398722, 398705, 22168, 10439];
+
+pub const BEACON_PREFIXES: &[&str] = &[
+    "84.205.65.0/24",
+    "84.205.81.0/24",
+    "84.205.67.0/24",
+    "84.205.64.0/24",
+    "84.205.80.0/24",
+    "84.205.69.0/24",
+    "84.205.85.0/24",
+    "84.205.70.0/24",
+    "84.205.86.0/24",
+    "84.205.75.0/24",
+    "84.205.91.0/24",
+    "84.205.82.0/24",
+    "84.205.83.0/24",
+    "84.205.76.0/24",
+    "84.205.92.0/24",
+    "84.205.88.0/24",
+    "93.175.153.0/24",
+    "93.175.152.0/24",
+    "93.175.154.0/25",
+    "93.175.154.128/28",
+    "84.205.66.0/24",
+    "93.175.146.0/24",
+    "93.175.147.0/24",
+];
+
+pub fn is_beacon_prefix(net: IpNet) -> bool {
+    static PARSED: OnceLock<(Vec<ipnet::Ipv4Net>, Vec<ipnet::Ipv6Net>)> = OnceLock::new();
+    let (v4_beacons, v6_beacons) = PARSED.get_or_init(|| {
+        let mut v4 = Vec::new();
+        let mut v6 = Vec::new();
+        for s in BEACON_PREFIXES {
+            match IpNet::from_str(s) {
+                Ok(IpNet::V4(n)) => v4.push(n),
+                Ok(IpNet::V6(n)) => v6.push(n),
+                Err(_) => {}
+            }
+        }
+        (v4, v6)
+    });
+    match net {
+        IpNet::V4(v4) => v4_beacons
+            .iter()
+            .any(|b| b.contains(&v4.network()) || v4.contains(&b.network())),
+        IpNet::V6(v6) => v6_beacons
+            .iter()
+            .any(|b| b.contains(&v6.network()) || v6.contains(&b.network())),
+    }
+}
+
+#[inline]
+pub fn is_research_asn(asn: u32) -> bool {
+    EXCLUDED_ASNS.contains(&asn)
+}
+
+#[inline]
+pub fn is_beacon_or_research(net: Option<IpNet>, asn: u32) -> bool {
+    is_research_asn(asn) || net.is_some_and(is_beacon_prefix)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OutageMetrics {
+    recent_withdrawn_peers: usize,
+    recent_withdrawn_hosts: usize,
+    meets_threshold: bool,
+}
 
 pub type SharedStr = Arc<String>;
 
@@ -328,6 +404,8 @@ pub struct PrefixState {
     pub leaker_asn: u32,
     pub victim_asn: u32,
     pub fully_withdrawn_ts: Option<i64>,
+    #[serde(default)]
+    pub outage_candidate_ts: Option<i64>,
     pub uncategorized_counted: bool,
     pub active_incident_id: Option<SharedStr>,
     pub lat: f32,
@@ -350,6 +428,8 @@ pub struct PrefixState {
     pub last_db_persist_ts: i64,
     #[serde(skip)]
     pub historical_origin_exact: bool,
+    #[serde(skip)]
+    pub outage_timer_scheduled: bool,
 }
 
 impl Default for PrefixState {
@@ -372,6 +452,7 @@ impl Default for PrefixState {
             leaker_asn: 0,
             victim_asn: 0,
             fully_withdrawn_ts: None,
+            outage_candidate_ts: None,
             uncategorized_counted: false,
             active_incident_id: None,
             lat: 0.0,
@@ -386,6 +467,7 @@ impl Default for PrefixState {
             last_country_recorded: None,
             last_db_persist_ts: 0,
             historical_origin_exact: false,
+            outage_timer_scheduled: false,
         }
     }
 }
@@ -750,9 +832,13 @@ impl Classifier {
         let minute_ts = (ctx.now / 60) * 60;
         if state.last_pruned_minute_ts != minute_ts {
             state.buckets.retain(|&ts, _| ts >= ctx.now - 600);
-            state
-                .peer_last_attrs
-                .retain(|_, attr| !attr.withdrawn || attr.last_update_ts >= ctx.now - 3600);
+            state.peer_last_attrs.retain(|_, attr| {
+                if attr.withdrawn {
+                    attr.last_update_ts >= ctx.now - 3600
+                } else {
+                    attr.last_update_ts >= ctx.now - 86400
+                }
+            });
             state.last_pruned_minute_ts = minute_ts;
         }
         state.buckets.entry(minute_ts).or_default().total_messages += 1;
@@ -763,14 +849,13 @@ impl Classifier {
                 last.withdrawn = true;
                 last.last_update_ts = ctx.now;
             } else {
-                // Cap peers even for withdrawals if they are new
+                // Cap peers even for withdrawals, evicting the stalest entry rather than fresh withdrawals
                 if state.peer_last_attrs.len() >= 100 {
                     let key_to_remove = state
                         .peer_last_attrs
                         .iter()
-                        .find(|(_, v)| v.withdrawn)
-                        .map(|(k, _)| k.clone())
-                        .or_else(|| state.peer_last_attrs.keys().next().cloned());
+                        .min_by_key(|(_, v)| v.last_update_ts)
+                        .map(|(k, _)| k.clone());
                     if let Some(k) = key_to_remove {
                         state.peer_last_attrs.remove(&k);
                     }
@@ -796,9 +881,6 @@ impl Classifier {
                     },
                 );
             }
-            if state.classified_type == ClassificationType::Outage {
-                state.classified_time_ts = ctx.now;
-            }
             (false, false)
         } else {
             let res = self.update_announcement_stats(state, minute_ts, ctx, session_key);
@@ -810,15 +892,20 @@ impl Classifier {
 
         if state.classified_type != ClassificationType::None {
             let expiry = match state.classified_type {
-                ClassificationType::Outage => 1800,
+                ClassificationType::Outage => OUTAGE_TTL_SECS,
                 ClassificationType::Flap => 60,
                 ClassificationType::PathHunting => 120,
                 _ => 600,
             };
-            if ctx.now - state.classified_time_ts > expiry
-                || (state.classified_type == ClassificationType::Outage && !ctx.is_withdrawal)
-            {
+            let outage_recovered = state.classified_type == ClassificationType::Outage
+                && !ctx.is_withdrawal
+                && !self.evaluate_outage_metrics(state, ctx.now).meets_threshold;
+            if ctx.now - state.classified_time_ts > expiry || outage_recovered {
                 state.classified_type = ClassificationType::None;
+                if outage_recovered {
+                    state.outage_candidate_ts = None;
+                    state.outage_timer_scheduled = false;
+                }
             }
         }
 
@@ -1214,7 +1301,6 @@ impl Classifier {
         old_classified_type: ClassificationType,
     ) -> (Option<PendingEvent>, bool, u32, bool) {
         let stats = self.aggregate_recent_buckets(state, ctx.now);
-        let elapsed = (ctx.now - stats.earliest_ts).max(1);
 
         let mut transition_count = 0;
         let is_fully_withdrawn = stats.unique_peers_count == 0;
@@ -1232,6 +1318,16 @@ impl Classifier {
             state.fully_withdrawn_ts = None;
         }
 
+        let outage_metrics = self.evaluate_outage_metrics(state, ctx.now);
+        if outage_metrics.meets_threshold {
+            if state.outage_candidate_ts.is_none() {
+                state.outage_candidate_ts = Some(ctx.now);
+            }
+        } else {
+            state.outage_candidate_ts = None;
+            state.outage_timer_scheduled = false;
+        }
+
         let bgpkit_ver = self.bgpkit_version.load(Ordering::Relaxed);
         let is_bogon = match state.cached_bogon {
             Some((v, val)) if v == bgpkit_ver => val,
@@ -1242,13 +1338,13 @@ impl Classifier {
             }
         };
 
-        let fw_ts = state.fully_withdrawn_ts;
+        let outage_candidate_ts = state.outage_candidate_ts;
+        let timer_already_scheduled = state.outage_timer_scheduled;
 
         let (event_opt, needs_timer) = self.find_critical_anomaly(
             prefix,
             &stats,
             &state.peer_last_attrs,
-            elapsed as f64,
             ctx,
             raw_path,
             was_withdrawn,
@@ -1262,11 +1358,17 @@ impl Classifier {
             lon,
             city,
             country,
-            fw_ts,
+            outage_candidate_ts,
+            outage_metrics,
+            timer_already_scheduled,
             transition_count,
             state.active_incident_id.as_ref(),
             old_classified_type,
         );
+
+        if needs_timer {
+            state.outage_timer_scheduled = true;
+        }
 
         if let Some(mut event) = event_opt {
             // Only transition if the new state has higher priority than the current active state.
@@ -1276,7 +1378,10 @@ impl Classifier {
                     return (None, needs_timer, transition_count, has_active);
                 }
                 if event.classification_type == old_classified_type {
-                    if event.classification_type != ClassificationType::Hijack {
+                    if !matches!(
+                        event.classification_type,
+                        ClassificationType::Hijack | ClassificationType::Outage
+                    ) {
                         state.classified_time_ts = ctx.now;
                     }
                     return (None, needs_timer, transition_count, has_active);
@@ -1348,7 +1453,6 @@ impl Classifier {
         prefix: &str,
         s: &AggregatedStats,
         peer_last_attrs: &HashMap<SharedStr, LastAttrs>,
-        elapsed: f64,
         ctx: &MessageContext,
         raw_path: &[u32],
         was_withdrawn: bool,
@@ -1362,7 +1466,9 @@ impl Classifier {
         lon: f32,
         city: Option<SharedStr>,
         country: Option<SharedStr>,
-        fully_withdrawn_ts: Option<i64>,
+        outage_candidate_ts: Option<i64>,
+        outage_metrics: OutageMetrics,
+        timer_already_scheduled: bool,
         flap_count: u32,
         active_incident_id: Option<&SharedStr>,
         old_classified_type: ClassificationType,
@@ -1463,15 +1569,17 @@ impl Classifier {
             }
         }
 
-        // 2. Outage (90) — always evaluate so `needs_timer` is preserved
-        let total_known = s.unique_peers_count + s.withdrawn_peers_count;
-        if total_known >= 3
-            && s.unique_peers_count == 0
-            && elapsed > 30.0
+        // 2. Outage (90) - require multi-collector withdrawal consensus, holdoff, non-beacon, and no same-ASN covering supernet
+        if outage_metrics.meets_threshold
             && resolved_asn != 0
-            && let Some(fw_ts) = fully_withdrawn_ts
+            && let Some(cand_ts) = outage_candidate_ts
+            && !is_beacon_or_research(
+                ctx.prefix_net.or_else(|| IpNet::from_str(prefix).ok()),
+                resolved_asn,
+            )
+            && !self.has_covering_same_asn_supernet(prefix, ctx.prefix_net, resolved_asn)
         {
-            if ctx.now - fw_ts >= 10 {
+            if ctx.now - cand_ts >= OUTAGE_HOLDOFF_SECS {
                 if best
                     .as_ref()
                     .is_none_or(|b| b.classification_type.priority() < 90)
@@ -1490,8 +1598,8 @@ impl Classifier {
                         incident_start_time: 0,
                         leak_detail: None,
                         anomaly_details: Some(AnomalyDetails {
-                            num_collectors: 0,
-                            num_peers: s.withdrawn_peers_count,
+                            num_collectors: outage_metrics.recent_withdrawn_hosts,
+                            num_peers: outage_metrics.recent_withdrawn_peers,
                             num_withdrawals: s.total_with,
                             ..Default::default()
                         }),
@@ -1503,7 +1611,7 @@ impl Classifier {
                         num_flaps: flap_count,
                     });
                 }
-            } else {
+            } else if !timer_already_scheduled && min_priority < 90 {
                 needs_timer = true;
             }
         }
@@ -1647,6 +1755,7 @@ impl Classifier {
         // 6. Flap (40)
         // Require at least 2 independent hosts/peers that have EACH personally observed
         // >= 3 W->A flap cycles within the last 3 minutes, triggered only on flap transitions.
+        let total_known = s.unique_peers_count + s.withdrawn_peers_count;
         if (ctx.is_withdrawal || was_withdrawn) && total_known >= 2 {
             let flap_cutoff = ctx.now - 180;
             let mut flapping_hosts: FastStrSet<'_> = Default::default();
@@ -2374,95 +2483,188 @@ impl Classifier {
         0
     }
 
+    fn evaluate_outage_metrics(&self, state: &PrefixState, now: i64) -> OutageMetrics {
+        let withdrawal_cutoff = now - OUTAGE_RECENT_WITHDRAWAL_WINDOW_SECS;
+        let active_peer_cutoff = now - 86400;
+        let recovery_cutoff = state.outage_candidate_ts.unwrap_or(now);
+
+        let mut recent_withdrawn_peers = 0usize;
+        let mut active_peers = 0usize;
+        let mut withdrawn_hosts: FastStrSet<'_> = Default::default();
+        let mut recent_announced_hosts: FastStrSet<'_> = Default::default();
+
+        for attr in state.peer_last_attrs.values() {
+            if attr.withdrawn {
+                if attr.last_update_ts >= withdrawal_cutoff {
+                    recent_withdrawn_peers += 1;
+                    withdrawn_hosts.insert(attr.host.as_str());
+                }
+            } else {
+                if attr.last_update_ts >= active_peer_cutoff {
+                    active_peers += 1;
+                }
+                if attr.last_update_ts >= recovery_cutoff {
+                    recent_announced_hosts.insert(attr.host.as_str());
+                }
+            }
+        }
+
+        let recent_withdrawn_hosts = withdrawn_hosts.len();
+        let total = recent_withdrawn_peers + active_peers;
+        let withdrawn_ratio = if total > 0 {
+            recent_withdrawn_peers as f64 / total as f64
+        } else {
+            0.0
+        };
+        let meets_threshold = recent_withdrawn_hosts >= OUTAGE_MIN_WITHDRAWN_HOSTS
+            && recent_withdrawn_peers >= OUTAGE_MIN_WITHDRAWN_PEERS
+            && withdrawn_ratio >= OUTAGE_MIN_WITHDRAWN_RATIO
+            && recent_announced_hosts.len() < 2;
+
+        OutageMetrics {
+            recent_withdrawn_peers,
+            recent_withdrawn_hosts,
+            meets_threshold,
+        }
+    }
+
+    fn has_covering_same_asn_supernet(
+        &self,
+        prefix: &str,
+        net_opt: Option<IpNet>,
+        asn: u32,
+    ) -> bool {
+        let Some(ref trie) = self.seen_db else {
+            return false;
+        };
+        let Some(net) = net_opt.or_else(|| IpNet::from_str(prefix).ok()) else {
+            return false;
+        };
+        let lookup = match net {
+            IpNet::V4(v4) if v4.prefix_len() > 12 => {
+                trie.lookup_lpm_v4_bounded(v4.network(), v4.prefix_len() - 1, 12)
+            }
+            IpNet::V6(v6) if v6.prefix_len() > 29 => {
+                trie.lookup_lpm_v6_bounded(v6.network(), v6.prefix_len() - 1, 29)
+            }
+            _ => return false,
+        };
+        if let Ok(Some((_, bytes))) = lookup
+            && bytes.len() == 4
+        {
+            let super_asn = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            return super_asn != 0 && (super_asn == asn || self.is_likely_sibling(super_asn, asn));
+        }
+        false
+    }
+
     pub fn check_outage(&self, prefix: &str, now: i64) -> Option<PendingEvent> {
         let shard = self.get_shard(prefix);
         let mut states = shard.lock();
         let state = states.get_mut(prefix)?;
+        state.outage_timer_scheduled = false;
 
-        if let Some(fw_ts) = state.fully_withdrawn_ts
-            && now - fw_ts >= 10
-            && state.classified_type != ClassificationType::Outage
-        {
-            let resolved_asn = if state.last_origin_asn != 0 {
-                state.last_origin_asn
-            } else {
-                state.historical_origin_asn
-            };
-
-            if resolved_asn == 0 {
-                return None;
-            }
-
-            state.classified_type = ClassificationType::Outage;
-            state.classified_time_ts = now;
-            if state.active_incident_id.is_none() {
-                state.active_incident_id = Some(uuid::Uuid::new_v4().to_string().into());
-            }
-
-            let s = self.aggregate_recent_buckets(state, now);
-            let active_hosts = count_unique_hosts(&state.peer_last_attrs, now, true);
-            let incident_id = state
-                .active_incident_id
-                .as_ref()
-                .map(|s: &SharedStr| s.to_string());
-            let historical_asn = state.historical_origin_asn;
-            let lat = state.lat;
-            let lon = state.lon;
-            let city = state.city.as_ref().map(|s: &SharedStr| s.to_string());
-            let country = state.country.as_ref().map(|s: &SharedStr| s.to_string());
-            let last_update_ts = state.last_update_ts;
-            let c_type = state.classified_type as i32;
-
-            let db_json = if self.state_db.is_some() {
-                serde_json::to_string(&*state).ok()
-            } else {
-                None
-            };
-
-            drop(states);
-
-            if let Some(ref db) = self.state_db
-                && let Some(data) = db_json
-            {
-                db.upsert_prefix_state(prefix, &data, last_update_ts, c_type, resolved_asn);
-            }
-
-            if let Some(ref c) = country
-                && !c.is_empty()
-            {
-                self.record_country_anomalous(c.as_str(), prefix.to_string(), now);
-            }
-
-            let event = PendingEvent {
-                prefix: prefix.to_string(),
-                prefix_net: IpNet::from_str(prefix).ok(),
-                asn: resolved_asn,
-                as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
-                peer_ip: "synthetic".to_string(),
-                historical_asn,
-                timestamp: now,
-                classification_type: ClassificationType::Outage,
-                old_classification: ClassificationType::None,
-                incident_id,
-                incident_start_time: now,
-                leak_detail: None,
-                anomaly_details: Some(AnomalyDetails {
-                    num_collectors: active_hosts,
-                    num_peers: s.withdrawn_peers_count,
-                    num_withdrawals: s.total_with,
-                    ..Default::default()
-                }),
-                source: "timer".to_string(),
-                lat,
-                lon,
-                city,
-                country,
-                num_flaps: 0,
-            };
-
-            return Some(event);
+        if state.classified_type.priority() >= ClassificationType::Outage.priority() {
+            return None;
         }
-        None
+
+        let cand_ts = state.outage_candidate_ts?;
+        if now - cand_ts < OUTAGE_HOLDOFF_SECS {
+            return None;
+        }
+
+        let metrics = self.evaluate_outage_metrics(state, now);
+        if !metrics.meets_threshold {
+            state.outage_candidate_ts = None;
+            return None;
+        }
+
+        let resolved_asn = if state.last_origin_asn != 0 {
+            state.last_origin_asn
+        } else {
+            state.historical_origin_asn
+        };
+
+        if resolved_asn == 0 {
+            return None;
+        }
+
+        let prefix_net = IpNet::from_str(prefix).ok();
+        if is_beacon_or_research(prefix_net, resolved_asn)
+            || self.has_covering_same_asn_supernet(prefix, prefix_net, resolved_asn)
+        {
+            state.outage_candidate_ts = None;
+            return None;
+        }
+
+        let old_classified_type = state.classified_type;
+        state.classified_type = ClassificationType::Outage;
+        state.classified_time_ts = now;
+        if state.active_incident_id.is_none() {
+            state.active_incident_id = Some(uuid::Uuid::new_v4().to_string().into());
+        }
+
+        let s = self.aggregate_recent_buckets(state, now);
+        let incident_id = state
+            .active_incident_id
+            .as_ref()
+            .map(|s: &SharedStr| s.to_string());
+        let historical_asn = state.historical_origin_asn;
+        let lat = state.lat;
+        let lon = state.lon;
+        let city = state.city.as_ref().map(|s: &SharedStr| s.to_string());
+        let country = state.country.as_ref().map(|s: &SharedStr| s.to_string());
+        let last_update_ts = state.last_update_ts;
+        let c_type = state.classified_type as i32;
+
+        let db_json = if self.state_db.is_some() {
+            serde_json::to_string(&*state).ok()
+        } else {
+            None
+        };
+
+        drop(states);
+
+        if let Some(ref db) = self.state_db
+            && let Some(data) = db_json
+        {
+            db.upsert_prefix_state(prefix, &data, last_update_ts, c_type, resolved_asn);
+        }
+
+        if let Some(ref c) = country
+            && !c.is_empty()
+        {
+            self.record_country_anomalous(c.as_str(), prefix.to_string(), now);
+        }
+
+        let event = PendingEvent {
+            prefix: prefix.to_string(),
+            prefix_net,
+            asn: resolved_asn,
+            as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
+            peer_ip: "synthetic".to_string(),
+            historical_asn,
+            timestamp: now,
+            classification_type: ClassificationType::Outage,
+            old_classification: old_classified_type,
+            incident_id,
+            incident_start_time: now,
+            leak_detail: None,
+            anomaly_details: Some(AnomalyDetails {
+                num_collectors: metrics.recent_withdrawn_hosts,
+                num_peers: metrics.recent_withdrawn_peers,
+                num_withdrawals: s.total_with,
+                ..Default::default()
+            }),
+            source: "timer".to_string(),
+            lat,
+            lon,
+            city,
+            country,
+            num_flaps: 0,
+        };
+
+        Some(event)
     }
 }
 
@@ -3307,5 +3509,178 @@ mod tests {
                 assert_eq!(res.unwrap().classification_type, ClassificationType::Hijack);
             }
         }
+    }
+
+    #[test]
+    fn test_outage_multi_collector_ghost_peer_and_recovery() {
+        let (classifier, _tmp) = setup_classifier_with_db();
+        let trie = classifier.seen_db.as_ref().unwrap();
+        let prefix = "198.51.110.0/24".to_string();
+        trie.insert(IpNet::from_str(&prefix).unwrap(), &64400u32.to_be_bytes())
+            .unwrap();
+
+        // 1 ghost/stale peer announced 2 hours earlier and never withdraws
+        classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(1000, "rrc-ghost", "p-ghost", false, 64400),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+
+        // 10 peers on a SINGLE collector withdraw -> must NOT trigger outage or schedule timer
+        for i in 0..10 {
+            let (res, needs_timer) = classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(8000, "rrc00", &format!("p-single-{}", i), true, 0),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            assert!(!needs_timer);
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Outage);
+            }
+        }
+
+        // Now add withdrawals from 4 more distinct collector hosts (total 5 hosts, 14 withdrawn vs 1 ghost = 93.3%)
+        let mut timers_scheduled = 0usize;
+        for h in 1..=5 {
+            let (_, needs_timer) = classifier.classify_event(
+                prefix.clone(),
+                &mock_ctx(8010, &format!("rrc0{}", h), &format!("p-h{}", h), true, 0),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if needs_timer {
+                timers_scheduled += 1;
+            }
+        }
+        // Exactly ONE timer should be scheduled (deduplicated across subsequent withdrawals)
+        assert_eq!(timers_scheduled, 1);
+
+        // Before holdoff (45s), check_outage must return None
+        assert!(classifier.check_outage(&prefix, 8010 + 30).is_none());
+
+        // After holdoff (45s), check_outage MUST fire Outage despite the 1 ghost peer!
+        let outage = classifier
+            .check_outage(&prefix, 8010 + OUTAGE_HOLDOFF_SECS)
+            .expect("expected outage after holdoff");
+        assert_eq!(outage.classification_type, ClassificationType::Outage);
+        assert!(outage.anomaly_details.unwrap().num_collectors >= OUTAGE_MIN_WITHDRAWN_HOSTS);
+
+        // Recovery: 2 distinct hosts re-announce -> clears Outage back to None
+        let _ = classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(8100, "rrc01", "p-h1", false, 64400),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        let (rec, _) = classifier.classify_event(
+            prefix.clone(),
+            &mock_ctx(8101, "rrc02", "p-h2", false, 64400),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        assert_eq!(rec.unwrap().classification_type, ClassificationType::None);
+    }
+
+    #[test]
+    fn test_outage_ignores_beacons_and_same_asn_supernet_deaggregation() {
+        let (classifier, _tmp) = setup_classifier_with_db();
+        let trie = classifier.seen_db.as_ref().unwrap();
+
+        // 1. RIPE RIS beacon prefix must NEVER trigger outage
+        let beacon = "84.205.65.0/24".to_string();
+        trie.insert(IpNet::from_str(&beacon).unwrap(), &12654u32.to_be_bytes())
+            .unwrap();
+        for i in 0..12 {
+            let (res, needs_timer) = classifier.classify_event(
+                beacon.clone(),
+                &mock_ctx(
+                    5000,
+                    &format!("rrc{:02}", i % 6),
+                    &format!("p{}", i),
+                    true,
+                    0,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            assert!(!needs_timer);
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Outage);
+            }
+        }
+        assert!(classifier.check_outage(&beacon, 5100).is_none());
+
+        // 2. Same-ASN covering supernet (203.0.112.0/20 -> AS64500): withdrawing 203.0.113.0/24 is de-aggregation, NOT an outage
+        trie.insert(
+            IpNet::from_str("203.0.112.0/20").unwrap(),
+            &64500u32.to_be_bytes(),
+        )
+        .unwrap();
+        let sub = "203.0.113.0/24".to_string();
+        trie.insert(IpNet::from_str(&sub).unwrap(), &64500u32.to_be_bytes())
+            .unwrap();
+        for i in 0..12 {
+            let (_, needs_timer) = classifier.classify_event(
+                sub.clone(),
+                &mock_ctx(
+                    6000,
+                    &format!("rrc{:02}", i % 6),
+                    &format!("p{}", i),
+                    true,
+                    0,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            assert!(!needs_timer);
+        }
+        assert!(classifier.check_outage(&sub, 6100).is_none());
+
+        // 3. Different-ASN covering supernet (customer /24 under upstream LIR /20): MUST still detect outage!
+        let customer_sub = "203.0.114.0/24".to_string();
+        trie.insert(
+            IpNet::from_str(&customer_sub).unwrap(),
+            &64501u32.to_be_bytes(),
+        )
+        .unwrap();
+        let mut scheduled = false;
+        for i in 0..12 {
+            let (_, needs_timer) = classifier.classify_event(
+                customer_sub.clone(),
+                &mock_ctx(
+                    7000,
+                    &format!("rrc{:02}", i % 6),
+                    &format!("p{}", i),
+                    true,
+                    0,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            scheduled |= needs_timer;
+        }
+        assert!(scheduled);
+        let cust_outage = classifier
+            .check_outage(&customer_sub, 7000 + OUTAGE_HOLDOFF_SECS)
+            .expect("customer /24 under different-ASN supernet must trigger outage");
+        assert_eq!(cust_outage.classification_type, ClassificationType::Outage);
     }
 }

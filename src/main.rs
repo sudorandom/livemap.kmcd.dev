@@ -38,7 +38,8 @@ use rolling_windows::*;
 use stats::*;
 
 use classifier::{
-    ClassificationType, Classifier, DiskTrie, MessageContext, PendingEvent, SharedStr,
+    ClassificationType, Classifier, DiskTrie, MessageContext, OUTAGE_HOLDOFF_SECS, PendingEvent,
+    SharedStr, is_beacon_prefix, is_research_asn,
 };
 use db::{ClassificationStats, Db};
 use map::Geolocation;
@@ -65,34 +66,6 @@ use livemap_proto::{
 };
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::cors::{AllowOrigin, CorsLayer};
-
-const EXCLUDED_ASNS: &[u32] = &[749, 8003, 12654, 6447, 398324, 398722, 398705, 22168, 10439];
-
-const BEACON_PREFIXES: &[&str] = &[
-    "84.205.65.0/24",
-    "84.205.81.0/24",
-    "84.205.67.0/24",
-    "84.205.64.0/24",
-    "84.205.80.0/24",
-    "84.205.69.0/24",
-    "84.205.85.0/24",
-    "84.205.70.0/24",
-    "84.205.86.0/24",
-    "84.205.75.0/24",
-    "84.205.91.0/24",
-    "84.205.82.0/24",
-    "84.205.83.0/24",
-    "84.205.76.0/24",
-    "84.205.92.0/24",
-    "84.205.88.0/24",
-    "93.175.153.0/24",
-    "93.175.152.0/24",
-    "93.175.154.0/25",
-    "93.175.154.128/28",
-    "84.205.66.0/24",
-    "93.175.146.0/24",
-    "93.175.147.0/24",
-];
 
 fn map_classification(c: ClassificationType) -> ProtoClassification {
     match c {
@@ -628,7 +601,7 @@ fn process_ris_live_message_sync(
             let c = classifier.clone();
             let t = tx.clone();
             handle.spawn(async move {
-                tokio::time::sleep(Duration::from_secs(10)).await;
+                tokio::time::sleep(Duration::from_secs(OUTAGE_HOLDOFF_SECS as u64)).await;
                 let check_now = Utc::now().timestamp();
                 if let Some(event) = c.check_outage(&p, check_now) {
                     let _ = t.send((event, true)).await;
@@ -779,7 +752,7 @@ fn process_routeviews_message_sync(
                 let c = classifier.clone();
                 let t = tx.clone();
                 handle.spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    tokio::time::sleep(Duration::from_secs(OUTAGE_HOLDOFF_SECS as u64)).await;
                     let check_now = Utc::now().timestamp();
                     if let Some(event) = c.check_outage(&p, check_now) {
                         let _ = t.send((event, true)).await;
@@ -2353,16 +2326,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let mut beacon_v4: Vec<ipnet::Ipv4Net> = Vec::new();
-    let mut beacon_v6: Vec<ipnet::Ipv6Net> = Vec::new();
-    for s in BEACON_PREFIXES {
-        match ipnet::IpNet::from_str(s) {
-            Ok(IpNet::V4(v4)) => beacon_v4.push(v4),
-            Ok(IpNet::V6(v6)) => beacon_v6.push(v6),
-            Err(_) => {}
-        }
-    }
-    let research_set: HashSet<u32> = EXCLUDED_ASNS.iter().cloned().collect();
     let db_ingest = db.clone();
     let c_ingest = classifier.clone();
     tokio::spawn(async move {
@@ -2420,37 +2383,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
 
-                        let mut is_beacon = false;
-                        if let Some(net) = pending
+                        let is_beacon = pending
                             .prefix_net
                             .or_else(|| ipnet::IpNet::from_str(&pending.prefix).ok())
-                        {
-                            match net {
-                                IpNet::V4(v4) => {
-                                    for bnet in &beacon_v4 {
-                                        if bnet.contains(&v4.network())
-                                            || v4.contains(&bnet.network())
-                                        {
-                                            is_beacon = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                IpNet::V6(v6) => {
-                                    for bnet in &beacon_v6 {
-                                        if bnet.contains(&v6.network())
-                                            || v6.contains(&bnet.network())
-                                        {
-                                            is_beacon = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                            .is_some_and(is_beacon_prefix);
                         if is_beacon {
                             s_ingest.beacon_stats.add_event(now);
-                        } else if research_set.contains(&pending.asn) {
+                        } else if is_research_asn(pending.asn) {
                             s_ingest.research_stats.add_event(now);
                         }
                         let key = AggregationKey {
