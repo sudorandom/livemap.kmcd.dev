@@ -1,11 +1,11 @@
 # livemap.kmcd.dev
 
-A real-time BGP visualization platform designed for 1080p and 4K live streaming. It ingests thousands of global BGP updates per second in Rust and renders them over an elevation and bathymetry Mollweide map in a GPU-accelerated WebGL2 frontend over gRPC-Web.
+A real-time BGP visualization platform designed for 1080p and 4K live streaming. It ingests thousands of global BGP updates per second in Rust and renders them over an elevation and bathymetry Mollweide map in a GPU-accelerated WebGL2 frontend over the Connect protocol.
 
 ## Architecture
 
-- **Collector (`src/` - Rust):** Consumes live BGP streams from RIPE RIS Live (WebSocket) and RouteViews (Kafka), runs real-time anomaly classification, RPKI validation, and Cloudflare Radar outage polling, and serves both native gRPC and gRPC-Web (with CORS) on port `50051`.
-- **Live Stream Viewer (`viewer/` - Vite + React + TypeScript + WebGL2):** Non-interactive broadcast display connecting via gRPC-Web (`@connectrpc/connect-web`). Renders real-time land topography, ocean bathymetry, a solar day/night terminator, submarine cables from `map.kmcd.dev`, up to 32,768 GPU-instanced additive pulses in a single draw call, and separable optical bloom.
+- **Collector (`src/` - Rust):** Consumes live BGP streams from RIPE RIS Live (WebSocket) and RouteViews (Kafka), runs real-time anomaly classification, RPKI validation, and Cloudflare Radar outage polling, and serves Connect, gRPC, and gRPC-Web (with CORS) via `connectrpc` on port `50051`.
+- **Live Stream Viewer (`viewer/` - Vite + React + TypeScript + WebGL2):** Non-interactive broadcast display connecting via the Connect protocol (`@connectrpc/connect-web`). Renders real-time land topography, ocean bathymetry, a solar day/night terminator, submarine cables from `map.kmcd.dev`, up to 32,768 GPU-instanced additive pulses in a single draw call, and separable optical bloom.
 - **Guide Site (`web/` - Astro):** Companion interactive BGP explainer and report card at `bgp.kmcd.dev`.
 
 ## Key Features
@@ -35,7 +35,7 @@ just collector
 CLOUDFLARE_API_TOKEN=your_token just collector
 ```
 
-The collector listens on `127.0.0.1:50051` for both native gRPC and gRPC-Web. Use `--cors-origin` to restrict browser origins in production.
+The collector listens on `127.0.0.1:50051` for Connect, gRPC, and gRPC-Web requests. Use `--cors-origin` to restrict browser origins in production.
 
 ### 2. Start the Broadcast Viewer (WebGL2)
 
@@ -47,7 +47,7 @@ Open `http://localhost:5173/` (or add as an OBS Browser Source at `1920x1080` or
 
 ### OBS Browser Source Parameters
 
-- `?endpoint=http://127.0.0.1:50051` - gRPC-Web backend URL
+- `?endpoint=http://127.0.0.1:50051` - ConnectRPC backend URL
 - `?demo=1` - Offline simulation stream for layout tuning
 - `?tour=auto` - Periodic regional camera flyovers (`?tour=smart` glides to major new alerts)
 - `?region=eu` - Pin a regional zoom (`na`, `sa`, `eu`, `apac`)

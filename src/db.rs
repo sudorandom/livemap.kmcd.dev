@@ -1,7 +1,7 @@
 use crate::classifier::ClassificationType;
 use crate::livemap_proto::Alert;
+use buffa::Message;
 use ipnet::IpNet;
-use prost::Message;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::params;
@@ -30,7 +30,7 @@ pub enum DbWriteOp {
     },
     RecordAlert {
         id: String,
-        alert: Alert,
+        alert: Box<Alert>,
     },
 }
 
@@ -259,7 +259,7 @@ impl Db {
                     events.push((prefix, asn, event_type, ts));
                 }
                 DbWriteOp::RecordAlert { id, alert } => {
-                    alerts.push((id, alert));
+                    alerts.push((id, *alert));
                 }
             }
         }
@@ -324,19 +324,16 @@ impl Db {
                      ON CONFLICT(id) DO UPDATE SET timestamp=excluded.timestamp, anomaly_score=excluded.anomaly_score, data=excluded.data WHERE excluded.anomaly_score > recent_alerts.anomaly_score",
                 )
             {
-                let mut buf = Vec::new();
                 for (id, alert) in alerts {
-                    buf.clear();
-                    if alert.encode(&mut buf).is_ok() {
-                        let _ = alert_stmt.execute(params![
-                            id,
-                            alert.alert_type,
-                            alert.classification,
-                            alert.timestamp,
-                            alert.anomaly_score,
-                            buf
-                        ]);
-                    }
+                    let buf = alert.encode_to_vec();
+                    let _ = alert_stmt.execute(params![
+                        id,
+                        alert.alert_type.to_i32(),
+                        alert.classification.to_i32(),
+                        alert.timestamp,
+                        alert.anomaly_score,
+                        buf
+                    ]);
                 }
             }
 
@@ -664,7 +661,10 @@ impl Db {
     }
 
     pub fn record_alert(&self, id: String, alert: Alert) {
-        let _ = self.write_tx.try_send(DbWriteOp::RecordAlert { id, alert });
+        let _ = self.write_tx.try_send(DbWriteOp::RecordAlert {
+            id,
+            alert: Box::new(alert),
+        });
     }
 
     pub fn get_recent_alerts(&self) -> Vec<Alert> {
@@ -686,7 +686,7 @@ impl Db {
                 if let Ok(mut rows) = stmt.query([day_ago]) {
                     while let Ok(Some(row)) = rows.next() {
                         let data: Vec<u8> = row.get(0).unwrap_or_default();
-                        if let Ok(alert) = Alert::decode(&*data) {
+                        if let Ok(alert) = Alert::decode_from_slice(&data) {
                             alerts.push(alert);
                         }
                     }

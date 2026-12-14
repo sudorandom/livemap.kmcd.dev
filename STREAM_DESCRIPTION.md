@@ -32,7 +32,7 @@ https://ris.ripe.net/docs/routing-beacons/
 
 STACK
 - Data sources: RIPE NCC RIS Live, RouteViews Kafka BMP, Cloudflare Radar, map.kmcd.dev cables
-- Backend: Rust collector streaming over gRPC-Web
+- Backend: Rust collector streaming over ConnectRPC
 - Frontend: WebGL2 + React + TypeScript (Mollweide projection)
 - Stream output: 3840x2160 @ 30fps
 

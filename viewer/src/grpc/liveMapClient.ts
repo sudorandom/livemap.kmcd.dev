@@ -1,5 +1,5 @@
 import { createClient } from '@connectrpc/connect';
-import { createGrpcWebTransport } from '@connectrpc/connect-web';
+import { createConnectTransport } from '@connectrpc/connect-web';
 import {
   AlertType,
   Classification,
@@ -461,7 +461,7 @@ export interface LiveMapStreamCallbacks {
   onTelemetryUpdate: (updater: (prev: TelemetrySnapshot) => TelemetrySnapshot) => void;
 }
 
-export class GrpcWebLiveMapClient {
+export class ConnectLiveMapClient {
   private readonly endpoint: string;
   private readonly pulseBuffer: PulseSmoothingBuffer;
   private readonly callbacks: LiveMapStreamCallbacks;
@@ -496,7 +496,7 @@ export class GrpcWebLiveMapClient {
       const ac = new AbortController();
       this.abortController = ac;
 
-      const transport = createGrpcWebTransport({
+      const transport = createConnectTransport({
         baseUrl: this.endpoint,
         useBinaryFormat: true,
       });
@@ -540,7 +540,7 @@ export class GrpcWebLiveMapClient {
       } catch (err) {
         if (this.stopped || ac.signal.aborted) break;
         console.warn(
-          `[gRPC-Web] Stream disconnected from ${this.endpoint}. Reconnecting in ${backoffMs}ms:`,
+          `[Connect] Stream disconnected from ${this.endpoint}. Reconnecting in ${backoffMs}ms:`,
           err,
         );
       } finally {

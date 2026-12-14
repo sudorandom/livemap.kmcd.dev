@@ -9,8 +9,8 @@ import { StateSummaryPanel } from './components/StateSummaryPanel';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import { DemoStreamRunner } from './grpc/demoStream';
 import {
+  ConnectLiveMapClient,
   createInitialTelemetry,
-  GrpcWebLiveMapClient,
   type TelemetrySnapshot,
 } from './grpc/liveMapClient';
 import { TourCameraController, type CameraState } from './renderer/mollweide';
@@ -33,7 +33,9 @@ interface ViewerConfig {
 function readConfigFromUrl(): ViewerConfig {
   const params = new URLSearchParams(window.location.search);
   const envEndpoint =
-    (import.meta.env.VITE_GRPC_WEB_URL as string | undefined) || 'http://127.0.0.1:50051';
+    (import.meta.env.VITE_CONNECT_URL as string | undefined) ||
+    (import.meta.env.VITE_GRPC_WEB_URL as string | undefined) ||
+    'http://127.0.0.1:50051';
 
   const parseBool = (key: string, fallback = false): boolean => {
     const v = params.get(key);
@@ -249,7 +251,7 @@ export function App() {
     }
   }, [initialConfig.smartTour, telemetry.anomalies, telemetry.lastAnomalyAddedAtMs]);
 
-  // Connect either to the Rust gRPC-Web backend or the offline demo generator
+  // Connect either to the Rust ConnectRPC backend or the offline demo generator
   useEffect(() => {
     const buffer = bufferRef.current;
     if (!buffer) return;
@@ -262,7 +264,7 @@ export function App() {
     }
 
     setTelemetry(createInitialTelemetry(initialConfig.endpoint, false));
-    const client = new GrpcWebLiveMapClient(initialConfig.endpoint, buffer, {
+    const client = new ConnectLiveMapClient(initialConfig.endpoint, buffer, {
       onTelemetryUpdate: setTelemetry,
     });
     client.start();
@@ -316,7 +318,7 @@ export function App() {
       } else if (key === 'd') {
         setDemoMode((prev) => {
           const next = !prev;
-          showToast(next ? 'MODE: SIMULATION' : 'MODE: LIVE GRPC-WEB');
+          showToast(next ? 'MODE: SIMULATION' : 'MODE: LIVE CONNECT');
           return next;
         });
       }

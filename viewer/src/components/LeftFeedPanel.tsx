@@ -173,14 +173,10 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     maxPrependedPath,
     largestOrgName,
     largestOrgIpv4Count,
-    ipv4PrefixCount,
-    ipv6PrefixCount,
     lastAnomalyAddedAtMs,
     flappiestChangedAtMs,
   } = telemetry;
 
-  const totalPrefixes = ipv4PrefixCount + ipv6PrefixCount;
-  const ipv6SharePct = totalPrefixes > 0 ? (ipv6PrefixCount / totalPrefixes) * 100 : 0;
   const hasBackbone =
     upstreamTransits.length > 0 ||
     maxPrependedPath !== null ||
@@ -473,62 +469,49 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
               </div>
             )}
 
-            <div
-              className={`flex flex-col divide-y divide-[rgba(132,180,230,0.14)]${
-                upstreamTransits.length > 0 ? ' border-t hud-divider pt-[0.12rem]' : ''
-              }`}
-            >
-              {maxPrependedPath && (
-                <div className="py-[0.32rem]">
-                  <div className="flex items-baseline justify-between gap-[0.5rem]">
-                    <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
-                      Longest AS-Path Prepend
-                    </span>
-                    <span className="font-mono-num text-[0.74rem] font-bold text-[#ffda85] shrink-0">
-                      {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
-                    </span>
+            {(maxPrependedPath || (largestOrgName && largestOrgIpv4Count > 0n)) && (
+              <div
+                className={`flex flex-col divide-y divide-[rgba(132,180,230,0.14)]${
+                  upstreamTransits.length > 0 ? ' border-t hud-divider pt-[0.12rem]' : ''
+                }`}
+              >
+                {maxPrependedPath && (
+                  <div className="py-[0.32rem]">
+                    <div className="flex items-baseline justify-between gap-[0.5rem]">
+                      <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                        Longest AS-Path Prepend
+                      </span>
+                      <span className="font-mono-num text-[0.74rem] font-bold text-[#ffda85] shrink-0">
+                        {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
+                      </span>
+                    </div>
+                    <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.08rem]">
+                      AS{maxPrependedPath.asn}
+                      {maxPrependedPath.asName ? ` ${maxPrependedPath.asName}` : ''} ·{' '}
+                      <span className="font-mono-num text-[#9edfff]">
+                        {maxPrependedPath.prefix}
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.08rem]">
-                    AS{maxPrependedPath.asn}
-                    {maxPrependedPath.asName ? ` ${maxPrependedPath.asName}` : ''} ·{' '}
-                    <span className="font-mono-num text-[#9edfff]">{maxPrependedPath.prefix}</span>
-                  </div>
-                </div>
-              )}
+                )}
 
-              {largestOrgName && largestOrgIpv4Count > 0n && (
-                <div className="py-[0.32rem]">
-                  <div className="flex items-baseline justify-between gap-[0.5rem]">
-                    <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
-                      Largest IPv4 Holder
-                    </span>
-                    <span className="font-mono-num text-[0.74rem] font-bold text-[#6ce0ff] shrink-0">
-                      {formatShortNumber(largestOrgIpv4Count)} IPs
-                    </span>
+                {largestOrgName && largestOrgIpv4Count > 0n && (
+                  <div className="py-[0.32rem]">
+                    <div className="flex items-baseline justify-between gap-[0.5rem]">
+                      <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                        Largest IPv4 Holder
+                      </span>
+                      <span className="font-mono-num text-[0.74rem] font-bold text-[#6ce0ff] shrink-0">
+                        {formatShortNumber(largestOrgIpv4Count)} IPs
+                      </span>
+                    </div>
+                    <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.08rem]">
+                      {largestOrgName}
+                    </div>
                   </div>
-                  <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.08rem]">
-                    {largestOrgName}
-                  </div>
-                </div>
-              )}
-
-              {totalPrefixes > 0 && (
-                <div className="py-[0.32rem]">
-                  <div className="flex items-baseline justify-between gap-[0.5rem]">
-                    <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
-                      IPv6 Routing Table Share
-                    </span>
-                    <span className="font-mono-num text-[0.74rem] font-bold text-[#59ffc4] shrink-0">
-                      {ipv6SharePct.toFixed(1)}%
-                    </span>
-                  </div>
-                  <div className="font-mono-num text-[0.74rem] text-[#b6cae0] truncate mt-[0.08rem]">
-                    {formatShortNumber(ipv6PrefixCount)} IPv6 / {formatShortNumber(totalPrefixes)}{' '}
-                    total prefixes
-                  </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

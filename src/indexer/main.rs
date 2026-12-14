@@ -1,24 +1,14 @@
 use anyhow::Result;
+use buffa::{Message, MessageField};
 use chrono::Utc;
 use clap::Parser;
+use connectrpc::client::{ClientConfig, HttpClient};
 use std::path::{Path, PathBuf};
 use tokio::fs;
 
-pub mod livemap {
-    pub mod v1 {
-        tonic::include_proto!("livemap.v1");
-    }
-}
+connectrpc::include_generated!();
 
-pub mod summary {
-    pub mod v1 {
-        tonic::include_proto!("summary.v1");
-    }
-}
-
-use livemap::v1::live_map_service_client::LiveMapServiceClient;
-use livemap::v1::{GetRecentAlertsRequest, GetSummaryRequest};
-use prost::Message;
+use livemap::v1::{GetRecentAlertsRequest, GetSummaryRequest, LiveMapServiceClient};
 use summary::v1::{
     DaySummary, HistAlert, HistAlertLocation, HistClassificationCount, HistFlappiestNetwork,
     HistLeakDetail, HistTransitionSummary,
@@ -55,7 +45,7 @@ async fn flush_buffer(out_path: &Path, addr: &str) -> Result<()> {
     let summary_path = out_path.join("summary.pb");
     let mut day_summary = if summary_path.exists() {
         let data = fs::read(&summary_path).await?;
-        match DaySummary::decode(&*data) {
+        match DaySummary::decode_from_slice(&data) {
             Ok(ds) => ds,
             Err(e) => {
                 log::warn!(
@@ -64,49 +54,26 @@ async fn flush_buffer(out_path: &Path, addr: &str) -> Result<()> {
                 );
                 DaySummary {
                     date: Utc::now().timestamp(),
-                    unique_asns: 0,
-                    unique_prefixes: 0,
-                    ipv4_prefix_count: 0,
-                    ipv6_prefix_count: 0,
-                    ipv4_count: 0,
-                    rpki_valid_ipv4: 0,
-                    rpki_invalid_ipv4: 0,
-                    rpki_not_found_ipv4: 0,
-                    rpki_valid_ipv6: 0,
-                    rpki_invalid_ipv6: 0,
-                    rpki_not_found_ipv6: 0,
-                    flappiest_networks: vec![],
-                    top_alerts: vec![],
-                    classification_counts: vec![],
+                    ..Default::default()
                 }
             }
         }
     } else {
         DaySummary {
             date: Utc::now().timestamp(),
-            unique_asns: 0,
-            unique_prefixes: 0,
-            ipv4_prefix_count: 0,
-            ipv6_prefix_count: 0,
-            ipv4_count: 0,
-            rpki_valid_ipv4: 0,
-            rpki_invalid_ipv4: 0,
-            rpki_not_found_ipv4: 0,
-            rpki_valid_ipv6: 0,
-            rpki_invalid_ipv6: 0,
-            rpki_not_found_ipv6: 0,
-            flappiest_networks: vec![],
-            top_alerts: vec![],
-            classification_counts: vec![],
+            ..Default::default()
         }
     };
 
     log::info!("Connecting to LiveMap at {}...", addr);
-    let mut client = LiveMapServiceClient::connect(addr.to_string()).await?;
+    let uri: http::Uri = addr.parse()?;
+    let http = HttpClient::plaintext();
+    let config = ClientConfig::new(uri);
+    let client = LiveMapServiceClient::new(http, config);
 
     log::info!("Fetching GetSummary to update summary...");
-    if let Ok(resp) = client.get_summary(GetSummaryRequest {}).await {
-        let res = resp.into_inner();
+    if let Ok(resp) = client.get_summary(GetSummaryRequest::default()).await {
+        let res = resp.into_owned();
         day_summary.ipv4_prefix_count = res.ipv4_prefix_count;
         day_summary.ipv6_prefix_count = res.ipv6_prefix_count;
         day_summary.ipv4_count = res.ipv4_count;
@@ -123,7 +90,7 @@ async fn flush_buffer(out_path: &Path, addr: &str) -> Result<()> {
             .classification_counts
             .into_iter()
             .map(|c| HistClassificationCount {
-                classification: c.classification,
+                classification: c.classification.to_i32(),
                 count: c.count,
                 messages_per_second: c.messages_per_second,
                 asn_count: c.asn_count,
@@ -132,6 +99,7 @@ async fn flush_buffer(out_path: &Path, addr: &str) -> Result<()> {
                 ipv6_prefix_count: c.ipv6_prefix_count,
                 ipv4_count: c.ipv4_count,
                 total_count: c.total_count,
+                ..Default::default()
             })
             .collect();
 
@@ -144,28 +112,33 @@ async fn flush_buffer(out_path: &Path, addr: &str) -> Result<()> {
                 event_rate: f.event_rate,
                 flap_count: f.flap_count,
                 prefix: f.prefix,
+                ..Default::default()
             })
             .collect();
     }
 
     log::info!("Fetching GetRecentAlerts...");
-    if let Ok(resp) = client.get_recent_alerts(GetRecentAlertsRequest {}).await {
-        let res = resp.into_inner();
+    if let Ok(resp) = client
+        .get_recent_alerts(GetRecentAlertsRequest::default())
+        .await
+    {
+        let res = resp.into_owned();
         day_summary.top_alerts = res
             .alerts
             .into_iter()
             .map(|a| HistAlert {
-                alert_type: a.alert_type,
-                location: a.location.map(|l| HistAlertLocation {
+                alert_type: a.alert_type.to_i32(),
+                location: MessageField::from(a.location.into_option().map(|l| HistAlertLocation {
                     city: l.city,
                     country: l.country,
                     lat: l.lat,
                     lon: l.lon,
                     radius_km: l.radius_km,
-                }),
+                    ..Default::default()
+                })),
                 asn: a.asn,
                 country: a.country,
-                classification: a.classification,
+                classification: a.classification.to_i32(),
                 events_count: a.events_count,
                 delta: a.delta,
                 timestamp: a.timestamp,
@@ -184,29 +157,33 @@ async fn flush_buffer(out_path: &Path, addr: &str) -> Result<()> {
                         asn_name: t.as_name,
                         org: t.organization,
                         prefix: t.prefix,
-                        old_state: t.old_state,
-                        new_state: t.new_state,
+                        old_state: t.old_state.to_i32(),
+                        new_state: t.new_state.to_i32(),
                         ts: t.start_time,
-                        rpki_status: t.rpki_status,
+                        rpki_status: t.rpki_status.to_i32(),
                         incident_id: t.incident_id,
                         anomaly_details: t.anomaly_details,
-                        leak_detail: t.leak_detail.map(|ld| HistLeakDetail {
-                            leak_type: ld.leak_type.to_string(),
-                            leaker_asn: ld.leaker_asn,
-                            leaker_name: ld.leaker_as_name,
-                            victim_asn: ld.victim_asn,
-                            victim_name: ld.victim_as_name,
-                            leaker_rpki_status: ld.leaker_rpki_status,
-                            victim_rpki_status: ld.victim_rpki_status,
-                        }),
+                        leak_detail: MessageField::from(t.leak_detail.into_option().map(|ld| {
+                            HistLeakDetail {
+                                leak_type: ld.leak_type.to_string(),
+                                leaker_asn: ld.leaker_asn,
+                                leaker_name: ld.leaker_as_name,
+                                victim_asn: ld.victim_asn,
+                                victim_name: ld.victim_as_name,
+                                leaker_rpki_status: ld.leaker_rpki_status.to_i32(),
+                                victim_rpki_status: ld.victim_rpki_status.to_i32(),
+                                ..Default::default()
+                            }
+                        })),
+                        ..Default::default()
                     })
                     .collect(),
+                ..Default::default()
             })
             .collect();
     }
 
-    let mut out_data = Vec::new();
-    day_summary.encode(&mut out_data)?;
+    let out_data = day_summary.encode_to_vec();
     fs::write(summary_path, out_data).await?;
 
     Ok(())

@@ -209,6 +209,7 @@ async fn fetch_all_outages(
                             end_date: end,
                             ongoing,
                             linked_url: a.linked_url.unwrap_or_default(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -287,6 +288,7 @@ async fn fetch_all_outages(
                     end_date: end,
                     ongoing,
                     linked_url: String::new(),
+                    ..Default::default()
                 });
             }
         }

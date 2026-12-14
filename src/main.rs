@@ -43,26 +43,27 @@ use classifier::{
 use db::{ClassificationStats, Db};
 use map::Geolocation;
 
-pub mod livemap_proto {
-    tonic::include_proto!("livemap.v1");
-    pub const FILE_DESCRIPTOR_SET: &[u8] =
-        tonic::include_file_descriptor_set!("livemap_descriptor");
-}
+connectrpc::include_generated!();
 
-use http::{HeaderName, HeaderValue, Method};
-use livemap_proto::live_map_service_server::{
-    LiveMapService as LiveMap, LiveMapServiceServer as LiveMapServer,
+pub use livemap::v1 as livemap_proto;
+
+const FILE_DESCRIPTOR_SET: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/livemap_descriptor.bin"));
+
+use buffa::{EnumValue, MessageField};
+use connectrpc::{
+    ConnectError, RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream,
 };
+use http::{HeaderName, HeaderValue, Method};
 use livemap_proto::{
     AggregatedEvent, Alert, AlertType, Classification as ProtoClassification, ClassificationCount,
     GeoData as ProtoGeoData, GetCloudflareOutagesRequest, GetCloudflareOutagesResponse,
     GetRecentAlertsRequest, GetRecentAlertsResponse, GetSummaryRequest, GetSummaryResponse,
-    StateTransition, StreamAlertsRequest, StreamAlertsResponse, StreamStateTransitionsRequest,
+    LiveMapService as LiveMapTrait, LiveMapServiceExt, RPKIStatus, StateTransition,
+    StreamAlertsRequest, StreamAlertsResponse, StreamStateTransitionsRequest,
     StreamStateTransitionsResponse, SubscribeEventsRequest, SubscribeEventsResponse,
 };
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Request, Response, Status, transport::Server};
-use tonic_web::GrpcWebLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 const EXCLUDED_ASNS: &[u32] = &[749, 8003, 12654, 6447, 398324, 398722, 398705, 22168, 10439];
@@ -117,11 +118,11 @@ struct Checkpoint {
 
 #[allow(clippy::type_complexity)]
 struct AppState {
-    subscribers: RwLock<Vec<mpsc::Sender<Result<SubscribeEventsResponse, Status>>>>,
-    alert_subscribers: RwLock<Vec<mpsc::Sender<Result<StreamAlertsResponse, Status>>>>,
+    subscribers: RwLock<Vec<mpsc::Sender<Result<SubscribeEventsResponse, ConnectError>>>>,
+    alert_subscribers: RwLock<Vec<mpsc::Sender<Result<StreamAlertsResponse, ConnectError>>>>,
     transition_subscribers: RwLock<
         Vec<(
-            mpsc::Sender<Result<StreamStateTransitionsResponse, Status>>,
+            mpsc::Sender<Result<StreamStateTransitionsResponse, ConnectError>>,
             HashSet<ClassificationType>,
         )>,
     >,
@@ -157,49 +158,48 @@ struct AppState {
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
 }
 
-struct LiveMapService {
+struct LiveMapServiceImpl {
     state: Arc<AppState>,
     classifier: Arc<Classifier>,
 }
 
-#[tonic::async_trait]
-impl LiveMap for LiveMapService {
-    type SubscribeEventsStream = ReceiverStream<Result<SubscribeEventsResponse, Status>>;
-    type StreamStateTransitionsStream =
-        ReceiverStream<Result<StreamStateTransitionsResponse, Status>>;
-
-    type StreamAlertsStream = ReceiverStream<Result<StreamAlertsResponse, Status>>;
-
+#[allow(refining_impl_trait)]
+impl LiveMapTrait for LiveMapServiceImpl {
     async fn stream_alerts(
         &self,
-        _req: Request<StreamAlertsRequest>,
-    ) -> Result<Response<Self::StreamAlertsStream>, Status> {
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, StreamAlertsRequest>,
+    ) -> ServiceResult<ServiceStream<StreamAlertsResponse>> {
         let (tx, rx) = mpsc::channel(100);
         self.state.alert_subscribers.write().push(tx);
-        Ok(Response::new(ReceiverStream::new(rx)))
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
 
     async fn subscribe_events(
         &self,
-        _req: Request<SubscribeEventsRequest>,
-    ) -> Result<Response<Self::SubscribeEventsStream>, Status> {
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, SubscribeEventsRequest>,
+    ) -> ServiceResult<ServiceStream<SubscribeEventsResponse>> {
         let (tx, rx) = mpsc::channel(100);
         self.state.subscribers.write().push(tx);
-        Ok(Response::new(ReceiverStream::new(rx)))
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
+
     async fn stream_state_transitions(
         &self,
-        req: Request<StreamStateTransitionsRequest>,
-    ) -> Result<Response<Self::StreamStateTransitionsStream>, Status> {
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, StreamStateTransitionsRequest>,
+    ) -> ServiceResult<ServiceStream<StreamStateTransitionsResponse>> {
         let (tx, rx) = mpsc::channel(100);
         let target_states: HashSet<ClassificationType> = req
-            .into_inner()
+            .to_owned_message()
             .target_states
             .into_iter()
             .filter_map(|v| {
+                let raw = v.to_i32();
                 for i in 0..10 {
                     let ct = ClassificationType::from_i32(i);
-                    if map_classification(ct) as i32 == v {
+                    if map_classification(ct) as i32 == raw {
                         return Some(ct);
                     }
                 }
@@ -210,26 +210,32 @@ impl LiveMap for LiveMapService {
             .transition_subscribers
             .write()
             .push((tx, target_states));
-        Ok(Response::new(ReceiverStream::new(rx)))
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
+
     async fn get_recent_alerts(
         &self,
-        _req: Request<GetRecentAlertsRequest>,
-    ) -> Result<Response<GetRecentAlertsResponse>, Status> {
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, GetRecentAlertsRequest>,
+    ) -> ServiceResult<GetRecentAlertsResponse> {
         let alerts = self
             .classifier
             .state_db
             .as_ref()
             .map(|db: &Arc<Db>| db.get_recent_alerts())
             .unwrap_or_default();
-        Ok(Response::new(GetRecentAlertsResponse { alerts }))
+        Ok(Response::new(GetRecentAlertsResponse {
+            alerts,
+            ..Default::default()
+        }))
     }
 
     async fn get_flappiest_networks(
         &self,
-        req: Request<livemap_proto::GetFlappiestNetworksRequest>,
-    ) -> Result<Response<livemap_proto::GetFlappiestNetworksResponse>, Status> {
-        let limit = req.into_inner().limit.clamp(1, 100);
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, livemap_proto::GetFlappiestNetworksRequest>,
+    ) -> ServiceResult<livemap_proto::GetFlappiestNetworksResponse> {
+        let limit = req.limit.clamp(1, 100);
         let flappiest = self
             .classifier
             .state_db
@@ -245,30 +251,35 @@ impl LiveMap for LiveMapService {
                 event_rate: 0.0,
                 flap_count: f.flap_count,
                 prefix: String::new(),
+                ..Default::default()
             });
         }
 
         Ok(Response::new(livemap_proto::GetFlappiestNetworksResponse {
             flappiest_networks: stats,
+            ..Default::default()
         }))
     }
 
     async fn get_cloudflare_outages(
         &self,
-        _req: Request<GetCloudflareOutagesRequest>,
-    ) -> Result<Response<GetCloudflareOutagesResponse>, Status> {
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, GetCloudflareOutagesRequest>,
+    ) -> ServiceResult<GetCloudflareOutagesResponse> {
         let guard = self.state.cloudflare_cache.read();
         Ok(Response::new(GetCloudflareOutagesResponse {
             outages: guard.outages.clone(),
             configured: guard.configured,
             updated_at: guard.updated_at,
+            ..Default::default()
         }))
     }
 
     async fn get_summary(
         &self,
-        _req: Request<GetSummaryRequest>,
-    ) -> Result<Response<GetSummaryResponse>, Status> {
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, GetSummaryRequest>,
+    ) -> ServiceResult<GetSummaryResponse> {
         let now = Utc::now().timestamp();
         let start_ts = self.state.ingestion_start_ts;
         let db_stats = self.state.cached_class_db_stats.read();
@@ -314,6 +325,7 @@ impl LiveMap for LiveMapService {
                 ipv6_prefix_count: v6_p_count,
                 ipv4_count: final_ipv4_count,
                 total_count,
+                ..Default::default()
             });
         }
         let largest_org_name = self.state.top_largest_org_name.read().clone();
@@ -344,7 +356,7 @@ impl LiveMap for LiveMapService {
             max_lag_seconds: self.state.max_lag.load(Ordering::Relaxed) as u32,
             loading_historical: self.state.loading_historical.load(Ordering::Relaxed),
             event_composition: Vec::new(),
-            last_rpki_status: 0,
+            last_rpki_status: EnumValue::from(RPKIStatus::Unspecified),
             flappiest_network_stats: self.state.top_flappiest_networks.read().clone(),
             largest_org_name,
             largest_org_ipv4_count,
@@ -355,16 +367,20 @@ impl LiveMap for LiveMapService {
             rpki_invalid_ipv6: self.state.top_rpki_invalid_ipv6.load(Ordering::Relaxed),
             rpki_not_found_ipv6: self.state.top_rpki_not_found_ipv6.load(Ordering::Relaxed),
             top_volatile_countries: self.state.top_volatile_countries.read().clone(),
-            max_prepended_path: self.classifier.max_prepended_path.read().as_ref().map(|p| {
-                livemap_proto::PrependingStats {
-                    asn: p.asn,
-                    as_name: self.classifier.get_as_name(p.asn).unwrap_or_default(),
-                    prefix: p.prefix.clone(),
-                    path_length: p.path_length,
-                    prepend_count: p.prepend_count,
-                }
-            }),
+            max_prepended_path: MessageField::from(
+                self.classifier.max_prepended_path.read().as_ref().map(|p| {
+                    livemap_proto::PrependingStats {
+                        asn: p.asn,
+                        as_name: self.classifier.get_as_name(p.asn).unwrap_or_default(),
+                        prefix: p.prefix.clone(),
+                        path_length: p.path_length,
+                        prepend_count: p.prepend_count,
+                        ..Default::default()
+                    }
+                }),
+            ),
             top_upstream_transits: self.state.top_upstream_transits.read().clone(),
+            ..Default::default()
         }))
     }
 }
@@ -855,9 +871,10 @@ fn entry_to_transition(e: &WindowEntry, class: ClassificationType) -> StateTrans
         prefix: (*e.prefix).clone(),
         asn: e.asn,
         as_name: (*e.as_name).clone(),
-        geo: Some(ProtoGeoData {
+        geo: MessageField::some(ProtoGeoData {
             lat: e.lat,
             lon: e.lon,
+            ..Default::default()
         }),
         city: e.city.as_ref().map(|s| (**s).clone()).unwrap_or_default(),
         country: e
@@ -869,37 +886,125 @@ fn entry_to_transition(e: &WindowEntry, class: ClassificationType) -> StateTrans
         old_state: map_classification(ClassificationType::None).into(),
         start_time: e.ts,
         end_time: e.ts,
-        leak_detail: None,
+        leak_detail: MessageField::none(),
         organization: e
             .org_name
             .as_ref()
             .map(|s| (**s).clone())
             .unwrap_or_default(),
         anomaly_details: String::new(),
-        rpki_status: 0, // rpki_status is not stored in WindowEntry
+        rpki_status: EnumValue::from(RPKIStatus::Unspecified), // rpki_status is not stored in WindowEntry
+        ..Default::default()
     }
 }
 
 fn get_alert_key(alert: &Alert) -> String {
-    let target = match AlertType::try_from(alert.alert_type) {
-        Ok(AlertType::ByLocation) => {
-            if let Some(loc) = &alert.location {
+    let target = match alert.alert_type.as_known() {
+        Some(AlertType::ByLocation) => {
+            if let Some(loc) = alert.location.as_option() {
                 format!("{:.1}:{:.1}", loc.lat, loc.lon)
             } else {
                 "unknown".to_string()
             }
         }
-        Ok(AlertType::ByAsn) => alert.asn.to_string(),
-        Ok(AlertType::ByCountry) => alert.country.clone(),
-        Ok(AlertType::ByOrganization) => alert.organization.clone(),
+        Some(AlertType::ByAsn) => alert.asn.to_string(),
+        Some(AlertType::ByCountry) => alert.country.clone(),
+        Some(AlertType::ByOrganization) => alert.organization.clone(),
         _ => "unknown".to_string(),
     };
     // Use a 4-hour window for de-duplication
     let window = alert.timestamp / (4 * 3600);
     format!(
         "{}:{}:{}:{}",
-        alert.alert_type, alert.classification, target, window
+        alert.alert_type.to_i32(),
+        alert.classification.to_i32(),
+        target,
+        window
     )
+}
+
+fn select_dominant_location(
+    entries: &[Arc<WindowEntry>],
+    forced_country: Option<&str>,
+) -> livemap_proto::AlertLocation {
+    let mut city_clusters: HashMap<(&str, &str), (usize, f64, f64)> = HashMap::new();
+    let mut geo_clusters: HashMap<(i32, i32), (usize, f64, f64, &str)> = HashMap::new();
+    let mut country_counts: HashMap<&str, usize> = HashMap::new();
+
+    for e in entries {
+        let country = forced_country.unwrap_or_else(|| e.country.as_deref().map_or("", |s| s));
+        if !country.is_empty() {
+            *country_counts.entry(country).or_insert(0) += 1;
+        }
+        let has_coords = e.lat != 0.0 || e.lon != 0.0;
+        if !has_coords {
+            continue;
+        }
+        if let Some(city) = e.city.as_deref().filter(|c| !c.is_empty()) {
+            let entry = city_clusters
+                .entry((city, country))
+                .or_insert((0, 0.0, 0.0));
+            entry.0 += 1;
+            entry.1 += e.lat as f64;
+            entry.2 += e.lon as f64;
+        }
+        let bucket = ((e.lat * 2.0).round() as i32, (e.lon * 2.0).round() as i32);
+        let geo = geo_clusters.entry(bucket).or_insert((0, 0.0, 0.0, country));
+        geo.0 += 1;
+        geo.1 += e.lat as f64;
+        geo.2 += e.lon as f64;
+        if geo.3.is_empty() && !country.is_empty() {
+            geo.3 = country;
+        }
+    }
+
+    if let Some(((city, country), (count, sum_lat, sum_lon))) =
+        city_clusters
+            .into_iter()
+            .max_by(|((c1, co1), (n1, _, _)), ((c2, co2), (n2, _, _))| {
+                n1.cmp(n2)
+                    .then_with(|| c2.cmp(c1))
+                    .then_with(|| co2.cmp(co1))
+            })
+    {
+        return livemap_proto::AlertLocation {
+            city: city.to_string(),
+            country: country.to_string(),
+            lat: (sum_lat / count as f64) as f32,
+            lon: (sum_lon / count as f64) as f32,
+            radius_km: 0.0,
+            ..Default::default()
+        };
+    }
+
+    if let Some((_, (count, sum_lat, sum_lon, country))) =
+        geo_clusters.into_iter().max_by_key(|&(_, (n, _, _, _))| n)
+    {
+        return livemap_proto::AlertLocation {
+            city: String::new(),
+            country: country.to_string(),
+            lat: (sum_lat / count as f64) as f32,
+            lon: (sum_lon / count as f64) as f32,
+            radius_km: 0.0,
+            ..Default::default()
+        };
+    }
+
+    let top_country = forced_country.unwrap_or_else(|| {
+        country_counts
+            .into_iter()
+            .max_by_key(|&(_, c)| c)
+            .map(|(c, _)| c)
+            .unwrap_or("")
+    });
+    livemap_proto::AlertLocation {
+        city: String::new(),
+        country: top_country.to_string(),
+        lat: 0.0,
+        lon: 0.0,
+        radius_km: 0.0,
+        ..Default::default()
+    }
 }
 
 fn compute_alert_spike(total_count: usize, count_recent: i32) -> (i32, f32) {
@@ -932,6 +1037,56 @@ fn aggregate_alert_ipv4(unique_prefixes: &HashSet<&str>) -> u64 {
         .iter()
         .map(|n| 1u64 << (32 - n.prefix_len()))
         .sum()
+}
+
+fn build_rpc_app(
+    service: Arc<LiveMapServiceImpl>,
+    cors_origin: &str,
+) -> Result<axum::Router, Box<dyn std::error::Error>> {
+    let reflector =
+        connectrpc_reflection::Reflector::from_descriptor_set_bytes(FILE_DESCRIPTOR_SET)?;
+    let rpc_router = connectrpc_reflection::install(connectrpc::Router::new(), reflector);
+    let rpc_router = service.register(rpc_router);
+
+    let allow_origin = if cors_origin == "*" {
+        AllowOrigin::any()
+    } else {
+        AllowOrigin::exact(
+            cors_origin
+                .parse::<HeaderValue>()
+                .expect("Failed to parse --cors-origin header value"),
+        )
+    };
+
+    let cors = CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            http::header::CONTENT_TYPE,
+            http::header::ACCEPT,
+            HeaderName::from_static("connect-protocol-version"),
+            HeaderName::from_static("connect-timeout-ms"),
+            HeaderName::from_static("connect-content-encoding"),
+            HeaderName::from_static("connect-accept-encoding"),
+            HeaderName::from_static("x-grpc-web"),
+            HeaderName::from_static("x-user-agent"),
+            HeaderName::from_static("grpc-timeout"),
+            HeaderName::from_static("grpc-encoding"),
+            HeaderName::from_static("grpc-accept-encoding"),
+        ])
+        .expose_headers([
+            HeaderName::from_static("connect-protocol-version"),
+            HeaderName::from_static("connect-content-encoding"),
+            HeaderName::from_static("grpc-status"),
+            HeaderName::from_static("grpc-message"),
+            HeaderName::from_static("grpc-status-details-bin"),
+            HeaderName::from_static("grpc-encoding"),
+            HeaderName::from_static("x-grpc-web"),
+        ]);
+
+    Ok(axum::Router::new()
+        .fallback_service(rpc_router.into_axum_service())
+        .layer(cors))
 }
 
 #[tokio::main(worker_threads = 4)]
@@ -1390,6 +1545,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         event_rate: f.event_rate,
                         flap_count: f.flap_count,
                         prefix: f.prefix,
+                        ..Default::default()
                     });
                 }
                 *s_stats.top_flappiest_networks.write() = new_flappiest;
@@ -1453,6 +1609,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             as_name,
                             route_count: count.min(u32::MAX as u64) as u32,
                             percentage: (count as f32 / total_transit_routes as f32) * 100.0,
+                            ..Default::default()
                         }
                     })
                     .collect();
@@ -1491,6 +1648,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         event_count: anom_count,
                         percentage: pct,
                         total_count,
+                        ..Default::default()
                     });
                 }
             }
@@ -1888,12 +2046,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emitted_alerts_clone.insert(alert_key, now_tick);
                         alerts.push(Alert {
                             alert_type: AlertType::ByLocation.into(),
-                            location: Some(livemap_proto::AlertLocation {
+                            location: MessageField::some(livemap_proto::AlertLocation {
                                 city: top_city.to_string(),
                                 country: top_country.to_string(),
                                 lat: lat_q as f32 / 10.0,
                                 lon: lon_q as f32 / 10.0,
                                 radius_km: 11.0,
+                                ..Default::default()
                             }),
                             asn: 0,
                             country: String::new(),
@@ -1914,6 +2073,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .take(5)
                                 .map(|e| entry_to_transition(e, class))
                                 .collect(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -1924,11 +2084,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::collections::HashSet::new();
                     let mut ipv6_prefixes = 0u32;
                     let mut as_name: &str = "";
-                    let mut city_counts: std::collections::HashMap<&str, usize> =
-                        std::collections::HashMap::new();
-                    let mut country_counts: std::collections::HashMap<&str, usize> =
-                        std::collections::HashMap::new();
-                    let (mut total_lat, mut total_lon, mut latlon_count) = (0.0, 0.0, 0);
 
                     let mut count_recent = 0;
                     let mut recent_prefixes: std::collections::HashSet<&str> =
@@ -1944,17 +2099,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if !e.as_name.is_empty() {
                             as_name = e.as_name.as_str();
                         }
-                        if let Some(ref c) = e.city {
-                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
-                        }
-                        if let Some(ref c) = e.country {
-                            *country_counts.entry(c.as_str()).or_insert(0) += 1;
-                        }
-                        if e.lat != 0.0 || e.lon != 0.0 {
-                            total_lat += e.lat;
-                            total_lon += e.lon;
-                            latlon_count += 1;
-                        }
                     }
                     let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
                     let count = v.len() as u32;
@@ -1965,16 +2109,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             anomaly_score += ph.z_score(now_tick);
                         }
                     }
-                    let top_city = city_counts
-                        .into_iter()
-                        .max_by_key(|&(_, c)| c)
-                        .map(|(c, _)| c)
-                        .unwrap_or("");
-                    let top_country = country_counts
-                        .into_iter()
-                        .max_by_key(|&(_, c)| c)
-                        .map(|(c, _)| c)
-                        .unwrap_or("");
 
                     let alert_key = format!("asn:{}:{}", asn, class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
@@ -1986,21 +2120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emitted_alerts_clone.insert(alert_key, now_tick);
                         alerts.push(Alert {
                             alert_type: AlertType::ByAsn.into(),
-                            location: Some(livemap_proto::AlertLocation {
-                                city: top_city.to_string(),
-                                country: top_country.to_string(),
-                                lat: if latlon_count > 0 {
-                                    total_lat / latlon_count as f32
-                                } else {
-                                    0.0
-                                },
-                                lon: if latlon_count > 0 {
-                                    total_lon / latlon_count as f32
-                                } else {
-                                    0.0
-                                },
-                                radius_km: 0.0,
-                            }),
+                            location: MessageField::some(select_dominant_location(v, None)),
                             asn,
                             country: String::new(),
                             classification: map_classification(class).into(),
@@ -2020,6 +2140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .take(5)
                                 .map(|e| entry_to_transition(e, class))
                                 .collect(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -2030,9 +2151,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
                     let mut ipv6_prefixes = 0u32;
-                    let mut city_counts: std::collections::HashMap<&str, usize> =
-                        std::collections::HashMap::new();
-                    let (mut total_lat, mut total_lon, mut latlon_count) = (0.0, 0.0, 0);
 
                     let mut count_recent = 0;
                     let mut recent_prefixes: std::collections::HashSet<&str> =
@@ -2046,14 +2164,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             count_recent += 1;
                             recent_prefixes.insert(e.prefix.as_str());
                         }
-                        if let Some(ref c) = e.city {
-                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
-                        }
-                        if e.lat != 0.0 || e.lon != 0.0 {
-                            total_lat += e.lat;
-                            total_lon += e.lon;
-                            latlon_count += 1;
-                        }
                     }
                     let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
                     let count = v.len() as u32;
@@ -2064,11 +2174,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             anomaly_score += ph.z_score(now_tick);
                         }
                     }
-                    let top_city = city_counts
-                        .into_iter()
-                        .max_by_key(|&(_, c)| c)
-                        .map(|(c, _)| c)
-                        .unwrap_or("");
 
                     let alert_key = format!("country:{}:{}", country, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
@@ -2080,21 +2185,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emitted_alerts_clone.insert(alert_key, now_tick);
                         alerts.push(Alert {
                             alert_type: AlertType::ByCountry.into(),
-                            location: Some(livemap_proto::AlertLocation {
-                                city: top_city.to_string(),
-                                country: country.clone(),
-                                lat: if latlon_count > 0 {
-                                    total_lat / latlon_count as f32
-                                } else {
-                                    0.0
-                                },
-                                lon: if latlon_count > 0 {
-                                    total_lon / latlon_count as f32
-                                } else {
-                                    0.0
-                                },
-                                radius_km: 0.0,
-                            }),
+                            location: MessageField::some(select_dominant_location(
+                                v,
+                                Some(country.as_str()),
+                            )),
                             asn: 0,
                             country: country.clone(),
                             classification: map_classification(*class).into(),
@@ -2114,6 +2208,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .take(5)
                                 .map(|e| entry_to_transition(e, *class))
                                 .collect(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -2124,11 +2219,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::collections::HashSet::new();
                     let mut unique_asns = std::collections::HashSet::new();
                     let mut ipv6_prefixes = 0u32;
-                    let mut city_counts: std::collections::HashMap<&str, usize> =
-                        std::collections::HashMap::new();
-                    let mut country_counts: std::collections::HashMap<&str, usize> =
-                        std::collections::HashMap::new();
-                    let (mut total_lat, mut total_lon, mut latlon_count) = (0.0, 0.0, 0);
 
                     let mut count_recent = 0;
                     let mut recent_prefixes: std::collections::HashSet<&str> =
@@ -2142,17 +2232,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             count_recent += 1;
                             recent_prefixes.insert(e.prefix.as_str());
                         }
-                        if let Some(ref c) = e.city {
-                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
-                        }
-                        if let Some(ref c) = e.country {
-                            *country_counts.entry(c.as_str()).or_insert(0) += 1;
-                        }
-                        if e.lat != 0.0 || e.lon != 0.0 {
-                            total_lat += e.lat;
-                            total_lon += e.lon;
-                            latlon_count += 1;
-                        }
                     }
                     let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
                     let count = v.len() as u32;
@@ -2163,16 +2242,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             anomaly_score += ph.z_score(now_tick);
                         }
                     }
-                    let top_city = city_counts
-                        .into_iter()
-                        .max_by_key(|&(_, c)| c)
-                        .map(|(c, _)| c)
-                        .unwrap_or("");
-                    let top_country = country_counts
-                        .into_iter()
-                        .max_by_key(|&(_, c)| c)
-                        .map(|(c, _)| c)
-                        .unwrap_or("");
 
                     let alert_key = format!("org:{}:{}", org, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
@@ -2184,21 +2253,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emitted_alerts_clone.insert(alert_key, now_tick);
                         alerts.push(Alert {
                             alert_type: AlertType::ByOrganization.into(),
-                            location: Some(livemap_proto::AlertLocation {
-                                city: top_city.to_string(),
-                                country: top_country.to_string(),
-                                lat: if latlon_count > 0 {
-                                    total_lat / latlon_count as f32
-                                } else {
-                                    0.0
-                                },
-                                lon: if latlon_count > 0 {
-                                    total_lon / latlon_count as f32
-                                } else {
-                                    0.0
-                                },
-                                radius_km: 0.0,
-                            }),
+                            location: MessageField::some(select_dominant_location(v, None)),
                             asn: 0,
                             country: String::new(),
                             classification: map_classification(*class).into(),
@@ -2218,6 +2273,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .take(5)
                                 .map(|e| entry_to_transition(e, *class))
                                 .collect(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -2247,7 +2303,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let mut filtered_alerts = Vec::new();
                 for alert in alerts {
-                    match livemap_proto::AlertType::try_from(alert.alert_type).ok() {
+                    match alert.alert_type.as_known() {
                         None | Some(livemap_proto::AlertType::Unspecified) => {}
                         Some(livemap_proto::AlertType::ByLocation) => {
                             if loc_count < 2 {
@@ -2286,7 +2342,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for alert in filtered_alerts {
                         alert_subs.retain(|sub| {
                             sub.try_send(Ok(StreamAlertsResponse {
-                                alert: Some(alert.clone()),
+                                alert: MessageField::some(alert.clone()),
+                                ..Default::default()
                             }))
                             .is_ok()
                         });
@@ -2453,9 +2510,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     prefix: pending.prefix.clone(),
                                     asn: pending.asn,
                                     as_name: cur_as_name,
-                                    geo: Some(ProtoGeoData {
+                                    geo: MessageField::some(ProtoGeoData {
                                         lat: pending.lat,
                                         lon: pending.lon,
+                                        ..Default::default()
                                     }),
                                     city: pending.city.clone().unwrap_or_default(),
                                     country: pending.country.clone().unwrap_or_default(),
@@ -2471,7 +2529,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     } else {
                                         0
                                     },
-                                    leak_detail: pending.leak_detail.as_ref().map(|ld| {
+                                    leak_detail: MessageField::from(pending.leak_detail.as_ref().map(|ld| {
                                         let leaker_name = local_as_names
                                             .entry(ld.leaker_asn)
                                             .or_insert_with(|| {
@@ -2494,10 +2552,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             victim_asn: ld.victim_asn,
                                             leaker_as_name: leaker_name,
                                             victim_as_name: victim_name,
-                                            leaker_rpki_status: ld.leaker_rpki_status,
-                                            victim_rpki_status: ld.victim_rpki_status,
+                                            leaker_rpki_status: EnumValue::from(
+                                                ld.leaker_rpki_status,
+                                            ),
+                                            victim_rpki_status: EnumValue::from(
+                                                ld.victim_rpki_status,
+                                            ),
+                                            ..Default::default()
                                         }
-                                    }),
+                                    })),
                                     organization: local_as_orgs
                                         .entry(pending.asn)
                                         .or_insert_with(|| c_ingest.get_as_org(pending.asn))
@@ -2510,7 +2573,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             serde_json::to_string(a).unwrap_or_default()
                                         })
                                         .unwrap_or_default(),
-                                    rpki_status: 0,
+                                    rpki_status: EnumValue::from(RPKIStatus::Unspecified),
+                                    ..Default::default()
                                 });
                             }
                         }
@@ -2529,8 +2593,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let mut subs = s_ingest.transition_subscribers.write();
                         subs.retain(|(sub, target)| {
                             for t in &transitions {
-                                let (c, old) = (ClassificationType::from_i32(t.new_state), ClassificationType::from_i32(t.old_state));
-                                if (target.is_empty() || target.contains(&c) || target.contains(&old)) && sub.try_send(Ok(livemap_proto::StreamStateTransitionsResponse { transition: Some(t.clone()) })).is_err() { return false; }
+                                let (c, old) = (
+                                    ClassificationType::from_i32(t.new_state.to_i32()),
+                                    ClassificationType::from_i32(t.old_state.to_i32()),
+                                );
+                                if (target.is_empty() || target.contains(&c) || target.contains(&old))
+                                    && sub
+                                        .try_send(Ok(
+                                            livemap_proto::StreamStateTransitionsResponse {
+                                                transition: MessageField::some(t.clone()),
+                                                ..Default::default()
+                                            },
+                                        ))
+                                        .is_err()
+                                {
+                                    return false;
+                                }
                             }
                             true
                         });
@@ -2542,54 +2620,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     if !aggregate_buffer.is_empty() {
                         let events = aggregate_buffer.drain().map(|(k, count)| AggregatedEvent {
-                            geo: Some(ProtoGeoData {
+                            geo: MessageField::some(ProtoGeoData {
                                 lat: k.lat_q as f32 / 10.0,
-                                lon: k.lon_q as f32 / 10.0
+                                lon: k.lon_q as f32 / 10.0,
+                                ..Default::default()
                             }),
                             classification: map_classification(k.classification).into(),
-                            count
+                            count,
+                            ..Default::default()
                         }).collect();
-                        let resp = SubscribeEventsResponse { events }; let mut subs = s_ingest.subscribers.write();
+                        let resp = SubscribeEventsResponse {
+                            events,
+                            ..Default::default()
+                        };
+                        let mut subs = s_ingest.subscribers.write();
                         subs.retain(|sub| sub.try_send(Ok(resp.clone())).is_ok());
                     }
                 }
             }
         }
     });
-    let addr = args.listen.parse().expect("Failed to parse listen address");
-    let reflection_service = tonic_reflection::server::Builder::configure()
-        .register_encoded_file_descriptor_set(livemap_proto::FILE_DESCRIPTOR_SET)
-        .build_v1()?;
-
-    let allow_origin = if args.cors_origin == "*" {
-        AllowOrigin::any()
-    } else {
-        AllowOrigin::exact(
-            args.cors_origin
-                .parse::<HeaderValue>()
-                .expect("Failed to parse --cors-origin header value"),
-        )
-    };
-
-    let cors = CorsLayer::new()
-        .allow_origin(allow_origin)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers([
-            http::header::CONTENT_TYPE,
-            http::header::ACCEPT,
-            HeaderName::from_static("x-grpc-web"),
-            HeaderName::from_static("x-user-agent"),
-            HeaderName::from_static("grpc-timeout"),
-            HeaderName::from_static("grpc-encoding"),
-            HeaderName::from_static("grpc-accept-encoding"),
-        ])
-        .expose_headers([
-            HeaderName::from_static("grpc-status"),
-            HeaderName::from_static("grpc-message"),
-            HeaderName::from_static("grpc-status-details-bin"),
-            HeaderName::from_static("grpc-encoding"),
-            HeaderName::from_static("x-grpc-web"),
-        ]);
+    let addr: std::net::SocketAddr = args.listen.parse().expect("Failed to parse listen address");
+    let app = build_rpc_app(
+        Arc::new(LiveMapServiceImpl {
+            state: app_state,
+            classifier: classifier.clone(),
+        }),
+        &args.cors_origin,
+    )?;
 
     let shutdown_signal = async {
         let ctrl_c = async {
@@ -2615,18 +2673,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Shutdown signal received, stopping server...");
     };
 
-    info!("Starting gRPC + gRPC-Web server on {}", addr);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+
+    info!("Starting Connect + gRPC + gRPC-Web server on {}", addr);
     info!("Startup took {}ms", start_instant.elapsed().as_millis());
-    Server::builder()
-        .accept_http1(true)
-        .layer(cors)
-        .layer(GrpcWebLayer::new())
-        .add_service(reflection_service)
-        .add_service(LiveMapServer::new(LiveMapService {
-            state: app_state,
-            classifier: classifier.clone(),
-        }))
-        .serve_with_shutdown(addr, shutdown_signal)
+    connectrpc::axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal)
         .await?;
 
     info!("Checkpointing SQLite WAL and flushing sled before exit...");
@@ -2719,5 +2771,234 @@ mod alert_helper_tests {
         // Large communities ending in :666 never match
         assert!(!has_ddos_community(Some(&large_666), v4_32));
         assert!(!has_ddos_community(Some(&large_666), v6_128));
+    }
+
+    #[test]
+    fn test_select_dominant_location_avoids_transatlantic_midpoint() {
+        let make_entry = |city: Option<&str>, country: &str, lat: f32, lon: f32| {
+            Arc::new(WindowEntry {
+                ts: 1_700_000_000,
+                prefix: Arc::new("198.51.100.0/24".to_string()),
+                ipv4_ips: 256,
+                is_ipv6: false,
+                city: city.map(|c| Arc::new(c.to_string())),
+                country: Some(Arc::new(country.to_string())),
+                asn: 16276,
+                as_name: Arc::new("OVH".to_string()),
+                org_name: Some(Arc::new("OVH SAS".to_string())),
+                lat,
+                lon,
+            })
+        };
+
+        // 3 events in Montreal, 2 in Roubaix, 1 in Frankfurt: previously averaged into the North Atlantic
+        let entries = vec![
+            make_entry(Some("Montreal"), "CA", 45.5017, -73.5673),
+            make_entry(Some("Montreal"), "CA", 45.5017, -73.5673),
+            make_entry(Some("Montreal"), "CA", 45.5017, -73.5673),
+            make_entry(Some("Roubaix"), "FR", 50.6927, 3.1778),
+            make_entry(Some("Roubaix"), "FR", 50.6927, 3.1778),
+            make_entry(Some("Frankfurt"), "DE", 50.1109, 8.6821),
+        ];
+
+        let loc = select_dominant_location(&entries, None);
+        assert_eq!(loc.city, "Montreal");
+        assert_eq!(loc.country, "CA");
+        assert!((loc.lat - 45.5017).abs() < 0.01);
+        assert!((loc.lon - (-73.5673)).abs() < 0.01);
+
+        // Unnamed entries also cluster instead of averaging across oceans
+        let unnamed = vec![
+            make_entry(None, "CA", 45.5, -73.6),
+            make_entry(None, "CA", 45.5, -73.6),
+            make_entry(None, "FR", 48.8, 2.3),
+        ];
+        let geo_loc = select_dominant_location(&unnamed, None);
+        assert_eq!(geo_loc.city, "");
+        assert_eq!(geo_loc.country, "CA");
+        assert!((geo_loc.lat - 45.5).abs() < 0.01);
+        assert!((geo_loc.lon - (-73.6)).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod connect_rpc_tests {
+    use super::*;
+    use connectrpc::client::{ClientConfig as ConnectClientConfig, HttpClient};
+    use livemap_proto::LiveMapServiceClient;
+
+    fn make_test_state() -> (Arc<AppState>, Arc<Classifier>) {
+        let (tx, _rx) = mpsc::channel(16);
+        let state = Arc::new(AppState {
+            subscribers: RwLock::new(Vec::new()),
+            alert_subscribers: RwLock::new(Vec::new()),
+            transition_subscribers: RwLock::new(Vec::new()),
+            global_stats: CumulativeStats::default(),
+            ris_live_stats: CumulativeStats::default(),
+            routeviews_stats: CumulativeStats::default(),
+            beacon_stats: CumulativeStats::default(),
+            research_stats: CumulativeStats::default(),
+            class_stats: HashMap::new(),
+            input_tx: tx,
+            max_lag: AtomicU64::new(3),
+            ingestion_start_ts: Utc::now().timestamp(),
+            cached_global_asn_count: AtomicU64::new(42),
+            cached_global_prefix_count: AtomicU64::new(100),
+            cached_global_ipv4_prefix_count: AtomicU64::new(80),
+            cached_global_ipv6_prefix_count: AtomicU64::new(20),
+            cached_global_ipv4_count: AtomicU64::new(20480),
+            cached_class_db_stats: RwLock::new(HashMap::new()),
+            cached_class_ipv4_counts: RwLock::new(HashMap::new()),
+            loading_historical: AtomicBool::new(false),
+            top_flappiest_networks: RwLock::new(Vec::new()),
+            top_largest_org_name: RwLock::new("TestOrg".to_string()),
+            top_largest_org_ipv4_count: AtomicU64::new(1024),
+            top_rpki_valid_ipv4: AtomicU64::new(10),
+            top_rpki_invalid_ipv4: AtomicU64::new(1),
+            top_rpki_not_found_ipv4: AtomicU64::new(5),
+            top_rpki_valid_ipv6: AtomicU64::new(4),
+            top_rpki_invalid_ipv6: AtomicU64::new(0),
+            top_rpki_not_found_ipv6: AtomicU64::new(2),
+            top_volatile_countries: RwLock::new(Vec::new()),
+            top_upstream_transits: RwLock::new(Vec::new()),
+            cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache {
+                outages: Vec::new(),
+                configured: true,
+                updated_at: 1_700_000_000,
+            })),
+        });
+        let classifier = Arc::new(Classifier::new(16, None, None));
+        (state, classifier)
+    }
+
+    #[tokio::test]
+    async fn test_connect_unary_streaming_and_cors() {
+        let (state, classifier) = make_test_state();
+        let app = build_rpc_app(
+            Arc::new(LiveMapServiceImpl {
+                state: state.clone(),
+                classifier,
+            }),
+            "*",
+        )
+        .expect("build rpc app");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server_task = tokio::spawn(async move {
+            let _ = connectrpc::axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        });
+
+        let base_url = format!("http://{}", addr);
+        let client = LiveMapServiceClient::new(
+            HttpClient::plaintext(),
+            ConnectClientConfig::new(base_url.parse().expect("valid uri")),
+        );
+
+        // 1. Connect protocol binary unary RPCs
+        let summary = client
+            .get_summary(GetSummaryRequest::default())
+            .await
+            .expect("GetSummary over Connect")
+            .into_owned();
+        assert_eq!(summary.asn_count, 42);
+        assert_eq!(summary.prefix_count, 100);
+        assert_eq!(summary.largest_org_name, "TestOrg");
+
+        let outages = client
+            .get_cloudflare_outages(GetCloudflareOutagesRequest::default())
+            .await
+            .expect("GetCloudflareOutages over Connect")
+            .into_owned();
+        assert!(outages.configured);
+        assert_eq!(outages.updated_at, 1_700_000_000);
+
+        // 2. Connect protocol server streaming RPC
+        let mut stream = client
+            .subscribe_events(SubscribeEventsRequest::default())
+            .await
+            .expect("SubscribeEvents over Connect");
+
+        let pushed = SubscribeEventsResponse {
+            events: vec![AggregatedEvent {
+                geo: MessageField::some(ProtoGeoData {
+                    lat: 37.7,
+                    lon: -122.4,
+                    ..Default::default()
+                }),
+                classification: ProtoClassification::Hijack.into(),
+                count: 7,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        {
+            let subs = state.subscribers.read();
+            assert_eq!(subs.len(), 1);
+            subs[0].try_send(Ok(pushed)).expect("send event");
+        }
+
+        let item = stream
+            .message()
+            .await
+            .expect("stream read ok")
+            .expect("stream yielded message")
+            .to_owned_message();
+        assert_eq!(item.events.len(), 1);
+        assert_eq!(item.events[0].count, 7);
+        assert_eq!(
+            item.events[0].classification.as_known(),
+            Some(ProtoClassification::Hijack)
+        );
+        drop(stream);
+
+        // 3. Connect JSON unary + CORS preflight
+        let http_client = reqwest::Client::new();
+        let preflight = http_client
+            .request(
+                reqwest::Method::OPTIONS,
+                format!("{}/livemap.v1.LiveMapService/GetSummary", base_url),
+            )
+            .header("Origin", "http://localhost:5173")
+            .header("Access-Control-Request-Method", "POST")
+            .header(
+                "Access-Control-Request-Headers",
+                "content-type,connect-protocol-version",
+            )
+            .send()
+            .await
+            .expect("CORS preflight");
+        assert!(preflight.status().is_success());
+        assert_eq!(
+            preflight
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+
+        let json_resp = http_client
+            .post(format!("{}/livemap.v1.LiveMapService/GetSummary", base_url))
+            .header("Content-Type", "application/json")
+            .header("Connect-Protocol-Version", "1")
+            .body("{}")
+            .send()
+            .await
+            .expect("Connect JSON POST");
+        assert!(json_resp.status().is_success());
+        let body: serde_json::Value = json_resp.json().await.expect("valid json");
+        assert_eq!(body["asnCount"], 42);
+        assert_eq!(body["largestOrgName"], "TestOrg");
+
+        let _ = shutdown_tx.send(());
+        let _ = server_task.await;
     }
 }
