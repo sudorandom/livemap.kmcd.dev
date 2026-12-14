@@ -334,6 +334,8 @@ pub struct PrefixState {
     pub lon: f32,
     pub city: Option<SharedStr>,
     pub country: Option<SharedStr>,
+    #[serde(default)]
+    pub known_origins: HashMap<u32, (i64, i64)>,
     #[serde(skip)]
     pub cached_bogon: Option<(u64, bool)>,
     #[serde(skip)]
@@ -376,6 +378,7 @@ impl Default for PrefixState {
             lon: 0.0,
             city: None,
             country: None,
+            known_origins: HashMap::new(),
             cached_bogon: None,
             last_pruned_minute_ts: 0,
             last_historical_check_ts: 0,
@@ -852,6 +855,39 @@ impl Classifier {
         state.city = city.clone();
         state.country = country.clone();
 
+        if historical_origin_asn != 0 && historical_origin_exact {
+            state
+                .known_origins
+                .entry(historical_origin_asn)
+                .or_insert((0, ctx.now));
+        }
+        let origin_first_seen_ts = if !ctx.is_withdrawal && ctx.origin_asn != 0 {
+            if let Some((first_ts, last_ts)) = state.known_origins.get_mut(&ctx.origin_asn) {
+                if *last_ts > 0 && ctx.now - *last_ts >= 86400 {
+                    *first_ts = ctx.now;
+                }
+                *last_ts = ctx.now;
+                *first_ts
+            } else {
+                if state.known_origins.len() >= 16
+                    && let Some(evict_asn) = state
+                        .known_origins
+                        .iter()
+                        .filter(|&(&asn, _)| asn != historical_origin_asn)
+                        .min_by_key(|&(_, &(_, last_ts))| last_ts)
+                        .map(|(&asn, _)| asn)
+                {
+                    state.known_origins.remove(&evict_asn);
+                }
+                state
+                    .known_origins
+                    .insert(ctx.origin_asn, (ctx.now, ctx.now));
+                ctx.now
+            }
+        } else {
+            ctx.now
+        };
+
         if !ctx.is_withdrawal
             && ctx.origin_asn != 0
             && historical_origin_asn != 0
@@ -901,6 +937,7 @@ impl Classifier {
             state,
             historical_origin_asn,
             historical_origin_exact,
+            origin_first_seen_ts,
             resolved_asn,
             ctx,
             raw_path,
@@ -1164,6 +1201,7 @@ impl Classifier {
         state: &mut PrefixState,
         historical_origin_asn: u32,
         historical_origin_exact: bool,
+        origin_first_seen_ts: i64,
         resolved_asn: u32,
         ctx: &MessageContext,
         raw_path: &[u32],
@@ -1218,6 +1256,7 @@ impl Classifier {
             is_bogon,
             historical_origin_asn,
             historical_origin_exact,
+            origin_first_seen_ts,
             resolved_asn,
             lat,
             lon,
@@ -1237,7 +1276,9 @@ impl Classifier {
                     return (None, needs_timer, transition_count, has_active);
                 }
                 if event.classification_type == old_classified_type {
-                    state.classified_time_ts = ctx.now;
+                    if event.classification_type != ClassificationType::Hijack {
+                        state.classified_time_ts = ctx.now;
+                    }
                     return (None, needs_timer, transition_count, has_active);
                 }
             }
@@ -1315,6 +1356,7 @@ impl Classifier {
         is_bogon: bool,
         historical_origin_asn: u32,
         historical_origin_exact: bool,
+        origin_first_seen_ts: i64,
         resolved_asn: u32,
         lat: f32,
         lon: f32,
@@ -1337,26 +1379,35 @@ impl Classifier {
         };
 
         // 1. Hijack (100)
-        // Only flag when:
-        // - Origin differs from historical ASN, isn't a sibling, and historical ASN is NOT transiting it
-        // - Either RPKI is explicitly Invalid (2) (catches both exact & sub-prefix hijacks),
-        //   OR RPKI is Unknown (3) with an EXACT prefix match (never from supernet LPM alone).
+        // Only flag fresh origin changes when:
+        // - Origin is newly observed (within 600s of first sighting, preventing steady-state MOAS / stale ROA loops)
+        // - Origin differs from historical ASN, isn't a sibling or direct provider/customer, and historical ASN is NOT transiting it
+        // - Either RPKI is Invalid (2) AND the historical origin is RPKI Valid (1) (catches exact & sub-prefix hijacks while filtering stale/broken ROAs),
+        //   OR RPKI is Unknown (3) with an EXACT prefix match and wider collector consensus (>= 10 hosts).
         // - In production (state_db present), wait until RPKI is loaded (rpki_status != 0).
+        let is_fresh_origin = ctx.now - origin_first_seen_ts <= 600;
         if !ctx.is_withdrawal
+            && is_fresh_origin
             && historical_origin_asn != 0
             && ctx.origin_asn != 0
             && ctx.origin_asn != historical_origin_asn
             && !self.is_likely_sibling(ctx.origin_asn, historical_origin_asn)
             && !raw_path.contains(&historical_origin_asn)
+            && !self.is_provider(historical_origin_asn, ctx.origin_asn)
+            && !self.is_provider(ctx.origin_asn, historical_origin_asn)
         {
             let rpki_status = self.rpki_validate(ctx.origin_asn, prefix);
-            let rpki_allows_hijack = match rpki_status {
-                2 => true,                                               // RPKI Invalid
-                3 => historical_origin_exact, // RPKI Unknown: exact prefix only
-                0 => self.state_db.is_none() && historical_origin_exact, // Unit tests without RPKI
-                _ => false,                   // RPKI Valid (1)
+            let victim_rpki_status = self.rpki_validate(historical_origin_asn, prefix);
+            let min_hosts = match rpki_status {
+                // High-confidence: attacker is RPKI Invalid and historical victim holds a Valid ROA
+                2 if victim_rpki_status == 1 => Some(5usize),
+                // No ROA: require exact prefix match and broader collector visibility
+                3 if historical_origin_exact => Some(10usize),
+                // Unit tests without RPKI loaded
+                0 if self.state_db.is_none() && historical_origin_exact => Some(5usize),
+                _ => None,
             };
-            if rpki_allows_hijack {
+            if let Some(required_hosts) = min_hosts {
                 let cutoff = ctx.now - 3600;
                 let mut hosts: FastStrSet<'_> = Default::default();
                 let mut ctx_host_active = false;
@@ -1376,7 +1427,7 @@ impl Classifier {
                 if !ctx_host_active {
                     hosts.insert(ctx.host.as_str());
                 }
-                if hosts.len() >= 5 {
+                if hosts.len() >= required_hosts {
                     best = Some(PendingEvent {
                         prefix: prefix.to_string(),
                         prefix_net: ctx.prefix_net,
@@ -1398,7 +1449,7 @@ impl Classifier {
                                 .get_as_name(historical_origin_asn)
                                 .unwrap_or_default(),
                             leaker_rpki_status: rpki_status,
-                            victim_rpki_status: self.rpki_validate(historical_origin_asn, prefix),
+                            victim_rpki_status,
                         }),
                         anomaly_details: None,
                         source: ctx.source.clone(),
@@ -2122,7 +2173,8 @@ impl Classifier {
         }
 
         if let (Some(o1), Some(o2)) = (self.get_as_org(asn1), self.get_as_org(asn2))
-            && o1 == o2
+            && !o1.is_empty()
+            && o1.eq_ignore_ascii_case(&o2)
         {
             return true;
         }
@@ -2130,11 +2182,26 @@ impl Classifier {
             let (n1l, n2l) = (n1.to_lowercase(), n2.to_lowercase());
             let common = [
                 "china telecom",
+                "china unicom",
+                "china mobile",
                 "chinanet",
                 "google",
                 "cloudflare",
                 "amazon",
                 "akamai",
+                "microsoft",
+                "fastly",
+                "oracle",
+                "alibaba",
+                "tencent",
+                "ovh",
+                "hetzner",
+                "verizon",
+                "comcast",
+                "deutsche telekom",
+                "telefonica",
+                "vodafone",
+                "orange",
             ];
             for c in common {
                 if n1l.contains(c) && n2l.contains(c) {
@@ -3109,5 +3176,136 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn test_hijack_rpki_victim_validation_and_moas_expiry() {
+        let (classifier, _tmp) = setup_classifier_with_db();
+        let trie = classifier.seen_db.as_ref().unwrap();
+
+        // 1. Stale/broken ROA: attacker is RPKI Invalid (2), but historical victim is also Invalid (2) -> NOT a hijack
+        let p_stale = "198.51.101.0/24".to_string();
+        trie.insert(IpNet::from_str(&p_stale).unwrap(), &64100u32.to_be_bytes())
+            .unwrap();
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64101, p_stale.clone()), 2);
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64100, p_stale.clone()), 2);
+        for i in 0..6 {
+            let (res, _) = classifier.classify_event(
+                p_stale.clone(),
+                &mock_ctx(
+                    1000 + i,
+                    &format!("h{}", i),
+                    &format!("p{}", i),
+                    false,
+                    64101,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Hijack);
+            }
+        }
+
+        // 2. Valid victim ROA (1) + Invalid attacker (2) -> Hijack at 5 hosts, expires after 600s, does NOT re-trigger
+        let p_valid = "198.51.102.0/24".to_string();
+        trie.insert(IpNet::from_str(&p_valid).unwrap(), &64200u32.to_be_bytes())
+            .unwrap();
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64201, p_valid.clone()), 2);
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64200, p_valid.clone()), 1);
+        for i in 0..5 {
+            let (res, _) = classifier.classify_event(
+                p_valid.clone(),
+                &mock_ctx(
+                    2000 + i,
+                    &format!("h{}", i),
+                    &format!("p{}", i),
+                    false,
+                    64201,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if i == 4 {
+                assert_eq!(res.unwrap().classification_type, ClassificationType::Hijack);
+            }
+        }
+        // Steady-state chatter at t=2300 must not extend expiry indefinitely
+        let _ = classifier.classify_event(
+            p_valid.clone(),
+            &mock_ctx(2300, "h0", "p0", false, 64201),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        // After 600s from initial detection (t=2610), hijack expires to None and does NOT re-trigger
+        let (res_expired, _) = classifier.classify_event(
+            p_valid.clone(),
+            &mock_ctx(2610, "h1", "p1", false, 64201),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        assert_eq!(
+            res_expired.unwrap().classification_type,
+            ClassificationType::None
+        );
+
+        // 3. RPKI Unknown (3) requires 10 hosts (not 5)
+        let p_unknown = "198.51.103.0/24".to_string();
+        trie.insert(
+            IpNet::from_str(&p_unknown).unwrap(),
+            &64300u32.to_be_bytes(),
+        )
+        .unwrap();
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64301, p_unknown.clone()), 3);
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64300, p_unknown.clone()), 3);
+        for i in 0..10 {
+            let (res, _) = classifier.classify_event(
+                p_unknown.clone(),
+                &mock_ctx(
+                    3000 + i,
+                    &format!("h{}", i),
+                    &format!("p{}", i),
+                    false,
+                    64301,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if i < 9 {
+                if let Some(ev) = res {
+                    assert_ne!(ev.classification_type, ClassificationType::Hijack);
+                }
+            } else {
+                assert_eq!(res.unwrap().classification_type, ClassificationType::Hijack);
+            }
+        }
     }
 }
