@@ -228,12 +228,13 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
 
     if (available.length === 1) return;
 
+    let fadeTimer: number | undefined;
     const timer = window.setInterval(() => {
       if (hasMajorAnomalies && Date.now() - lastAnomalyAddedAtMs < priorityHoldMs) {
         return;
       }
       setFading(true);
-      window.setTimeout(() => {
+      fadeTimer = window.setTimeout(() => {
         setActiveView((curr) => {
           const idx = available.indexOf(curr);
           return available[(idx + 1) % available.length];
@@ -242,7 +243,10 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
       }, 320);
     }, rotateMs);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      if (fadeTimer !== undefined) window.clearTimeout(fadeTimer);
+    };
   }, [
     telemetry.connectionState,
     hasMajorAnomalies,

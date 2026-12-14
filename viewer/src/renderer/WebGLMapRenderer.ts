@@ -11,8 +11,10 @@ import {
   PULSE_VERT,
 } from './shaders';
 
-export const MAX_GPU_PULSES = 32768;
+export const MAX_GPU_PULSES = 8192;
 const FLOATS_PER_PULSE = 10; // mx, my, startTime, duration, maxRadius, shape, r, g, b, intensity
+const MAX_BACKBUFFER_WIDTH = 3840;
+const MAX_BACKBUFFER_HEIGHT = 2160;
 
 export type PulseShape = 0 | 1 | 2 | 3; // 0=ring, 1=diamond, 2=flare, 3=triangle
 
@@ -94,6 +96,7 @@ export class WebGLMapRenderer {
 
   private readonly emptyVao: WebGLVertexArrayObject;
   private readonly pulseVao: WebGLVertexArrayObject;
+  private readonly quadVbo: WebGLBuffer;
   private readonly instanceVbo: WebGLBuffer;
 
   private cableVao: WebGLVertexArrayObject | null = null;
@@ -126,10 +129,13 @@ export class WebGLMapRenderer {
   private sunDir: [number, number, number] = [0, 0, 1];
   private mapDirty = true;
 
-  // Ring buffer for zero-GC GPU pulse uploads
+  // Ring buffer for zero-GC GPU pulse uploads with dirty-range tracking
   private readonly pulseData = new Float32Array(MAX_GPU_PULSES * FLOATS_PER_PULSE);
   private writeCursor = 0;
   private highWaterMark = 0;
+  private dirtyStart = 0;
+  private dirtyCount = 0;
+  private dirtyFull = false;
   private activeCountEstimate = 0;
 
   // Cached uniform locations
@@ -225,6 +231,8 @@ export class WebGLMapRenderer {
 
     const quadVerts = new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
     const quadVbo = gl.createBuffer();
+    if (!quadVbo) throw new Error('Failed to create quad VBO');
+    this.quadVbo = quadVbo;
     gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
     gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
@@ -454,6 +462,17 @@ export class WebGLMapRenderer {
     this.pulseData[base + 8] = b;
     this.pulseData[base + 9] = intensity;
 
+    if (!this.dirtyFull) {
+      if (this.dirtyCount === 0) {
+        this.dirtyStart = idx;
+        this.dirtyCount = 1;
+      } else if (this.dirtyCount < MAX_GPU_PULSES) {
+        this.dirtyCount++;
+      } else {
+        this.dirtyFull = true;
+      }
+    }
+
     this.writeCursor = (idx + 1) % MAX_GPU_PULSES;
     if (this.highWaterMark < MAX_GPU_PULSES) {
       this.highWaterMark++;
@@ -465,6 +484,9 @@ export class WebGLMapRenderer {
     this.pulseData.fill(0);
     this.writeCursor = 0;
     this.highWaterMark = 0;
+    this.dirtyStart = 0;
+    this.dirtyCount = 0;
+    this.dirtyFull = true;
     this.activeCountEstimate = 0;
   }
 
@@ -473,10 +495,18 @@ export class WebGLMapRenderer {
   }
 
   public resize(cssWidth: number, cssHeight: number, dpr = window.devicePixelRatio || 1): void {
-    if (this.disposed) return;
+    if (this.disposed || this.gl.isContextLost()) return;
     const clampedDpr = Math.min(Math.max(dpr, 1), 2);
-    const w = Math.max(1, Math.round(cssWidth * clampedDpr));
-    const h = Math.max(1, Math.round(cssHeight * clampedDpr));
+    let w = Math.max(1, Math.round(cssWidth * clampedDpr));
+    let h = Math.max(1, Math.round(cssHeight * clampedDpr));
+    let effectiveDpr = clampedDpr;
+
+    if (w > MAX_BACKBUFFER_WIDTH || h > MAX_BACKBUFFER_HEIGHT) {
+      const scale = Math.min(MAX_BACKBUFFER_WIDTH / w, MAX_BACKBUFFER_HEIGHT / h);
+      w = Math.max(1, Math.round(w * scale));
+      h = Math.max(1, Math.round(h * scale));
+      effectiveDpr = Math.max(1, clampedDpr * scale);
+    }
 
     if (w === this.width && h === this.height && this.mapFbo !== null) {
       return;
@@ -484,15 +514,16 @@ export class WebGLMapRenderer {
 
     this.width = w;
     this.height = h;
-    this.dpr = clampedDpr;
+    this.dpr = effectiveDpr;
     this.canvas.width = w;
     this.canvas.height = h;
 
     this.destroyFbos();
     this.mapFbo = this.createFbo(w, h, false);
     this.pulseFbo = this.createFbo(w, h, this.supportsHalfFloat);
-    const bw = Math.max(1, Math.floor(w / 2));
-    const bh = Math.max(1, Math.floor(h / 2));
+    // Quarter-res bloom cuts bloom VRAM and fragment fill-rate by 75% while preserving wide glow
+    const bw = Math.max(1, Math.floor(w / 4));
+    const bh = Math.max(1, Math.floor(h / 4));
     this.bloomFboA = this.createFbo(bw, bh, this.supportsHalfFloat);
     this.bloomFboB = this.createFbo(bw, bh, this.supportsHalfFloat);
     this.mapDirty = true;
@@ -535,7 +566,7 @@ export class WebGLMapRenderer {
   }
 
   public render(nowSec: number): void {
-    if (this.disposed) return;
+    if (this.disposed || this.gl.isContextLost()) return;
     const gl = this.gl;
     if (!this.mapFbo || !this.pulseFbo || !this.bloomFboA || !this.bloomFboB) {
       this.resize(this.canvas.clientWidth || 1920, this.canvas.clientHeight || 1080);
@@ -614,16 +645,48 @@ export class WebGLMapRenderer {
       gl.uniform1f(this.pulseLocs.u_mapScale, this.mapScale);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-      gl.bufferSubData(
-        gl.ARRAY_BUFFER,
-        0,
-        this.pulseData.subarray(0, this.highWaterMark * FLOATS_PER_PULSE),
-      );
+      if (this.dirtyFull) {
+        gl.bufferSubData(
+          gl.ARRAY_BUFFER,
+          0,
+          this.pulseData.subarray(0, this.highWaterMark * FLOATS_PER_PULSE),
+        );
+        this.dirtyFull = false;
+        this.dirtyCount = 0;
+      } else if (this.dirtyCount > 0) {
+        const end = this.dirtyStart + this.dirtyCount;
+        if (end <= MAX_GPU_PULSES) {
+          gl.bufferSubData(
+            gl.ARRAY_BUFFER,
+            this.dirtyStart * FLOATS_PER_PULSE * 4,
+            this.pulseData.subarray(this.dirtyStart * FLOATS_PER_PULSE, end * FLOATS_PER_PULSE),
+          );
+        } else {
+          const firstCount = MAX_GPU_PULSES - this.dirtyStart;
+          const wrapCount = this.dirtyCount - firstCount;
+          gl.bufferSubData(
+            gl.ARRAY_BUFFER,
+            this.dirtyStart * FLOATS_PER_PULSE * 4,
+            this.pulseData.subarray(
+              this.dirtyStart * FLOATS_PER_PULSE,
+              MAX_GPU_PULSES * FLOATS_PER_PULSE,
+            ),
+          );
+          if (wrapCount > 0) {
+            gl.bufferSubData(
+              gl.ARRAY_BUFFER,
+              0,
+              this.pulseData.subarray(0, wrapCount * FLOATS_PER_PULSE),
+            );
+          }
+        }
+        this.dirtyCount = 0;
+      }
       gl.bindVertexArray(this.pulseVao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.highWaterMark);
     }
 
-    // Pass 3: Separable Gaussian bloom (Horizontal into bloomA, Vertical into bloomB)
+    // Pass 3: Single separable quarter-res Gaussian bloom (Horizontal -> bloomA, Vertical -> bloomB)
     gl.disable(gl.BLEND);
     gl.useProgram(this.blurProg);
     gl.bindVertexArray(this.emptyVao);
@@ -634,25 +697,14 @@ export class WebGLMapRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, pulseFbo.tex);
     gl.uniform1i(this.blurLocs.u_tex, 0);
-    gl.uniform2f(this.blurLocs.u_direction, 1.0 / bloomA.width, 0.0);
+    gl.uniform2f(this.blurLocs.u_direction, 1.35 / bloomA.width, 0.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // 3b: Vertical blur (bloomA -> bloomB)
     gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fb);
     gl.viewport(0, 0, bloomB.width, bloomB.height);
     gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
-    gl.uniform2f(this.blurLocs.u_direction, 0.0, 1.0 / bloomB.height);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-    // Second wider bloom pass for atmospheric optical glow
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fb);
-    gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
-    gl.uniform2f(this.blurLocs.u_direction, 2.2 / bloomA.width, 0.0);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomB.fb);
-    gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
-    gl.uniform2f(this.blurLocs.u_direction, 0.0, 2.2 / bloomB.height);
+    gl.uniform2f(this.blurLocs.u_direction, 0.0, 1.35 / bloomB.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // Pass 4: Composite Map + Sharp Pulses + Bloom onto default screen framebuffer
@@ -686,6 +738,7 @@ export class WebGLMapRenderer {
       gl.deleteTexture(this.reliefTex);
       this.reliefTex = null;
     }
+    gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.instanceVbo);
     gl.deleteVertexArray(this.pulseVao);
     gl.deleteVertexArray(this.emptyVao);

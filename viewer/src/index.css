@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --hud-bg: rgba(5, 10, 19, 0.84);
-  --hud-bg-strong: rgba(4, 9, 17, 0.92);
+  --hud-bg: rgba(5, 10, 19, 0.90);
+  --hud-bg-strong: rgba(4, 9, 17, 0.94);
   --hud-border: rgba(132, 180, 230, 0.22);
   --hud-border-bright: rgba(154, 204, 250, 0.36);
   --text-primary: #f4f8fd;
@@ -41,10 +41,14 @@ body,
 
 .hud-panel {
   background: var(--hud-bg);
-  backdrop-filter: blur(12px) saturate(1.15);
-  -webkit-backdrop-filter: blur(12px) saturate(1.15);
   border: 1px solid var(--hud-border);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(173, 210, 248, 0.08);
+}
+
+.hud-blur .hud-panel {
+  background: rgba(5, 10, 19, 0.84);
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
 }
 
 .hud-divider {

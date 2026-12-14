@@ -243,7 +243,7 @@ export function CloudflareOutageOverlay({
 
             {m.placement !== 'none' && (
               <div
-                className="absolute inline-flex items-center gap-[0.38rem] whitespace-nowrap rounded-[0.3rem] px-[0.55rem] py-[0.22rem] bg-[#060c18]/92 shadow-[0_8px_22px_rgba(0,0,0,0.72)] backdrop-blur-sm border"
+                className="absolute inline-flex items-center gap-[0.38rem] whitespace-nowrap rounded-[0.3rem] px-[0.55rem] py-[0.22rem] bg-[#060c18]/94 shadow-[0_8px_22px_rgba(0,0,0,0.72)] border"
                 style={{ borderColor: pillBorder, ...placementStyle }}
               >
                 <span

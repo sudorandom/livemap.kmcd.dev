@@ -25,6 +25,8 @@ interface ViewerConfig {
   smartTour: boolean;
   solar: boolean;
   smoothingSec: number;
+  targetFps: number;
+  hudBlur: boolean;
   initialRegion: string | null;
 }
 
@@ -48,6 +50,10 @@ function readConfigFromUrl(): ViewerConfig {
         ? 0.45
         : 3.5;
 
+  const fpsRaw = Number.parseInt(params.get('fps') ?? '', 10);
+  const targetFps =
+    Number.isFinite(fpsRaw) && fpsRaw >= 15 && fpsRaw <= 120 ? fpsRaw : 30;
+
   const tourParam = params.get('tour');
 
   return {
@@ -59,6 +65,8 @@ function readConfigFromUrl(): ViewerConfig {
     smartTour: tourParam === 'smart' || parseBool('smartTour', false),
     solar: parseBool('solar', true),
     smoothingSec,
+    targetFps,
+    hudBlur: parseBool('blur', false),
     initialRegion: params.get('region'),
   };
 }
@@ -69,11 +77,14 @@ export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGLMapRenderer | null>(null);
   const cameraRef = useRef<TourCameraController | null>(null);
-  const bufferRef = useRef<PulseSmoothingBuffer | null>(null);
+  const bufferRef = useRef<PulseSmoothingBuffer>(
+    new PulseSmoothingBuffer(initialConfig.smoothingSec),
+  );
 
   const [demoMode, setDemoMode] = useState(initialConfig.demo);
   const [hideUi, setHideUi] = useState(initialConfig.hideUi);
   const [minimalUi, setMinimalUi] = useState(initialConfig.minimalUi);
+  const [contextEpoch, setContextEpoch] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [aspect, setAspect] = useState(() =>
@@ -95,10 +106,23 @@ export function App() {
     setToast({ id: Date.now(), text });
   };
 
-  // Initialize GPU WebGL2 renderer & 60fps animation loop
+  // Initialize GPU WebGL2 renderer & paced animation loop (with context-loss recovery)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
+    let contextLost = false;
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      console.warn('[Renderer] WebGL2 context lost; pausing render loop.');
+    };
+    const onContextRestored = () => {
+      console.info('[Renderer] WebGL2 context restored; reinitializing renderer.');
+      setContextEpoch((n) => n + 1);
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', onContextRestored, false);
 
     let renderer: WebGLMapRenderer;
     try {
@@ -106,10 +130,12 @@ export function App() {
     } catch (err) {
       console.error('[Renderer] Failed to initialize WebGL2:', err);
       setWebglError('Graphics renderer is temporarily unavailable.');
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       return;
     }
 
-    const buffer = new PulseSmoothingBuffer(initialConfig.smoothingSec);
+    const buffer = bufferRef.current;
     const camera = new TourCameraController(initialConfig.autoTour);
     if (initialConfig.initialRegion) {
       camera.focusRegionById(initialConfig.initialRegion);
@@ -117,7 +143,6 @@ export function App() {
     }
 
     rendererRef.current = renderer;
-    bufferRef.current = buffer;
     cameraRef.current = camera;
 
     renderer.setSolarEnabled(initialConfig.solar);
@@ -144,13 +169,23 @@ export function App() {
     });
 
     let rafId = 0;
-    let lastMs = performance.now();
-    let lastCamReportMs = 0;
     const startOriginMs = performance.now();
+    let lastRenderMs = startOriginMs;
+    let lastCamReportMs = 0;
+    const minFrameMs = initialConfig.targetFps >= 60 ? 0 : 1000 / initialConfig.targetFps - 1.5;
+
+    // Reset pulse buffer clock to match this renderer's startOriginMs (important after context restore)
+    buffer.resetOnTimeJump(0);
 
     const frame = (nowMs: number) => {
-      const dtMs = nowMs - lastMs;
-      lastMs = nowMs;
+      rafId = window.requestAnimationFrame(frame);
+      if (contextLost) return;
+
+      const dtMs = nowMs - lastRenderMs;
+      if (minFrameMs > 0 && dtMs < minFrameMs) {
+        return;
+      }
+      lastRenderMs = nowMs;
       const nowSec = (nowMs - startOriginMs) / 1000;
 
       // Time-jump recovery after OS sleep or background tab throttling
@@ -173,7 +208,6 @@ export function App() {
 
       buffer.tick(nowSec, renderer);
       renderer.render(nowSec);
-      rafId = window.requestAnimationFrame(frame);
     };
 
     rafId = window.requestAnimationFrame(frame);
@@ -182,12 +216,19 @@ export function App() {
       window.cancelAnimationFrame(rafId);
       window.clearInterval(solarTimer);
       window.removeEventListener('resize', handleResize);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.dispose();
       rendererRef.current = null;
-      bufferRef.current = null;
       cameraRef.current = null;
     };
-  }, [initialConfig.autoTour, initialConfig.initialRegion, initialConfig.smoothingSec, initialConfig.solar]);
+  }, [
+    contextEpoch,
+    initialConfig.autoTour,
+    initialConfig.initialRegion,
+    initialConfig.solar,
+    initialConfig.targetFps,
+  ]);
 
   // Event-driven smart camera glide when ?tour=smart is active and a fresh located BGP alert arrives
   const lastFocusedAlertRef = useRef<number>(0);
@@ -299,7 +340,11 @@ export function App() {
   }
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none">
+    <div
+      className={`relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none${
+        initialConfig.hudBlur ? ' hud-blur' : ''
+      }`}
+    >
       {/* Full-bleed GPU WebGL2 Elevation, Bathymetry, Submarine Cables, Pulses & Bloom Canvas */}
       <canvas ref={canvasRef} className="block w-full h-full" />
 
