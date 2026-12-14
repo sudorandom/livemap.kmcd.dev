@@ -39,3 +39,11 @@ fauxrpc:
 	fauxrpc run \
 		--schema=proto \
 		--addr=127.0.0.1:50051
+
+music out="music/out":
+	python3 music/render.py --in music/tracks --out "{{out}}" --force
+
+music-catalog hours="7" out="/Volumes/stream/music/generated":
+	python3 music/generate_catalog.py --signatures --hours "{{hours}}" --out music/build/catalog_csd
+	python3 music/render.py --in music/tracks --out "{{out}}"
+	python3 music/render.py --in music/build/catalog_csd --out "{{out}}"

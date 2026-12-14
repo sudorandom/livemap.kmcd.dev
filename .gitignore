@@ -4,4 +4,10 @@
 /test_proj/
 /assets/*.mmdb
 /assets/*.mmdb.gz
+/music/build
+/music/out
+/music/catalog_csd
+music/**/*.wav
+music/**/*.mp3
+__pycache__/
 .DS_Store
