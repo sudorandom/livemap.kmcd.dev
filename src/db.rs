@@ -67,8 +67,10 @@ pub struct FlappyNetwork {
 impl Db {
     pub fn new(path: &str, seen_db: Option<crate::classifier::DiskTrie>) -> Self {
         log::info!("Db::new: Opening synchronous SQLite connection for schema init...");
-        // Initialize schema and WAL mode on a single connection to prevent r2d2 concurrent init deadlocks on Windows
-        if let Ok(conn) = rusqlite::Connection::open(path) {
+        // Keep the init connection open until the r2d2 pool is created so closing it
+        // does not trigger SQLite's blocking last-connection WAL checkpoint during startup.
+        let init_conn = rusqlite::Connection::open(path).ok();
+        if let Some(ref conn) = init_conn {
             log::info!("Db::new: Synchronous connection opened. Executing schema batch...");
             let _ = conn.execute_batch(
                 "PRAGMA busy_timeout = 5000;
@@ -139,8 +141,7 @@ impl Db {
                 "ALTER TABLE rpki_stats ADD COLUMN not_found_ipv6 INTEGER DEFAULT 0",
                 [],
             );
-            log::info!("Db::new: Synchronous schema init complete. Closing connection.");
-            let _ = conn.close();
+            log::info!("Db::new: Synchronous schema init complete.");
         }
 
         log::info!("Db::new: Creating SqliteConnectionManager for r2d2 pool...");
@@ -152,8 +153,10 @@ impl Db {
                  PRAGMA journal_size_limit = 67108864;",
             )
         });
-        log::info!("Db::new: Creating r2d2 SQLite pool (this may block while connections open)...");
+        log::info!("Db::new: Creating r2d2 SQLite pool...");
         let pool = Pool::new(manager).expect("Failed to create SQLite pool");
+        // Now that the pool holds open connections, closing init_conn will not trigger a blocking checkpoint.
+        drop(init_conn);
         log::info!("Db::new: r2d2 SQLite pool created successfully.");
 
         let (write_tx, mut write_rx) = mpsc::channel::<DbWriteOp>(20000);
@@ -163,9 +166,14 @@ impl Db {
             let mut buffer = Vec::with_capacity(2000);
             let mut interval = tokio::time::interval(Duration::from_millis(100));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut checkpoint_interval = tokio::time::interval(Duration::from_secs(60));
+            checkpoint_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip immediate first tick at t=0 so startup isn't delayed by a checkpoint
+            checkpoint_interval.tick().await;
             loop {
                 let mut closed = false;
                 let mut ticked = false;
+                let mut checkpoint_due = false;
                 tokio::select! {
                     msg = write_rx.recv() => {
                         match msg {
@@ -184,14 +192,29 @@ impl Db {
                     _ = interval.tick() => {
                         ticked = true;
                     }
+                    _ = checkpoint_interval.tick() => {
+                        checkpoint_due = true;
+                    }
                 }
 
-                if (buffer.len() >= 2000 || ticked || closed) && !buffer.is_empty() {
+                if (buffer.len() >= 2000 || ticked || checkpoint_due || closed)
+                    && !buffer.is_empty()
+                {
                     let to_flush = std::mem::replace(&mut buffer, Vec::with_capacity(2000));
                     let p = pool_clone.clone();
                     let s = seen_db.clone();
+                    let do_ckpt = checkpoint_due;
                     let _ = tokio::task::spawn_blocking(move || {
                         Self::flush_buffer(&p, s.as_ref(), to_flush);
+                        if do_ckpt {
+                            Self::run_wal_checkpoint(&p, "TRUNCATE");
+                        }
+                    })
+                    .await;
+                } else if checkpoint_due {
+                    let p = pool_clone.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        Self::run_wal_checkpoint(&p, "TRUNCATE");
                     })
                     .await;
                 }
@@ -758,6 +781,41 @@ impl Db {
         total_expired
     }
 
+    fn run_wal_checkpoint(pool: &Pool<SqliteConnectionManager>, mode: &str) {
+        let sql = format!("PRAGMA wal_checkpoint({});", mode);
+        if let Ok(conn) = pool.get() {
+            match conn.query_row(&sql, [], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            }) {
+                Ok((busy, log_frames, checkpointed)) => {
+                    if busy != 0 {
+                        log::warn!(
+                            "[DB] WAL checkpoint({}) incomplete (busy={}, checkpointed={}/{} frames)",
+                            mode,
+                            busy,
+                            checkpointed,
+                            log_frames
+                        );
+                    } else if log_frames > 4096 {
+                        log::info!(
+                            "[DB] WAL checkpoint({}) completed ({}/{} frames)",
+                            mode,
+                            checkpointed,
+                            log_frames
+                        );
+                    }
+                }
+                Err(e) => {
+                    log::warn!("[DB] WAL checkpoint({}) failed: {}", mode, e);
+                }
+            }
+        }
+    }
+
     pub fn cleanup_old_data(&self) {
         let now = chrono::Utc::now().timestamp();
         let expired = self.expire_stale_classifications(now);
@@ -769,16 +827,26 @@ impl Db {
         }
         if let Ok(conn) = self.pool.get() {
             let day_ago = now - 86400;
-            let _ = conn.execute("DELETE FROM events WHERE ts < ?1", [day_ago]);
+            // Chunk deletes so pruning old flap events never writes a giant WAL transaction
+            for _ in 0..40 {
+                let deleted = conn
+                    .prepare_cached(
+                        "DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE ts < ?1 LIMIT 50000)",
+                    )
+                    .ok()
+                    .and_then(|mut s| s.execute([day_ago]).ok())
+                    .unwrap_or(0);
+                if deleted < 50000 {
+                    break;
+                }
+            }
             let _ = conn.execute("DELETE FROM recent_alerts WHERE timestamp < ?1", [day_ago]);
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
+        self.checkpoint_truncate();
     }
 
     pub fn checkpoint_truncate(&self) {
-        if let Ok(conn) = self.pool.get() {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-        }
+        Self::run_wal_checkpoint(&self.pool, "TRUNCATE");
     }
 
     pub fn get_stale_prefixes(&self, stale_threshold: i64) -> Vec<(String, String)> {

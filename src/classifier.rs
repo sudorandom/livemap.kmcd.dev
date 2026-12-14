@@ -391,7 +391,9 @@ pub struct LastAttrs {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrefixState {
+    #[serde(skip)]
     pub peer_last_attrs: HashMap<SharedStr, LastAttrs>,
+    #[serde(skip)]
     pub buckets: HashMap<i64, StatsBucket>,
     pub start_time_ts: i64,
     pub last_update_ts: i64,
@@ -1202,11 +1204,9 @@ impl Classifier {
         let db_op = if self.state_db.is_some() {
             let class_changed = state.classified_type != old_classified_type;
             let is_brand_new = prev_update_ts == 0 && !ctx.is_withdrawal;
-            let withdrawal_persist_due =
-                ctx.is_withdrawal && ctx.now - state.last_db_persist_ts >= 30;
             if !has_active && ctx.now - prev_update_ts > 86400 {
                 Some((None, 0i64, 0i32, 0u32))
-            } else if class_changed || withdrawal_persist_due || is_brand_new {
+            } else if class_changed || is_brand_new {
                 state.last_db_persist_ts = ctx.now;
                 serde_json::to_string(&*state).ok().map(|data| {
                     let p_asn = if ctx.origin_asn != 0 {
@@ -3682,5 +3682,59 @@ mod tests {
             .check_outage(&customer_sub, 7000 + OUTAGE_HOLDOFF_SECS)
             .expect("customer /24 under different-ASN supernet must trigger outage");
         assert_eq!(cust_outage.classification_type, ClassificationType::Outage);
+    }
+
+    #[test]
+    fn test_prefix_state_compact_serialization_and_legacy_deserialization() {
+        let mut st = PrefixState {
+            last_origin_asn: 13335,
+            historical_origin_asn: 13335,
+            classified_type: ClassificationType::Hijack,
+            classified_time_ts: 1_700_000_000,
+            ..Default::default()
+        };
+        for i in 0..50 {
+            st.peer_last_attrs.insert(
+                Arc::new(format!("rrc00:192.0.2.{}", i)),
+                LastAttrs {
+                    path: Arc::new("3356 174 1299 13335".to_string()),
+                    last_path_len: 4,
+                    origin_asn: 13335,
+                    med: None,
+                    local_pref: None,
+                    last_update_ts: 1_700_000_000,
+                    host: Arc::new("rrc00".to_string()),
+                    withdrawn: false,
+                    recent_flaps: 0,
+                    flap_window_start_ts: 0,
+                    last_flap_ts: 0,
+                    recent_path_changes: 0,
+                    recent_path_len_inc: 0,
+                    path_window_start_ts: 0,
+                },
+            );
+        }
+        st.buckets.insert(1_700_000_000, StatsBucket::default());
+
+        let json = serde_json::to_string(&st).expect("serialize PrefixState");
+        assert!(!json.contains("peer_last_attrs"));
+        assert!(!json.contains("buckets"));
+        assert!(
+            json.len() < 512,
+            "expected compact JSON, got {} bytes",
+            json.len()
+        );
+
+        // Legacy rows containing peer_last_attrs and buckets must still deserialize cleanly
+        let legacy = format!(
+            r#"{{"peer_last_attrs":{{"h:p":{{"path":"1 2","last_path_len":2,"origin_asn":13335,"med":null,"local_pref":null,"last_update_ts":1,"host":"h","withdrawn":false}}}},"buckets":{{"60":{{"announcements":1,"withdrawals":0,"total_messages":1,"path_changes":0,"community_changes":0,"next_hop_changes":0,"aggregator_changes":0,"med_changes":0,"local_pref_changes":0,"path_length_increases":0,"path_length_decreases":0,"flaps":0}}}},{}"#,
+            &json[1..]
+        );
+        let decoded: PrefixState =
+            serde_json::from_str(&legacy).expect("legacy PrefixState JSON should deserialize");
+        assert_eq!(decoded.last_origin_asn, 13335);
+        assert_eq!(decoded.classified_type, ClassificationType::Hijack);
+        assert!(decoded.peer_last_attrs.is_empty());
+        assert!(decoded.buckets.is_empty());
     }
 }
