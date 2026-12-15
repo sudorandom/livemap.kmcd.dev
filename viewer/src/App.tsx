@@ -291,7 +291,7 @@ export function App() {
 
       {/* Broadcast HUD Layer */}
       {!hideUi && (
-        <div className="absolute inset-0 p-[1.15rem] flex flex-col justify-between">
+        <div className="absolute inset-0 px-[1rem] py-[0.7rem] flex flex-col justify-between">
           {/* Top Row: Compact Title + Alerts (top-left) + Transient Hotkey Toast (top-right) */}
           <div className="flex items-start justify-between gap-[1rem]">
             <div className="flex flex-col items-start gap-[0.75rem]">

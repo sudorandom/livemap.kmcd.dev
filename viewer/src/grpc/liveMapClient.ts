@@ -52,6 +52,7 @@ export interface CriticalAnomalyItem {
   impactLine: string;
   detailLabel: string;
   detailValue: string;
+  locationSummary?: string;
   secondaryLabel?: string;
   secondaryValue?: string;
   leakerRpki?: RPKIStatus;
@@ -63,6 +64,10 @@ export interface CriticalAnomalyItem {
   lat?: number;
   lon?: number;
   shortLabel?: string;
+  alertType?: AlertType;
+  asn?: number;
+  asnCount?: number;
+  countryCode?: string;
 }
 
 export interface RateHistoryPoint {
@@ -229,6 +234,9 @@ export function countryNameFromCode(code: string): string {
   }
 }
 
+const BGP_WARNING_TTL_MS = 3 * 60 * 1000;
+const BGP_RECONCILE_GRACE_MS = 40 * 1000;
+
 export function mapSummaryResponse(
   resp: GetSummaryResponse,
   prev: TelemetrySnapshot,
@@ -282,9 +290,23 @@ export function mapSummaryResponse(
       ? nowMs
       : prev.flappiestChangedAtMs;
 
-  // Expire anomalies older than 10 minutes (matching Go's updateMetrics)
-  const anomalyCutoff = nowMs - 10 * 60 * 1000;
-  const anomalies = prev.anomalies.filter((a) => a.timestampMs > anomalyCutoff);
+  // Expire stale BGP warnings (3m TTL) and clear warnings once live BGP summary reports 0 active prefixes & ~0/s rate
+  const anomalyCutoff = nowMs - BGP_WARNING_TTL_MS;
+  const anomalies = prev.anomalies.filter((a) => {
+    if (a.timestampMs <= anomalyCutoff) return false;
+    if (!resp.loadingHistorical && nowMs - a.timestampMs > BGP_RECONCILE_GRACE_MS) {
+      const row = rowMap.get(a.classification);
+      if (
+        row &&
+        row.ipv4PrefixCount === 0 &&
+        row.ipv6PrefixCount === 0 &&
+        row.rate < 0.05
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
 
   const huntingRate = rowMap.get(Classification.PATH_HUNTING)?.rate ?? 0;
   const nextHistory = [
@@ -372,6 +394,17 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
 
   let detailLabel = 'Scope';
   let detailValue = 'Global';
+  let locationSummary: string | undefined;
+
+  const formatAlertLocation = (): string | undefined => {
+    const city = alert.location?.city?.trim();
+    const code = (alert.location?.country || alert.country || '').trim();
+    const countryName = code ? countryNameFromCode(code) : '';
+    if (city && countryName) return `${city}, ${countryName}`;
+    if (city) return city;
+    if (countryName) return countryName;
+    return undefined;
+  };
 
   switch (alert.alertType) {
     case AlertType.BY_LOCATION:
@@ -385,16 +418,12 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
     case AlertType.BY_ASN:
       detailLabel = 'Network';
       detailValue = alert.asName ? `AS${alert.asn} ${alert.asName}` : `AS${alert.asn}`;
-      if (alert.location?.city) {
-        detailValue += ` (${alert.location.city}, ${alert.location.country})`;
-      }
+      locationSummary = formatAlertLocation();
       break;
     case AlertType.BY_ORGANIZATION:
       detailLabel = 'Organization';
       detailValue = alert.organization || 'Unknown Org';
-      if (alert.location?.city) {
-        detailValue += ` (${alert.location.city}, ${alert.location.country})`;
-      }
+      locationSummary = formatAlertLocation();
       break;
     case AlertType.BY_COUNTRY:
       detailLabel = 'Country';
@@ -406,7 +435,9 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
     detailValue += ` across ${alert.asnCount} networks`;
   }
 
-  const tsMs = Number(alert.timestamp) * 1000 || Date.now();
+  const tsSec = Number(alert.timestamp);
+  if (!Number.isFinite(tsSec) || tsSec <= 0) return null;
+  const tsMs = tsSec * 1000;
   const targetKey =
     alert.alertType === AlertType.BY_LOCATION && alert.location
       ? `${alert.location.lat.toFixed(1)}:${alert.location.lon.toFixed(1)}`
@@ -445,6 +476,8 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
     shortLabel = `AS${alert.asn}`;
   }
 
+  const countryCode = (alert.country || alert.location?.country || '').toUpperCase();
+
   return {
     id: `alert-${alert.alertType}-${ct}-${targetKey}`,
     timestampMs: tsMs,
@@ -453,13 +486,59 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
     impactLine: `${impactParts.join(' · ')} (+${Math.round(alert.percentageIncrease)}%)`,
     detailLabel,
     detailValue,
+    locationSummary,
     uiHex: meta.uiHex,
     priority: meta.priority,
     resolved: false,
     lat,
     lon,
     shortLabel,
+    alertType: alert.alertType,
+    asn: alert.asn || undefined,
+    asnCount: alert.asnCount || 1,
+    countryCode: countryCode || undefined,
   };
+}
+
+function anomalyScopeRank(a: CriticalAnomalyItem): number {
+  const asnCount = a.asnCount ?? 1;
+  switch (a.alertType) {
+    case AlertType.BY_COUNTRY:
+      return asnCount >= 2 ? 5 : 0;
+    case AlertType.BY_LOCATION:
+      return asnCount >= 2 ? 4 : 1;
+    case AlertType.BY_ORGANIZATION:
+      return asnCount >= 2 ? 3 : 1;
+    case AlertType.BY_ASN:
+      return 2;
+    default:
+      return 2;
+  }
+}
+
+function isSameIncidentAcrossScopes(a: CriticalAnomalyItem, b: CriticalAnomalyItem): boolean {
+  if (a.classification !== b.classification) return false;
+  if (Math.abs(a.timestampMs - b.timestampMs) > 2 * 60 * 1000) return false;
+  if (a.asn && b.asn && a.asn === b.asn) return true;
+  if (
+    a.lat !== undefined &&
+    a.lon !== undefined &&
+    b.lat !== undefined &&
+    b.lon !== undefined &&
+    Math.abs(a.lat - b.lat) < 1.0 &&
+    Math.abs(a.lon - b.lon) < 1.0
+  ) {
+    return true;
+  }
+  if (
+    a.countryCode &&
+    b.countryCode &&
+    a.countryCode === b.countryCode &&
+    (a.alertType === AlertType.BY_COUNTRY || b.alertType === AlertType.BY_COUNTRY)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function mergeAnomaly(
@@ -467,11 +546,20 @@ export function mergeAnomaly(
   item: CriticalAnomalyItem,
   nowMs: number,
 ): { list: CriticalAnomalyItem[]; isNew: boolean } {
-  const isNew = !list.some((a) => a.id === item.id);
-  const filtered = list.filter((a) => {
-    const ttlMs = a.priority >= 3 ? 12 * 60 * 1000 : 10 * 60 * 1000;
-    return a.timestampMs > nowMs - ttlMs && a.id !== item.id;
-  });
+  const cutoff = nowMs - BGP_WARNING_TTL_MS;
+  const fresh = list.filter((a) => a.timestampMs > cutoff && a.id !== item.id);
+  if (item.timestampMs <= cutoff) {
+    return { list: fresh, isNew: false };
+  }
+
+  // Cross-scope dedup: if an overlapping alert already exists at a better scope, keep the better one
+  const itemRank = anomalyScopeRank(item);
+  const overlapping = fresh.filter((a) => isSameIncidentAcrossScopes(a, item));
+  if (overlapping.some((a) => anomalyScopeRank(a) > itemRank)) {
+    return { list: fresh, isNew: false };
+  }
+  const filtered = fresh.filter((a) => !isSameIncidentAcrossScopes(a, item));
+  const isNew = !list.some((a) => a.id === item.id) && overlapping.length === 0;
   const next = [item, ...filtered];
   next.sort((a, b) => {
     if (a.resolved !== b.resolved) return a.resolved ? 1 : -1;

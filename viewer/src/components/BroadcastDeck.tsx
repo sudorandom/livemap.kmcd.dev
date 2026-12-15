@@ -84,10 +84,10 @@ const SLIDE_META: Record<
     liveDurationMs: 26_000,
   },
   warnings: {
-    title: 'BGP Warnings',
+    title: 'BGP Alerts',
     dot: '#ffcf56',
     explainer:
-      'Automated warnings spotted in live BGP routing feeds, flagging possible route leaks, hijacks, and sudden prefix drops.',
+      'Automated alerts spotted in live BGP routing feeds, flagging possible route leaks, hijacks, and sudden prefix drops.',
     liveDurationMs: 26_000,
   },
   states: {
@@ -257,7 +257,7 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
   }
 
   return (
-    <div className="px-[1rem] py-[0.58rem] border-r hud-divider flex flex-col justify-between font-mono-num leading-none">
+    <div className="px-[1rem] py-[0.42rem] border-r hud-divider flex flex-col justify-between font-mono-num leading-none">
       {/* Row 1: Throughput + Live Sparkline */}
       <div className="flex items-center gap-[0.65rem]">
         <span className="text-[0.64rem] font-semibold uppercase tracking-[0.07em] text-[#a5bdd6] shrink-0">
@@ -591,7 +591,7 @@ function ActiveDisruptionColumns({
   nowMs: number;
 }) {
   return (
-    <div className="grid grid-cols-3 items-start">
+    <div className="grid grid-cols-3 items-center h-full">
       {entries.map((entry, idx) => {
         const dividerClass =
           idx < entries.length - 1 ? 'border-r border-[rgba(140,188,236,0.16)]' : '';
@@ -599,7 +599,9 @@ function ActiveDisruptionColumns({
           const item = entry.item;
           const locText =
             item.locations.length > 0
-              ? item.locations.map(countryNameFromCode).slice(0, 2).join(', ')
+              ? item.locations.length <= 3
+                ? item.locations.map(countryNameFromCode).join(', ')
+                : `${item.locations.slice(0, 3).map(countryNameFromCode).join(', ')} +${item.locations.length - 3}`
               : item.scope || 'Global';
           const asnText =
             item.asns.length > 0
@@ -612,7 +614,7 @@ function ActiveDisruptionColumns({
           return (
             <div
               key={item.id}
-              className={`px-[0.7rem] first:pl-0 last:pr-0 flex flex-col gap-[0.22rem] min-w-0 ${dividerClass}`}
+              className={`px-[0.7rem] first:pl-0 last:pr-0 py-[0.1rem] flex flex-col justify-center gap-[0.2rem] min-w-0 ${dividerClass}`}
             >
               <div className="flex items-center justify-between gap-[0.4rem]">
                 <div className="flex items-center gap-[0.36rem] shrink-0">
@@ -631,7 +633,7 @@ function ActiveDisruptionColumns({
                 )}
               </div>
 
-              <div className="text-[0.84rem] font-semibold text-[#f4f8fd] truncate">
+              <div className="text-[0.84rem] leading-[1.2] font-semibold text-[#f4f8fd] break-words">
                 {locText}
                 {item.scope && item.scope.toLowerCase() !== locText.toLowerCase() ? (
                   <span className="text-[#b6cae0] font-normal"> · {item.scope}</span>
@@ -639,13 +641,13 @@ function ActiveDisruptionColumns({
               </div>
 
               {asnText && (
-                <div className="font-mono-num text-[0.72rem] font-medium text-[#c2d5e8] truncate">
+                <div className="font-mono-num text-[0.72rem] leading-[1.2] font-medium text-[#c2d5e8] break-words">
                   {asnText}
                 </div>
               )}
 
               {item.description && (
-                <div className="text-[0.72rem] text-[#9eb6cf] line-clamp-2 leading-[1.3]">
+                <div className="text-[0.72rem] text-[#9eb6cf] line-clamp-2 leading-[1.24]">
                   {item.description}
                 </div>
               )}
@@ -659,7 +661,7 @@ function ActiveDisruptionColumns({
         return (
           <div
             key={item.id}
-            className={`px-[0.7rem] first:pl-0 last:pr-0 flex flex-col gap-[0.2rem] min-w-0 ${dividerClass}`}
+            className={`px-[0.7rem] first:pl-0 last:pr-0 py-[0.1rem] flex flex-col justify-center gap-[0.18rem] min-w-0 ${dividerClass}`}
           >
             <div className="flex items-center justify-between gap-[0.4rem] min-w-0">
               <div className="flex items-center gap-[0.36rem] shrink-0">
@@ -681,25 +683,31 @@ function ActiveDisruptionColumns({
               )}
             </div>
 
-            <div className="text-[0.84rem] font-semibold text-[#f4f8fd] truncate">
+            <div className="text-[0.84rem] leading-[1.2] font-semibold text-[#f4f8fd] break-words">
               {item.detailValue}
             </div>
 
+            {item.locationSummary && (
+              <div className="text-[0.74rem] leading-[1.2] text-[#b4c9df] break-words">
+                {item.locationSummary}
+              </div>
+            )}
+
             {!hasCompactImpact && (
-              <div className="font-mono-num text-[0.72rem] font-medium text-[#c2d5e8] leading-[1.3]">
+              <div className="font-mono-num text-[0.72rem] font-medium text-[#c2d5e8] leading-[1.22] break-words">
                 {item.impactLine}
               </div>
             )}
 
             {item.secondaryValue && (
-              <div className="text-[0.74rem] text-[#b4c9df] truncate">
+              <div className="text-[0.74rem] leading-[1.2] text-[#b4c9df] break-words">
                 <span className="text-[#86a0bc]">{item.secondaryLabel}: </span>
                 {item.secondaryValue}
               </div>
             )}
 
             {item.prefixesSummary && (
-              <div className="font-mono-num text-[0.7rem] text-[#8ea8c4] truncate">
+              <div className="font-mono-num text-[0.7rem] leading-[1.2] text-[#8ea8c4] break-words">
                 {item.prefixesSummary}
               </div>
             )}
@@ -792,6 +800,16 @@ function pullNextSlide(
   return isPaginatedSlide(fallback) ? { slide: fallback, page: 0 } : { slide: fallback };
 }
 
+function isSignificantCountryVolatility(c: {
+  eventCount: number;
+  percentage: number;
+}): boolean {
+  return (
+    (c.eventCount >= 15 && c.percentage >= 2.0) ||
+    (c.eventCount >= 100 && c.percentage >= 1.0)
+  );
+}
+
 function hasRpkiData(rpki: RpkiSnapshot): boolean {
   return (
     rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n ||
@@ -846,7 +864,11 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
   const hasDisruptions = disruptionPageCount > 0;
   const hasWarnings = warningPageCount > 0;
   const hasFlappiest = flappiestNetworks.length > 0;
-  const hasCountries = volatileCountries.length > 0;
+  const significantCountries = useMemo(
+    () => volatileCountries.filter(isSignificantCountryVolatility),
+    [volatileCountries],
+  );
+  const hasCountries = significantCountries.length > 0;
   const hasRpki = hasRpkiData(rpki);
   const hasBackbone =
     upstreamTransits.length > 0 ||
@@ -1234,7 +1256,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
   const leftStateRows = rows.filter((r) => LEFT_STATE_TYPES.has(r.type));
   const rightStateRows = rows.filter((r) => !LEFT_STATE_TYPES.has(r.type));
 
-  const topCountries = volatileCountries.slice(0, 4);
+  const topCountries = significantCountries.slice(0, 4);
   const maxCountryPct = Math.max(0.05, ...topCountries.map((c) => c.percentage));
 
   const hasV4Rpki = rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n;
@@ -1247,9 +1269,9 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
 
       {/* Right Rotating Stage: Plain-English Context + Wide Live Data */}
       <div className="relative min-w-0 h-full overflow-hidden">
-        <div className="grid grid-cols-[21.5rem_1fr] h-full px-[1.15rem] py-[0.62rem] gap-[1.15rem]">
+        <div className="grid grid-cols-[21.5rem_1fr] h-full px-[1.1rem] py-[0.36rem] gap-[1.1rem]">
           {/* Context Column */}
-          <div className="border-r hud-divider pr-[1.1rem] flex flex-col gap-[0.5rem] min-w-0">
+          <div className="border-r hud-divider pr-[1.05rem] py-[0.12rem] flex flex-col gap-[0.42rem] min-w-0">
             <div className="flex items-center justify-between gap-[0.5rem]">
               {/* Title fades cleanly on slide swap while dots stay persistently visible */}
               <div
@@ -1394,7 +1416,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
             )}
 
             {displayedSlide === 'states' && (
-              <div className="grid grid-cols-2 gap-x-[1.35rem] items-start">
+              <div className="grid grid-cols-2 gap-x-[1.35rem] items-center h-full">
                 <StateBreakdownColumn rows={leftStateRows} maxRate={maxRate} />
                 <StateBreakdownColumn rows={rightStateRows} maxRate={maxRate} />
               </div>
@@ -1413,7 +1435,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                   </span>
                 </div>
               ) : (
-                <div className="grid grid-cols-[1.06fr_1fr] gap-x-[1.45rem] items-center h-full">
+                <div className="grid grid-cols-[1.05fr_1fr] gap-x-[1.35rem] items-center h-full">
                   {flappiestLeader && (() => {
                     const leaderFlappingFor = formatDurationSinceUnix(
                       flappiestLeader.flappingSince,
@@ -1428,34 +1450,34 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                       : `AS${flappiestLeader.asn}`;
                     return (
                       <div
-                        className={`flex flex-col justify-center gap-[0.26rem] min-w-0 ${
-                          hasRunnersUp ? 'border-r border-[#93c5fd]/14 pr-[1.45rem]' : ''
+                        className={`flex flex-col justify-center gap-[0.22rem] min-w-0 ${
+                          hasRunnersUp ? 'border-r border-[#93c5fd]/14 pr-[1.35rem]' : ''
                         }`}
                       >
-                        <div className="flex items-baseline gap-[0.44rem] min-w-0">
+                        <div className="flex items-start gap-[0.44rem] min-w-0">
                           <svg
                             viewBox="0 0 24 24"
                             fill="currentColor"
                             aria-hidden="true"
-                            className="w-[1.04rem] h-[1.04rem] self-center text-[#ffc56b] shrink-0 drop-shadow-[0_0_6px_rgba(255,197,107,0.45)]"
+                            className="w-[1.04rem] h-[1.04rem] mt-[0.08rem] text-[#ffc56b] shrink-0 drop-shadow-[0_0_6px_rgba(255,197,107,0.45)]"
                           >
                             <path d="M3 18h18v2H3v-2zm0-2L1.5 6.5 7.5 11 12 4l4.5 7 6-4.5L21 16H3z" />
                           </svg>
-                          <span className="text-[1.04rem] leading-[1.15] font-bold text-[#f4f8fd] truncate">
+                          <div className="text-[1.02rem] leading-[1.18] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
                             {leaderTitle}
-                          </span>
-                          {leaderHasName && (
-                            <span className="font-mono-num text-[0.76rem] font-semibold text-[#8ea8c4] shrink-0">
-                              AS{flappiestLeader.asn}
-                            </span>
-                          )}
+                            {leaderHasName && (
+                              <span className="font-mono-num text-[0.76rem] font-semibold text-[#8ea8c4] ml-[0.42rem] whitespace-nowrap">
+                                AS{flappiestLeader.asn}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex items-baseline justify-between gap-[0.6rem] min-w-0">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-[0.6rem] gap-y-[0.1rem] min-w-0">
                           {flappiestLeader.prefix ? (
                             <span
-                              className={`font-mono-num leading-[1.2] text-[#b4c9df] whitespace-nowrap ${
+                              className={`font-mono-num leading-[1.2] text-[#b4c9df] break-all ${
                                 flappiestLeader.prefix.length > 26
-                                  ? 'text-[0.7rem]'
+                                  ? 'text-[0.72rem]'
                                   : 'text-[0.78rem]'
                               }`}
                             >
@@ -1472,7 +1494,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                           </span>
                         </div>
                         {(flappiestLeaderStreak || leaderFlappingFor) && (
-                          <div className="flex items-baseline gap-[0.55rem] font-mono-num text-[0.74rem] text-[#8ea8c4] mt-[0.06rem] truncate">
+                          <div className="flex flex-wrap items-baseline gap-x-[0.55rem] gap-y-[0.06rem] font-mono-num text-[0.74rem] text-[#8ea8c4] mt-[0.04rem]">
                             {flappiestLeaderStreak && (
                               <span>
                                 Noisiest network for{' '}
@@ -1498,7 +1520,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                     );
                   })()}
 
-                  <div className="flex flex-col justify-center gap-[0.62rem] min-w-0">
+                  <div className="flex flex-col justify-center gap-[0.48rem] min-w-0">
                     {flappiestNetworks.slice(1, 3).map((net, idx) => {
                       const flappingFor = formatDurationSinceUnix(net.flappingSince, nowMs);
                       const hasName =
@@ -1507,31 +1529,31 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                       return (
                         <div
                           key={`${net.asn}-${net.prefix}-${idx + 1}`}
-                          className="flex flex-col gap-[0.14rem] min-w-0"
+                          className="flex flex-col gap-[0.12rem] min-w-0"
                         >
-                          <div className="flex items-baseline justify-between gap-[0.5rem] min-w-0">
+                          <div className="flex items-start justify-between gap-[0.55rem] min-w-0">
                             <div className="flex items-baseline gap-[0.35rem] min-w-0">
                               <span className="font-mono-num text-[0.8rem] font-bold text-[#8ea8c4] shrink-0">
                                 {idx + 2}.
                               </span>
-                              <span className="text-[0.84rem] font-bold text-[#f4f8fd] truncate">
+                              <div className="text-[0.83rem] leading-[1.18] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
                                 {title}
-                              </span>
-                              {hasName && (
-                                <span className="font-mono-num text-[0.7rem] font-semibold text-[#8ea8c4] shrink-0">
-                                  AS{net.asn}
-                                </span>
-                              )}
+                                {hasName && (
+                                  <span className="font-mono-num text-[0.7rem] font-semibold text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
+                                    AS{net.asn}
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                            <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0">
+                            <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0 leading-[1.2]">
                               {formatShortNumber(net.flapCount)} flaps
                               {net.eventRate >= 0.05 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
                             </span>
                           </div>
-                          <div className="flex items-baseline justify-between gap-[0.5rem] pl-[1.15rem] min-w-0">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-[0.5rem] gap-y-[0.06rem] pl-[1.15rem] min-w-0">
                             <span
-                              className={`font-mono-num text-[#b4c9df] whitespace-nowrap ${
-                                net.prefix.length > 24 ? 'text-[0.66rem]' : 'text-[0.72rem]'
+                              className={`font-mono-num text-[#b4c9df] break-all leading-[1.2] ${
+                                net.prefix.length > 24 ? 'text-[0.68rem]' : 'text-[0.72rem]'
                               }`}
                             >
                               {net.prefix || `AS${net.asn}`}
@@ -1550,7 +1572,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
               ))}
 
             {displayedSlide === 'countries' && (
-              <div className="grid grid-cols-2 gap-x-[1.6rem] gap-y-[0.7rem]">
+              <div className="grid grid-cols-2 gap-x-[1.6rem] gap-y-[0.65rem] items-center h-full content-center">
                 {topCountries.map((c) => {
                   const pct = Math.max(0, Math.min(100, c.percentage));
                   const barWidth = Math.max(8, Math.min(100, (pct / maxCountryPct) * 100));
@@ -1565,9 +1587,9 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                   return (
                     <div key={c.countryCode} className="space-y-[0.24rem] min-w-0">
                       <div className="flex items-baseline justify-between gap-[0.5rem] text-[0.82rem]">
-                        <span className="text-[#f4f8fd] font-semibold truncate">
+                        <span className="text-[#f4f8fd] font-semibold leading-[1.18] break-words min-w-0">
                           {countryNameFromCode(c.countryCode)}
-                          <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] ml-[0.35rem]">
+                          <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
                             {c.countryCode}
                           </span>
                         </span>
@@ -1615,8 +1637,8 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
             )}
 
             {displayedSlide === 'backbone' && (
-              <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center">
-                <div className="pr-[1.2rem] flex flex-col gap-[0.32rem] min-w-0">
+              <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center h-full">
+                <div className="pr-[1.2rem] flex flex-col justify-center gap-[0.3rem] min-w-0">
                   <div className="font-mono-num text-[0.64rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase">
                     Top Upstream Transits
                   </div>
@@ -1629,9 +1651,9 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                     return (
                       <div key={t.asn} className="space-y-[0.12rem] min-w-0">
                         <div className="flex items-baseline justify-between gap-[0.45rem] text-[0.78rem]">
-                          <span className="text-[#f4f8fd] font-semibold truncate">
+                          <span className="text-[#f4f8fd] font-semibold leading-[1.18] line-clamp-2 break-words min-w-0">
                             {t.asName || `AS${t.asn}`}
-                            <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem]">
+                            <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
                               AS{t.asn}
                             </span>
                           </span>
@@ -1653,7 +1675,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                   })}
                 </div>
 
-                <div className="pl-[1.2rem] flex flex-col justify-center gap-[0.55rem] min-w-0">
+                <div className="pl-[1.2rem] flex flex-col justify-center gap-[0.52rem] min-w-0">
                   {maxPrependedPath && (
                     <div className="min-w-0">
                       <div className="flex items-baseline justify-between gap-[0.45rem]">
@@ -1664,13 +1686,23 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                           {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
                         </span>
                       </div>
-                      <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.1rem]">
-                        AS{maxPrependedPath.asn}
-                        {maxPrependedPath.asName ? ` ${maxPrependedPath.asName}` : ''} ·{' '}
-                        <span className="font-mono-num text-[#9edfff]">
-                          {maxPrependedPath.prefix}
-                        </span>
+                      <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
+                        {maxPrependedPath.asName ? (
+                          <>
+                            {maxPrependedPath.asName}{' '}
+                            <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] whitespace-nowrap">
+                              AS{maxPrependedPath.asn}
+                            </span>
+                          </>
+                        ) : (
+                          `AS${maxPrependedPath.asn}`
+                        )}
                       </div>
+                      {maxPrependedPath.prefix && (
+                        <div className="font-mono-num text-[0.72rem] leading-[1.2] text-[#9edfff] break-all mt-[0.06rem]">
+                          {maxPrependedPath.prefix}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1684,7 +1716,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                           {formatShortNumber(largestOrgIpv4Count)} IPs
                         </span>
                       </div>
-                      <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.1rem]">
+                      <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
                         {largestOrgName}
                       </div>
                     </div>

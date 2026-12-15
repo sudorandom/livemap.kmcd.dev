@@ -1040,6 +1040,112 @@ fn aggregate_alert_ipv4(unique_prefixes: &HashSet<&str>) -> u64 {
         .sum()
 }
 
+struct AlertCandidate {
+    alert_key: String,
+    alert: Alert,
+    prefixes: HashSet<String>,
+    unique_asns: usize,
+    unique_orgs: usize,
+    unique_cities: usize,
+}
+
+fn count_scope_diversity(entries: &[Arc<rolling_windows::WindowEntry>]) -> (usize, usize, usize) {
+    let mut asns: HashSet<u32> = HashSet::new();
+    let mut orgs: HashSet<String> = HashSet::new();
+    let mut cities: HashSet<String> = HashSet::new();
+
+    for e in entries {
+        if e.asn != 0 {
+            asns.insert(e.asn);
+        }
+        if let Some(ref org) = e.org_name
+            && !org.is_empty()
+        {
+            orgs.insert(org.as_str().to_string());
+        } else if e.asn != 0 {
+            orgs.insert(format!("asn:{}", e.asn));
+        }
+        if let Some(ref city) = e.city
+            && !city.is_empty()
+        {
+            let country = e.country.as_deref().map_or("", |s| s.as_str());
+            cities.insert(format!("{}:{}", country, city));
+        } else if e.lat != 0.0 || e.lon != 0.0 {
+            cities.insert(format!(
+                "{}:{}",
+                (e.lat * 2.0).round() as i32,
+                (e.lon * 2.0).round() as i32
+            ));
+        }
+    }
+
+    (asns.len(), orgs.len(), cities.len())
+}
+
+fn alert_scope_tier(c: &AlertCandidate) -> u8 {
+    match c.alert.alert_type.as_known() {
+        // Multi-city, multi-organization national outage
+        Some(AlertType::ByCountry)
+            if c.unique_asns >= 2 && c.unique_orgs >= 2 && c.unique_cities >= 2 =>
+        {
+            6
+        }
+        // Multi-organization local/city incident
+        Some(AlertType::ByLocation) if c.unique_asns >= 2 && c.unique_orgs >= 2 => 5,
+        // Multi-ASN outage inside one organization
+        Some(AlertType::ByOrganization) if c.unique_asns >= 2 => 4,
+        // Single-ASN incident
+        Some(AlertType::ByAsn) => 3,
+        // Single-entity fallbacks (only emitted if no better-scoped alert covers those prefixes)
+        Some(AlertType::ByOrganization) => 2,
+        Some(AlertType::ByLocation) => 1,
+        Some(AlertType::ByCountry) => 0,
+        _ => 0,
+    }
+}
+
+fn deduplicate_alerts_by_scope(
+    mut candidates: Vec<AlertCandidate>,
+    emitted_alerts: &mut HashMap<String, i64>,
+    now_tick: i64,
+) -> Vec<Alert> {
+    candidates.sort_by(|a, b| {
+        alert_scope_tier(b)
+            .cmp(&alert_scope_tier(a))
+            .then_with(|| {
+                b.alert
+                    .anomaly_score
+                    .partial_cmp(&a.alert.anomaly_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| b.alert.impacted_ipv4_ips.cmp(&a.alert.impacted_ipv4_ips))
+    });
+
+    let mut accepted: Vec<AlertCandidate> = Vec::new();
+    for c in candidates {
+        let overlaps_accepted = accepted.iter().any(|kept| {
+            if kept.alert.classification != c.alert.classification {
+                return false;
+            }
+            let min_len = kept.prefixes.len().min(c.prefixes.len());
+            if min_len == 0 {
+                return false;
+            }
+            let shared = kept.prefixes.intersection(&c.prefixes).count();
+            shared * 2 >= min_len
+        });
+
+        // Mark cooldown for both the winning scope and suppressed duplicates so narrower/broader
+        // scopes of the same incident do not stagger out on subsequent 60-second ticks.
+        emitted_alerts.insert(c.alert_key.clone(), now_tick);
+        if !overlaps_accepted {
+            accepted.push(c);
+        }
+    }
+
+    accepted.into_iter().map(|c| c.alert).collect()
+}
+
 fn build_rpc_app(
     service: Arc<LiveMapServiceImpl>,
     cors_origin: &str,
@@ -1981,7 +2087,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let emitted_alerts_val = emitted_alerts.clone();
             alerts = match tokio::task::spawn_blocking(move || {
                 let mut emitted_alerts_clone = emitted_alerts_val;
-                let mut alerts = Vec::new();
+                let mut candidates: Vec<AlertCandidate> = Vec::new();
                 let rw = rw_cloned;
                 emitted_alerts_clone.retain(|_, v| now_tick - *v < 3600); // 1 hour window
 
@@ -2046,37 +2152,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && anomaly_score >= 2.0
                         && now_tick - last_emitted >= 300
                     {
-                        emitted_alerts_clone.insert(alert_key, now_tick);
-                        alerts.push(Alert {
-                            alert_type: AlertType::ByLocation.into(),
-                            location: MessageField::some(livemap_proto::AlertLocation {
-                                city: top_city.to_string(),
-                                country: top_country.to_string(),
-                                lat: lat_q as f32 / 10.0,
-                                lon: lon_q as f32 / 10.0,
-                                radius_km: 11.0,
+                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
+                            count_scope_diversity(v);
+                        candidates.push(AlertCandidate {
+                            alert_key,
+                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
+                            unique_asns: unique_asns_n,
+                            unique_orgs: unique_orgs_n,
+                            unique_cities: unique_cities_n,
+                            alert: Alert {
+                                alert_type: AlertType::ByLocation.into(),
+                                location: MessageField::some(livemap_proto::AlertLocation {
+                                    city: top_city.to_string(),
+                                    country: top_country.to_string(),
+                                    lat: lat_q as f32 / 10.0,
+                                    lon: lon_q as f32 / 10.0,
+                                    radius_km: 11.0,
+                                    ..Default::default()
+                                }),
+                                asn: 0,
+                                country: String::new(),
+                                classification: map_classification(class).into(),
+                                events_count: count,
+                                delta,
+                                timestamp: now_tick,
+                                impacted_ipv4_ips: ipv4_count,
+                                impacted_ipv6_prefixes: ipv6_prefixes,
+                                percentage_increase,
+                                as_name: String::new(),
+                                organization: String::new(),
+                                asn_count: unique_asns.len() as u32,
+                                anomaly_score: anomaly_score as f32,
+                                sample_events: v
+                                    .iter()
+                                    .rev()
+                                    .take(5)
+                                    .map(|e| entry_to_transition(e, class))
+                                    .collect(),
                                 ..Default::default()
-                            }),
-                            asn: 0,
-                            country: String::new(),
-                            classification: map_classification(class).into(),
-                            events_count: count,
-                            delta,
-                            timestamp: now_tick,
-                            impacted_ipv4_ips: ipv4_count,
-                            impacted_ipv6_prefixes: ipv6_prefixes,
-                            percentage_increase,
-                            as_name: String::new(),
-                            organization: String::new(),
-                            asn_count: unique_asns.len() as u32,
-                            anomaly_score: anomaly_score as f32,
-                            sample_events: v
-                                .iter()
-                                .rev()
-                                .take(5)
-                                .map(|e| entry_to_transition(e, class))
-                                .collect(),
-                            ..Default::default()
+                            },
                         });
                     }
                 }
@@ -2120,30 +2234,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && anomaly_score >= 2.0
                         && now_tick - last_emitted >= 300
                     {
-                        emitted_alerts_clone.insert(alert_key, now_tick);
-                        alerts.push(Alert {
-                            alert_type: AlertType::ByAsn.into(),
-                            location: MessageField::some(select_dominant_location(v, None)),
-                            asn,
-                            country: String::new(),
-                            classification: map_classification(class).into(),
-                            events_count: count,
-                            delta,
-                            timestamp: now_tick,
-                            impacted_ipv4_ips: ipv4_count,
-                            impacted_ipv6_prefixes: ipv6_prefixes,
-                            percentage_increase,
-                            as_name: as_name.to_string(),
-                            organization: String::new(),
-                            asn_count: 1,
-                            anomaly_score: anomaly_score as f32,
-                            sample_events: v
-                                .iter()
-                                .rev()
-                                .take(5)
-                                .map(|e| entry_to_transition(e, class))
-                                .collect(),
-                            ..Default::default()
+                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
+                            count_scope_diversity(v);
+                        candidates.push(AlertCandidate {
+                            alert_key,
+                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
+                            unique_asns: unique_asns_n,
+                            unique_orgs: unique_orgs_n,
+                            unique_cities: unique_cities_n,
+                            alert: Alert {
+                                alert_type: AlertType::ByAsn.into(),
+                                location: MessageField::some(select_dominant_location(v, None)),
+                                asn,
+                                country: String::new(),
+                                classification: map_classification(class).into(),
+                                events_count: count,
+                                delta,
+                                timestamp: now_tick,
+                                impacted_ipv4_ips: ipv4_count,
+                                impacted_ipv6_prefixes: ipv6_prefixes,
+                                percentage_increase,
+                                as_name: as_name.to_string(),
+                                organization: String::new(),
+                                asn_count: 1,
+                                anomaly_score: anomaly_score as f32,
+                                sample_events: v
+                                    .iter()
+                                    .rev()
+                                    .take(5)
+                                    .map(|e| entry_to_transition(e, class))
+                                    .collect(),
+                                ..Default::default()
+                            },
                         });
                     }
                 }
@@ -2185,33 +2307,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && anomaly_score >= 2.0
                         && now_tick - last_emitted >= 300
                     {
-                        emitted_alerts_clone.insert(alert_key, now_tick);
-                        alerts.push(Alert {
-                            alert_type: AlertType::ByCountry.into(),
-                            location: MessageField::some(select_dominant_location(
-                                v,
-                                Some(country.as_str()),
-                            )),
-                            asn: 0,
-                            country: country.clone(),
-                            classification: map_classification(*class).into(),
-                            events_count: count,
-                            delta,
-                            timestamp: now_tick,
-                            impacted_ipv4_ips: ipv4_count,
-                            impacted_ipv6_prefixes: ipv6_prefixes,
-                            percentage_increase,
-                            as_name: String::new(),
-                            organization: String::new(),
-                            asn_count: unique_asns.len() as u32,
-                            anomaly_score: anomaly_score as f32,
-                            sample_events: v
-                                .iter()
-                                .rev()
-                                .take(5)
-                                .map(|e| entry_to_transition(e, *class))
-                                .collect(),
-                            ..Default::default()
+                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
+                            count_scope_diversity(v);
+                        candidates.push(AlertCandidate {
+                            alert_key,
+                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
+                            unique_asns: unique_asns_n,
+                            unique_orgs: unique_orgs_n,
+                            unique_cities: unique_cities_n,
+                            alert: Alert {
+                                alert_type: AlertType::ByCountry.into(),
+                                location: MessageField::some(select_dominant_location(
+                                    v,
+                                    Some(country.as_str()),
+                                )),
+                                asn: 0,
+                                country: country.clone(),
+                                classification: map_classification(*class).into(),
+                                events_count: count,
+                                delta,
+                                timestamp: now_tick,
+                                impacted_ipv4_ips: ipv4_count,
+                                impacted_ipv6_prefixes: ipv6_prefixes,
+                                percentage_increase,
+                                as_name: String::new(),
+                                organization: String::new(),
+                                asn_count: unique_asns.len() as u32,
+                                anomaly_score: anomaly_score as f32,
+                                sample_events: v
+                                    .iter()
+                                    .rev()
+                                    .take(5)
+                                    .map(|e| entry_to_transition(e, *class))
+                                    .collect(),
+                                ..Default::default()
+                            },
                         });
                     }
                 }
@@ -2253,34 +2383,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && anomaly_score >= 2.0
                         && now_tick - last_emitted >= 300
                     {
-                        emitted_alerts_clone.insert(alert_key, now_tick);
-                        alerts.push(Alert {
-                            alert_type: AlertType::ByOrganization.into(),
-                            location: MessageField::some(select_dominant_location(v, None)),
-                            asn: 0,
-                            country: String::new(),
-                            classification: map_classification(*class).into(),
-                            events_count: count,
-                            delta,
-                            timestamp: now_tick,
-                            impacted_ipv4_ips: ipv4_count,
-                            impacted_ipv6_prefixes: ipv6_prefixes,
-                            percentage_increase,
-                            as_name: String::new(),
-                            organization: org.clone(),
-                            asn_count: unique_asns.len() as u32,
-                            anomaly_score: anomaly_score as f32,
-                            sample_events: v
-                                .iter()
-                                .rev()
-                                .take(5)
-                                .map(|e| entry_to_transition(e, *class))
-                                .collect(),
-                            ..Default::default()
+                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
+                            count_scope_diversity(v);
+                        candidates.push(AlertCandidate {
+                            alert_key,
+                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
+                            unique_asns: unique_asns_n,
+                            unique_orgs: unique_orgs_n,
+                            unique_cities: unique_cities_n,
+                            alert: Alert {
+                                alert_type: AlertType::ByOrganization.into(),
+                                location: MessageField::some(select_dominant_location(v, None)),
+                                asn: 0,
+                                country: String::new(),
+                                classification: map_classification(*class).into(),
+                                events_count: count,
+                                delta,
+                                timestamp: now_tick,
+                                impacted_ipv4_ips: ipv4_count,
+                                impacted_ipv6_prefixes: ipv6_prefixes,
+                                percentage_increase,
+                                as_name: String::new(),
+                                organization: org.clone(),
+                                asn_count: unique_asns.len() as u32,
+                                anomaly_score: anomaly_score as f32,
+                                sample_events: v
+                                    .iter()
+                                    .rev()
+                                    .take(5)
+                                    .map(|e| entry_to_transition(e, *class))
+                                    .collect(),
+                                ..Default::default()
+                            },
                         });
                     }
                 }
 
+                let alerts =
+                    deduplicate_alerts_by_scope(candidates, &mut emitted_alerts_clone, now_tick);
                 (alerts, emitted_alerts_clone)
             })
             .await
@@ -2992,5 +3132,148 @@ mod connect_rpc_tests {
 
         let _ = shutdown_tx.send(());
         let _ = server_task.await;
+    }
+
+    #[test]
+    fn test_deduplicate_alerts_by_scope() {
+        fn make_cand(
+            key: &str,
+            alert_type: AlertType,
+            prefixes: &[&str],
+            unique_asns: usize,
+            unique_orgs: usize,
+            unique_cities: usize,
+            score: f32,
+        ) -> AlertCandidate {
+            AlertCandidate {
+                alert_key: key.to_string(),
+                prefixes: prefixes.iter().map(|p| (*p).to_string()).collect(),
+                unique_asns,
+                unique_orgs,
+                unique_cities,
+                alert: Alert {
+                    alert_type: alert_type.into(),
+                    classification: ProtoClassification::Outage.into(),
+                    asn_count: unique_asns as u32,
+                    anomaly_score: score,
+                    impacted_ipv4_ips: 60_000,
+                    ..Default::default()
+                },
+            }
+        }
+
+        // 1. Single-ASN outage firing at all 4 scopes -> ByAsn wins and suppresses the other 3
+        let mut emitted = HashMap::new();
+        let pfxs = ["1.1.0.0/16", "1.2.0.0/16"];
+        let out = deduplicate_alerts_by_scope(
+            vec![
+                make_cand("country:CN:4", AlertType::ByCountry, &pfxs, 1, 1, 1, 10.0),
+                make_cand(
+                    "loc:399:1164:CN:4",
+                    AlertType::ByLocation,
+                    &pfxs,
+                    1,
+                    1,
+                    1,
+                    10.0,
+                ),
+                make_cand(
+                    "org:Telecom:4",
+                    AlertType::ByOrganization,
+                    &pfxs,
+                    1,
+                    1,
+                    1,
+                    10.0,
+                ),
+                make_cand("asn:4134:4", AlertType::ByAsn, &pfxs, 1, 1, 1, 10.0),
+            ],
+            &mut emitted,
+            1000,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].alert_type.as_known(), Some(AlertType::ByAsn));
+        // Suppressed duplicates also get cooldown entries
+        assert_eq!(emitted.get("country:CN:4"), Some(&1000));
+        assert_eq!(emitted.get("loc:399:1164:CN:4"), Some(&1000));
+        assert_eq!(emitted.get("org:Telecom:4"), Some(&1000));
+
+        // 2. Multi-ASN single-organization outage -> ByOrganization wins over ByAsn and ByCountry
+        let mut emitted2 = HashMap::new();
+        let out2 = deduplicate_alerts_by_scope(
+            vec![
+                make_cand("country:BR:4", AlertType::ByCountry, &pfxs, 3, 1, 2, 12.0),
+                make_cand(
+                    "org:VTal:4",
+                    AlertType::ByOrganization,
+                    &pfxs,
+                    3,
+                    1,
+                    2,
+                    12.0,
+                ),
+                make_cand(
+                    "asn:264575:4",
+                    AlertType::ByAsn,
+                    &["1.1.0.0/16"],
+                    1,
+                    1,
+                    1,
+                    8.0,
+                ),
+            ],
+            &mut emitted2,
+            2000,
+        );
+        assert_eq!(out2.len(), 1);
+        assert_eq!(
+            out2[0].alert_type.as_known(),
+            Some(AlertType::ByOrganization)
+        );
+
+        // 3. Multi-org single-city outage -> ByLocation wins over single-city ByCountry and ByAsn
+        let mut emitted3 = HashMap::new();
+        let out3 = deduplicate_alerts_by_scope(
+            vec![
+                make_cand("country:FR:4", AlertType::ByCountry, &pfxs, 4, 4, 1, 15.0),
+                make_cand(
+                    "loc:433:54:FR:4",
+                    AlertType::ByLocation,
+                    &pfxs,
+                    4,
+                    4,
+                    1,
+                    15.0,
+                ),
+                make_cand("asn:100:4", AlertType::ByAsn, &["1.1.0.0/16"], 1, 1, 1, 6.0),
+            ],
+            &mut emitted3,
+            3000,
+        );
+        assert_eq!(out3.len(), 1);
+        assert_eq!(out3[0].alert_type.as_known(), Some(AlertType::ByLocation));
+
+        // 4. Multi-city, multi-org national outage + unrelated ASN outage -> ByCountry + unrelated ByAsn
+        let mut emitted4 = HashMap::new();
+        let out4 = deduplicate_alerts_by_scope(
+            vec![
+                make_cand("country:SD:4", AlertType::ByCountry, &pfxs, 5, 4, 3, 20.0),
+                make_cand(
+                    "loc:156:325:SD:4",
+                    AlertType::ByLocation,
+                    &["1.1.0.0/16"],
+                    3,
+                    3,
+                    1,
+                    12.0,
+                ),
+                make_cand("asn:999:4", AlertType::ByAsn, &["9.9.0.0/16"], 1, 1, 1, 7.0),
+            ],
+            &mut emitted4,
+            4000,
+        );
+        assert_eq!(out4.len(), 2);
+        assert_eq!(out4[0].alert_type.as_known(), Some(AlertType::ByCountry));
+        assert_eq!(out4[1].alert_type.as_known(), Some(AlertType::ByAsn));
     }
 }
