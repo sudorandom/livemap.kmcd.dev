@@ -734,6 +734,15 @@ function pageCountFor(
   return 1;
 }
 
+function pickDefaultSlide(available: Set<SlideId>): SlideId {
+  if (available.has('disruptions')) return 'disruptions';
+  for (const id of WEIGHTED_PLAYLIST) {
+    if (available.has(id)) return id;
+  }
+  const first = available.values().next();
+  return first.done ? 'states' : first.value;
+}
+
 function pullNextSlide(
   cursorRef: { current: number },
   pendingPagesRef: { current: { slide: SlideId; page: number }[] },
@@ -752,7 +761,8 @@ function pullNextSlide(
   }
 
   if (available.size <= 1) {
-    return { slide: 'states' };
+    const only = pickDefaultSlide(available);
+    return isPaginatedSlide(only) ? { slide: only, page: 0 } : { slide: only };
   }
 
   for (let tries = 0; tries < WEIGHTED_PLAYLIST.length * 2; tries++) {
@@ -778,7 +788,8 @@ function pullNextSlide(
       return isPaginatedSlide(id) ? { slide: id, page: 0 } : { slide: id };
     }
   }
-  return { slide: 'states' };
+  const fallback = pickDefaultSlide(available);
+  return isPaginatedSlide(fallback) ? { slide: fallback, page: 0 } : { slide: fallback };
 }
 
 function hasRpkiData(rpki: RpkiSnapshot): boolean {
@@ -826,6 +837,12 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
 
   const disruptionPageCount = Math.ceil(activeCloudflareEntries.length / ALERTS_PER_PAGE);
   const warningPageCount = Math.ceil(activeBgpEntries.length / ALERTS_PER_PAGE);
+  const hasStateData = rows.some(
+    (r) => r.rate > 0 || r.asnCount > 0 || r.ipv4PrefixCount > 0 || r.ipv6PrefixCount > 0,
+  );
+  const hasStatesReady =
+    !loadingHistorical &&
+    (connectionState === 'demo' || (connectionState !== 'connecting' && hasStateData));
   const hasDisruptions = disruptionPageCount > 0;
   const hasWarnings = warningPageCount > 0;
   const hasFlappiest = flappiestNetworks.length > 0;
@@ -837,15 +854,26 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
 
   const availableSet = useMemo(() => {
-    const s = new Set<SlideId>(['states']);
+    const s = new Set<SlideId>();
+    if (hasStatesReady) s.add('states');
     if (hasDisruptions) s.add('disruptions');
     if (hasWarnings) s.add('warnings');
     if (hasFlappiest) s.add('flappiest');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
     if (hasBackbone) s.add('backbone');
+    // Keep states as a single fallback placeholder only when no other slide has data yet
+    if (s.size === 0) s.add('states');
     return s;
-  }, [hasDisruptions, hasWarnings, hasFlappiest, hasCountries, hasRpki, hasBackbone]);
+  }, [
+    hasStatesReady,
+    hasDisruptions,
+    hasWarnings,
+    hasFlappiest,
+    hasCountries,
+    hasRpki,
+    hasBackbone,
+  ]);
 
   const availableSetRef = useRef(availableSet);
   availableSetRef.current = availableSet;
@@ -867,7 +895,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
   }, []);
 
   const [queue, setQueue] = useState<QueueItem[]>(() => {
-    const firstSlide = pinnedSlide ?? (hasDisruptions ? 'disruptions' : 'states');
+    const firstSlide = pinnedSlide ?? pickDefaultSlide(availableSet);
     const firstItem: QueueItem = isPaginatedSlide(firstSlide)
       ? { uid: uidCounterRef.current++, slide: firstSlide, page: 0 }
       : { uid: uidCounterRef.current++, slide: firstSlide };
@@ -942,10 +970,10 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
             : makeItem(pinnedSlide, isPaginatedSlide(pinnedSlide) ? 0 : undefined)
           : currentValid
             ? current
-            : makeItem(
-                hasDisruptions ? 'disruptions' : 'states',
-                hasDisruptions ? 0 : undefined,
-              );
+            : (() => {
+                const nextDefault = pickDefaultSlide(availableSet);
+                return makeItem(nextDefault, isPaginatedSlide(nextDefault) ? 0 : undefined);
+              })();
 
       if (availableSet.size <= 1 && disruptionPageCount <= 1 && warningPageCount <= 1) {
         return prev.length === 1 && prev[0].uid === head.uid ? prev : [head];
@@ -1118,7 +1146,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
   const displayedSlide: SlideId =
     pinnedSlide && availableSet.has(pinnedSlide)
       ? pinnedSlide
-      : (displayedItem?.slide ?? 'states');
+      : (displayedItem?.slide ?? pickDefaultSlide(availableSet));
   const displayedDisruptionPage =
     displayedSlide === 'disruptions'
       ? Math.min(displayedItem?.page ?? 0, Math.max(0, disruptionPageCount - 1))
@@ -1385,45 +1413,63 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                   </span>
                 </div>
               ) : (
-                <div className="grid grid-cols-[1.08fr_1fr] gap-x-[1.45rem] items-center h-full">
+                <div className="grid grid-cols-[1.06fr_1fr] gap-x-[1.45rem] items-center h-full">
                   {flappiestLeader && (() => {
                     const leaderFlappingFor = formatDurationSinceUnix(
                       flappiestLeader.flappingSince,
                       nowMs,
                     );
                     const hasRunnersUp = flappiestNetworks.length > 1;
+                    const leaderHasName =
+                      Boolean(flappiestLeader.networkName) &&
+                      flappiestLeader.networkName !== `AS${flappiestLeader.asn}`;
+                    const leaderTitle = leaderHasName
+                      ? flappiestLeader.networkName
+                      : `AS${flappiestLeader.asn}`;
                     return (
                       <div
                         className={`flex flex-col justify-center gap-[0.26rem] min-w-0 ${
                           hasRunnersUp ? 'border-r border-[#93c5fd]/14 pr-[1.45rem]' : ''
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-[0.6rem] min-w-0">
-                          <div className="flex items-center gap-[0.42rem] min-w-0">
-                            <svg
-                              viewBox="0 0 24 24"
-                              fill="currentColor"
-                              aria-hidden="true"
-                              className="w-[1.08rem] h-[1.08rem] text-[#ffc56b] shrink-0 drop-shadow-[0_0_6px_rgba(255,197,107,0.45)]"
-                            >
-                              <path d="M3 18h18v2H3v-2zm0-2L1.5 6.5 7.5 11 12 4l4.5 7 6-4.5L21 16H3z" />
-                            </svg>
-                            <span className="font-mono-num text-[1.06rem] leading-[1.15] font-bold text-[#f4f8fd] truncate">
-                              {flappiestLeader.prefix || `AS${flappiestLeader.asn}`}
+                        <div className="flex items-baseline gap-[0.44rem] min-w-0">
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="currentColor"
+                            aria-hidden="true"
+                            className="w-[1.04rem] h-[1.04rem] self-center text-[#ffc56b] shrink-0 drop-shadow-[0_0_6px_rgba(255,197,107,0.45)]"
+                          >
+                            <path d="M3 18h18v2H3v-2zm0-2L1.5 6.5 7.5 11 12 4l4.5 7 6-4.5L21 16H3z" />
+                          </svg>
+                          <span className="text-[1.04rem] leading-[1.15] font-bold text-[#f4f8fd] truncate">
+                            {leaderTitle}
+                          </span>
+                          {leaderHasName && (
+                            <span className="font-mono-num text-[0.76rem] font-semibold text-[#8ea8c4] shrink-0">
+                              AS{flappiestLeader.asn}
                             </span>
-                          </div>
-                          <span className="font-mono-num text-[0.86rem] font-semibold text-[#ffc56b] shrink-0">
+                          )}
+                        </div>
+                        <div className="flex items-baseline justify-between gap-[0.6rem] min-w-0">
+                          {flappiestLeader.prefix ? (
+                            <span
+                              className={`font-mono-num leading-[1.2] text-[#b4c9df] whitespace-nowrap ${
+                                flappiestLeader.prefix.length > 26
+                                  ? 'text-[0.7rem]'
+                                  : 'text-[0.78rem]'
+                              }`}
+                            >
+                              {flappiestLeader.prefix}
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          <span className="font-mono-num text-[0.82rem] font-semibold text-[#ffc56b] shrink-0">
                             {formatShortNumber(flappiestLeader.flapCount)} flaps
                             {flappiestLeader.eventRate >= 0.05
                               ? ` (${flappiestLeader.eventRate.toFixed(1)}/s)`
                               : ''}
                           </span>
-                        </div>
-                        <div className="text-[0.86rem] leading-[1.2] text-[#d5e5f5] truncate">
-                          {flappiestLeader.networkName &&
-                          flappiestLeader.networkName !== `AS${flappiestLeader.asn}`
-                            ? `${flappiestLeader.networkName} (AS${flappiestLeader.asn})`
-                            : `AS${flappiestLeader.asn}`}
                         </div>
                         {(flappiestLeaderStreak || leaderFlappingFor) && (
                           <div className="flex items-baseline gap-[0.55rem] font-mono-num text-[0.74rem] text-[#8ea8c4] mt-[0.06rem] truncate">
@@ -1455,29 +1501,43 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                   <div className="flex flex-col justify-center gap-[0.62rem] min-w-0">
                     {flappiestNetworks.slice(1, 3).map((net, idx) => {
                       const flappingFor = formatDurationSinceUnix(net.flappingSince, nowMs);
+                      const hasName =
+                        Boolean(net.networkName) && net.networkName !== `AS${net.asn}`;
+                      const title = hasName ? net.networkName : `AS${net.asn}`;
                       return (
                         <div
                           key={`${net.asn}-${net.prefix}-${idx + 1}`}
-                          className="flex flex-col gap-[0.12rem] min-w-0"
+                          className="flex flex-col gap-[0.14rem] min-w-0"
                         >
-                          <div className="flex items-baseline justify-between gap-[0.5rem]">
-                            <span className="font-mono-num text-[0.82rem] font-bold text-[#f4f8fd] truncate">
-                              <span className="text-[#8ea8c4] mr-[0.35rem]">{idx + 2}.</span>
-                              {net.prefix || `AS${net.asn}`}
-                            </span>
+                          <div className="flex items-baseline justify-between gap-[0.5rem] min-w-0">
+                            <div className="flex items-baseline gap-[0.35rem] min-w-0">
+                              <span className="font-mono-num text-[0.8rem] font-bold text-[#8ea8c4] shrink-0">
+                                {idx + 2}.
+                              </span>
+                              <span className="text-[0.84rem] font-bold text-[#f4f8fd] truncate">
+                                {title}
+                              </span>
+                              {hasName && (
+                                <span className="font-mono-num text-[0.7rem] font-semibold text-[#8ea8c4] shrink-0">
+                                  AS{net.asn}
+                                </span>
+                              )}
+                            </div>
                             <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0">
                               {formatShortNumber(net.flapCount)} flaps
                               {net.eventRate >= 0.05 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
                             </span>
                           </div>
                           <div className="flex items-baseline justify-between gap-[0.5rem] pl-[1.15rem] min-w-0">
-                            <span className="text-[0.76rem] text-[#b4c9df] truncate">
-                              {net.networkName && net.networkName !== `AS${net.asn}`
-                                ? `${net.networkName} (AS${net.asn})`
-                                : `AS${net.asn}`}
+                            <span
+                              className={`font-mono-num text-[#b4c9df] whitespace-nowrap ${
+                                net.prefix.length > 24 ? 'text-[0.66rem]' : 'text-[0.72rem]'
+                              }`}
+                            >
+                              {net.prefix || `AS${net.asn}`}
                             </span>
                             {flappingFor && (
-                              <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] shrink-0">
+                              <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] shrink-0">
                                 flapping {flappingFor}
                               </span>
                             )}

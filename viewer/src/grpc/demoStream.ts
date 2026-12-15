@@ -323,7 +323,7 @@ export class DemoStreamRunner {
       create(FlappiestNetworkStatsSchema, {
         asn: 4134,
         networkName: 'CHINANET-BACKBONE',
-        prefix: '116.224.0.0/16',
+        prefix: '240e:00ff:e020:100::/48',
         flapCount: 18_420,
         eventRate: 14.6,
         flappingSince: BigInt(this.startSec - (3 * 86400 + 14 * 3600 + 25 * 60)),
@@ -332,7 +332,7 @@ export class DemoStreamRunner {
       create(FlappiestNetworkStatsSchema, {
         asn: 264575,
         networkName: 'V.TAL REDE NEUTRA',
-        prefix: '177.84.128.0/20',
+        prefix: '2804:014c:6580:4020::/56',
         flapCount: 12_910,
         eventRate: 9.8,
         flappingSince: BigInt(this.startSec - (19 * 3600 + 42 * 60)),
