@@ -101,4 +101,16 @@ impl Geolocation {
         shard.lock().put(ip, res.clone());
         res
     }
+
+    pub fn lookup_country_uncached(&self, ip: IpAddr) -> Option<String> {
+        for reader in &self.readers {
+            if let Ok(result) = reader.lookup(ip)
+                && let Ok(Some(country_data)) = result.decode::<maxminddb::geoip2::Country>()
+                && let Some(iso) = country_data.country.iso_code
+            {
+                return Some(iso.to_uppercase());
+            }
+        }
+        None
+    }
 }

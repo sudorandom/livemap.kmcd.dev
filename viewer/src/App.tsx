@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BroadcastDeck } from './components/BroadcastDeck';
+import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { PacificCaption } from './components/PacificCaption';
+import { buildChoroplethPalette, type MapLens } from './engine/choropleth';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import { DemoStreamRunner } from './grpc/demoStream';
 import {
@@ -22,6 +23,8 @@ interface ViewerConfig {
   smoothingSec: number;
   targetFps: number;
   hudBlur: boolean;
+  initialLensOverride: MapLens | 'auto';
+  pinnedFromUrl: boolean;
 }
 
 function readConfigFromUrl(): ViewerConfig {
@@ -50,6 +53,16 @@ function readConfigFromUrl(): ViewerConfig {
   const targetFps =
     Number.isFinite(fpsRaw) && fpsRaw >= 15 && fpsRaw <= 120 ? fpsRaw : 30;
 
+  const lensRaw = params.get('lens');
+  const initialLensOverride: MapLens | 'auto' =
+    lensRaw === 'live' ||
+    lensRaw === 'rpki' ||
+    lensRaw === 'ipv6' ||
+    lensRaw === 'volatility'
+      ? lensRaw
+      : 'auto';
+  const pinnedFromUrl = params.has('slide') || params.has('lens');
+
   return {
     endpoint: params.get('endpoint') || envEndpoint,
     demo: isDemo,
@@ -59,6 +72,8 @@ function readConfigFromUrl(): ViewerConfig {
     smoothingSec,
     targetFps,
     hudBlur: parseBool('blur', false),
+    initialLensOverride,
+    pinnedFromUrl,
   };
 }
 
@@ -75,6 +90,11 @@ export function App() {
   const [hideUi, setHideUi] = useState(initialConfig.hideUi);
   const [minimalUi, setMinimalUi] = useState(initialConfig.minimalUi);
   const [panelAdvanceSignal, setPanelAdvanceSignal] = useState(0);
+  const [activeSlide, setActiveSlide] = useState<SlideId>('states');
+  const [lensOverride, setLensOverride] = useState<MapLens | 'auto'>(
+    initialConfig.initialLensOverride,
+  );
+  const firstLensAppliedRef = useRef(false);
   const [contextEpoch, setContextEpoch] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
@@ -141,6 +161,9 @@ export function App() {
 
     void renderer.loadElevationTexture('/assets/earth-relief.png').catch((err) => {
       console.error('Failed to load earth elevation/bathymetry texture:', err);
+    });
+    void renderer.loadCountryIdTexture('/assets/country-ids.png').catch((err) => {
+      console.error('Failed to load country ID lookup texture:', err);
     });
     void renderer.loadSubmarineCables('/assets/cables.bin').catch((err) => {
       console.error('Failed to load submarine cables:', err);
@@ -234,6 +257,13 @@ export function App() {
       } else if (key === 'c') {
         const preset = rendererRef.current?.cycleCablePreset();
         if (preset) showToast(preset.label);
+      } else if (key === 'v') {
+        const order: (MapLens | 'auto')[] = ['auto', 'rpki', 'ipv6', 'volatility', 'live'];
+        setLensOverride((prev) => {
+          const next = order[(order.indexOf(prev) + 1) % order.length];
+          showToast(`MAP LENS: ${next.toUpperCase()}`);
+          return next;
+        });
       } else if (key === 's') {
         const enabled = rendererRef.current?.toggleSolar();
         if (enabled !== undefined) showToast(enabled ? 'SOLAR TERMINATOR: ON' : 'SOLAR TERMINATOR: OFF');
@@ -245,6 +275,34 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  const desiredMapLens: MapLens = useMemo(() => {
+    if (lensOverride !== 'auto') return lensOverride;
+    if (activeSlide === 'rpki') return 'rpki';
+    if (activeSlide === 'ipv6') return 'ipv6';
+    if (activeSlide === 'countries') return 'volatility';
+    return 'live';
+  }, [lensOverride, activeSlide]);
+
+  const activeChoroplethLut = useMemo(
+    () =>
+      buildChoroplethPalette(
+        desiredMapLens,
+        telemetry.countryNetworkStats,
+        telemetry.volatileCountries,
+      ),
+    [desiredMapLens, telemetry.countryNetworkStats, telemetry.volatileCountries],
+  );
+
+  const effectiveMapLens: MapLens = activeChoroplethLut ? desiredMapLens : 'live';
+
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    const immediate = initialConfig.pinnedFromUrl && !firstLensAppliedRef.current;
+    if (activeChoroplethLut) firstLensAppliedRef.current = true;
+    renderer.setChoroplethPalette(activeChoroplethLut, immediate);
+  }, [activeChoroplethLut, contextEpoch, initialConfig.pinnedFromUrl]);
 
   if (webglError) {
     return (
@@ -324,7 +382,12 @@ export function App() {
 
           {/* Unified Low-Profile Broadcast Lower-Third Deck */}
           {!minimalUi && (
-            <BroadcastDeck telemetry={telemetry} advanceSignal={panelAdvanceSignal} />
+            <BroadcastDeck
+              telemetry={telemetry}
+              advanceSignal={panelAdvanceSignal}
+              activeMapLens={effectiveMapLens}
+              onActiveSlideChange={setActiveSlide}
+            />
           )}
         </div>
       )}

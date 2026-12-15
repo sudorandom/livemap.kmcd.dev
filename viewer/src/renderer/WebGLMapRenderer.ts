@@ -109,6 +109,16 @@ export class WebGLMapRenderer {
 
   private reliefTex: WebGLTexture | null = null;
   private reliefLoaded = false;
+  private countryIdTex: WebGLTexture | null = null;
+  private countryIdLoaded = false;
+  private countryPaletteTex: WebGLTexture | null = null;
+  private readonly currentPalette = new Float32Array(256 * 4);
+  private readonly targetPalette = new Float32Array(256 * 4);
+  private readonly uploadPaletteBuf = new Uint8Array(256 * 4);
+  private choroplethMix = 0;
+  private targetChoroplethMix = 0;
+  private paletteTransitioning = false;
+  private lastRenderSec = 0;
   private disposed = false;
 
   private mapFbo: FBO | null = null;
@@ -171,6 +181,9 @@ export class WebGLMapRenderer {
 
     this.mapLocs = {
       u_reliefTex: gl.getUniformLocation(this.mapProg, 'u_reliefTex'),
+      u_countryIdTex: gl.getUniformLocation(this.mapProg, 'u_countryIdTex'),
+      u_countryPaletteTex: gl.getUniformLocation(this.mapProg, 'u_countryPaletteTex'),
+      u_choroplethMix: gl.getUniformLocation(this.mapProg, 'u_choroplethMix'),
       u_resolution: gl.getUniformLocation(this.mapProg, 'u_resolution'),
       u_camCenter: gl.getUniformLocation(this.mapProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.mapProg, 'u_camZoom'),
@@ -216,6 +229,7 @@ export class WebGLMapRenderer {
       u_pulseTex: gl.getUniformLocation(this.compositeProg, 'u_pulseTex'),
       u_bloomTex: gl.getUniformLocation(this.compositeProg, 'u_bloomTex'),
       u_bloomIntensity: gl.getUniformLocation(this.compositeProg, 'u_bloomIntensity'),
+      u_pulseDim: gl.getUniformLocation(this.compositeProg, 'u_pulseDim'),
     };
 
     // Empty VAO for fullscreen triangle passes
@@ -281,6 +295,45 @@ export class WebGLMapRenderer {
       gl.UNSIGNED_BYTE,
       new Uint8Array([88, 0, 0, 255]),
     );
+
+    // 1x1 fallback for country ID lookup texture (0 = ocean)
+    this.countryIdTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.countryIdTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([0, 0, 0, 255]),
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    // 256x1 RGBA LUT texture mapping country ID (0..255) -> (r, g, b, alpha)
+    this.countryPaletteTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.countryPaletteTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      256,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      this.uploadPaletteBuf,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
     this.updateSolarPosition(new Date());
   }
 
@@ -353,6 +406,92 @@ export class WebGLMapRenderer {
     gl.bindTexture(gl.TEXTURE_2D, null);
     this.reliefLoaded = true;
     this.mapDirty = true;
+  }
+
+  public async loadCountryIdTexture(url: string): Promise<void> {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error(`Failed to load country ID texture: ${url}`));
+      img.src = url;
+    });
+
+    if (this.disposed) return;
+
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE1);
+    if (!this.countryIdTex) this.countryIdTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.countryIdTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.countryIdLoaded = true;
+    if (this.choroplethMix > 0 || this.targetChoroplethMix > 0) {
+      this.mapDirty = true;
+    }
+  }
+
+  /**
+   * Set the target 256-entry RGBA choropleth LUT (pass null to return to Live Pulses mode).
+   * Smoothly cross-fades mix & palette entries over ~0.9s with zero cost once settled.
+   */
+  public setChoroplethPalette(rgba256: Uint8Array | null, immediate = false): void {
+    if (!rgba256) {
+      this.targetChoroplethMix = 0;
+      if (immediate) {
+        this.choroplethMix = 0;
+        this.paletteTransitioning = false;
+        this.mapDirty = true;
+      }
+      return;
+    }
+
+    const wasOff = this.choroplethMix <= 0.002 && !this.paletteTransitioning;
+    for (let i = 0; i < 256 * 4; i++) {
+      const v = rgba256[i] ?? 0;
+      this.targetPalette[i] = v;
+      if (wasOff || immediate) {
+        this.currentPalette[i] = v;
+        this.uploadPaletteBuf[i] = v;
+      }
+    }
+    this.targetChoroplethMix = 1;
+    if (immediate) {
+      this.choroplethMix = 1;
+      this.paletteTransitioning = false;
+      this.uploadPaletteTexture();
+      this.mapDirty = true;
+    } else if (wasOff) {
+      this.uploadPaletteTexture();
+      this.paletteTransitioning = false;
+      this.mapDirty = true;
+    } else {
+      this.paletteTransitioning = true;
+    }
+  }
+
+  private uploadPaletteTexture(): void {
+    if (this.disposed || this.gl.isContextLost() || !this.countryPaletteTex) return;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.countryPaletteTex);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      256,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      this.uploadPaletteBuf,
+    );
+    gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
   public async loadSubmarineCables(url: string): Promise<void> {
@@ -576,9 +715,41 @@ export class WebGLMapRenderer {
     const bloomA = this.bloomFboA!;
     const bloomB = this.bloomFboB!;
 
-    // Pass 1: Render elevation & bathymetry Mollweide map only when camera/viewport/preset changes
+    // Smoothly step choropleth cross-fade & palette morph when active
+    const dt =
+      this.lastRenderSec > 0 ? Math.min(0.1, Math.max(0.001, nowSec - this.lastRenderSec)) : 0.016;
+    this.lastRenderSec = nowSec;
+    const step = Math.min(1, dt * 2.4);
+
+    if (Math.abs(this.targetChoroplethMix - this.choroplethMix) > 0.002) {
+      this.choroplethMix += (this.targetChoroplethMix - this.choroplethMix) * step;
+      if (Math.abs(this.targetChoroplethMix - this.choroplethMix) <= 0.003) {
+        this.choroplethMix = this.targetChoroplethMix;
+      }
+      this.mapDirty = true;
+    }
+
+    if (this.paletteTransitioning) {
+      let maxDiff = 0;
+      for (let i = 0; i < 256 * 4; i++) {
+        const diff = this.targetPalette[i] - this.currentPalette[i];
+        const absDiff = Math.abs(diff);
+        if (absDiff > maxDiff) maxDiff = absDiff;
+        const next = absDiff < 0.8 ? this.targetPalette[i] : this.currentPalette[i] + diff * step;
+        this.currentPalette[i] = next;
+        this.uploadPaletteBuf[i] = Math.max(0, Math.min(255, Math.round(next)));
+      }
+      this.uploadPaletteTexture();
+      this.mapDirty = true;
+      if (maxDiff < 0.8) {
+        this.paletteTransitioning = false;
+      }
+    }
+
+    // Pass 1: Render elevation & bathymetry Mollweide map only when camera/viewport/preset/lens changes
     if (this.mapDirty) {
       const preset = RELIEF_PRESETS[this.reliefPresetIdx];
+      const activeMix = this.countryIdLoaded ? this.choroplethMix : 0;
       gl.bindFramebuffer(gl.FRAMEBUFFER, mapFbo.fb);
       gl.viewport(0, 0, mapFbo.width, mapFbo.height);
       gl.disable(gl.BLEND);
@@ -586,6 +757,13 @@ export class WebGLMapRenderer {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.reliefTex);
       gl.uniform1i(this.mapLocs.u_reliefTex, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.countryIdTex);
+      gl.uniform1i(this.mapLocs.u_countryIdTex, 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.countryPaletteTex);
+      gl.uniform1i(this.mapLocs.u_countryPaletteTex, 2);
+      gl.uniform1f(this.mapLocs.u_choroplethMix, activeMix);
       gl.uniform2f(this.mapLocs.u_resolution, mapFbo.width, mapFbo.height);
       gl.uniform2f(this.mapLocs.u_camCenter, this.camCx, this.camCy);
       gl.uniform1f(this.mapLocs.u_camZoom, this.camZoom);
@@ -725,6 +903,9 @@ export class WebGLMapRenderer {
     gl.uniform1i(this.compLocs.u_bloomTex, 2);
 
     gl.uniform1f(this.compLocs.u_bloomIntensity, 0.58);
+    // Softly quiet live pulses while a country choropleth lens is active so country colors read cleanly
+    const pulseDim = 1.0 - (this.countryIdLoaded ? this.choroplethMix : 0) * 0.58;
+    gl.uniform1f(this.compLocs.u_pulseDim, pulseDim);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
   }
@@ -737,6 +918,14 @@ export class WebGLMapRenderer {
     if (this.reliefTex) {
       gl.deleteTexture(this.reliefTex);
       this.reliefTex = null;
+    }
+    if (this.countryIdTex) {
+      gl.deleteTexture(this.countryIdTex);
+      this.countryIdTex = null;
+    }
+    if (this.countryPaletteTex) {
+      gl.deleteTexture(this.countryPaletteTex);
+      this.countryPaletteTex = null;
     }
     gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.instanceVbo);

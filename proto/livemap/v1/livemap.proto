@@ -91,6 +91,7 @@ message GetSummaryResponse {
     PrependingStats max_prepended_path = 28;
     repeated UpstreamTransitStats top_upstream_transits = 29;
     repeated SourceStats source_stats = 30;
+    repeated CountryNetworkStats country_network_stats = 31;
 }
 
 message SourceStats {
@@ -104,6 +105,15 @@ message CountryInstabilityStats {
     uint32 event_count = 2;
     float percentage = 3;
     uint32 total_count = 4;
+}
+
+message CountryNetworkStats {
+    string country_code = 1;
+    uint32 rpki_valid = 2;
+    uint32 rpki_invalid = 3;
+    uint32 rpki_not_found = 4;
+    uint32 ipv4_prefixes = 5;
+    uint32 ipv6_prefixes = 6;
 }
 
 message PrependingStats {

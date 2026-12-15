@@ -95,6 +95,15 @@ export interface VolatileCountryItem {
   percentage: number;
 }
 
+export interface CountryNetworkStatItem {
+  countryCode: string;
+  rpkiValid: number;
+  rpkiInvalid: number;
+  rpkiNotFound: number;
+  ipv4Prefixes: number;
+  ipv6Prefixes: number;
+}
+
 export interface UpstreamTransitItem {
   asn: number;
   asName: string;
@@ -135,6 +144,7 @@ export interface TelemetrySnapshot {
   anomalies: CriticalAnomalyItem[];
   lastAnomalyAddedAtMs: number;
   volatileCountries: VolatileCountryItem[];
+  countryNetworkStats: CountryNetworkStatItem[];
   upstreamTransits: UpstreamTransitItem[];
   maxPrependedPath: MaxPrependInfo | null;
   largestOrgName: string;
@@ -189,6 +199,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     anomalies: [],
     lastAnomalyAddedAtMs: 0,
     volatileCountries: [],
+    countryNetworkStats: [],
     upstreamTransits: [],
     maxPrependedPath: null,
     largestOrgName: '',
@@ -357,11 +368,22 @@ export function mapSummaryResponse(
     flappiestNetworks: flappiest,
     topFlappiestAsn: topAsn,
     flappiestChangedAtMs,
-    volatileCountries: resp.topVolatileCountries.slice(0, 6).map((c) => ({
+    volatileCountries: resp.topVolatileCountries.map((c) => ({
       countryCode: c.countryCode,
       eventCount: c.eventCount,
       percentage: c.percentage,
     })),
+    countryNetworkStats:
+      resp.countryNetworkStats.length > 0
+        ? resp.countryNetworkStats.map((c) => ({
+            countryCode: c.countryCode,
+            rpkiValid: c.rpkiValid,
+            rpkiInvalid: c.rpkiInvalid,
+            rpkiNotFound: c.rpkiNotFound,
+            ipv4Prefixes: c.ipv4Prefixes,
+            ipv6Prefixes: c.ipv6Prefixes,
+          }))
+        : prev.countryNetworkStats,
     upstreamTransits: resp.topUpstreamTransits.slice(0, 5).map((u) => ({
       asn: u.asn,
       asName: u.asName,

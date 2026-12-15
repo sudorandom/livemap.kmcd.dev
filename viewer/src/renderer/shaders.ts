@@ -33,6 +33,9 @@ in vec2 v_uv;
 out vec4 outColor;
 
 uniform sampler2D u_reliefTex;
+uniform sampler2D u_countryIdTex;
+uniform sampler2D u_countryPaletteTex;
+uniform float u_choroplethMix;
 uniform vec2 u_resolution;
 uniform vec2 u_camCenter;
 uniform float u_camZoom;
@@ -167,6 +170,29 @@ void main() {
   float landContour = contourLine(elevCurve, 0.125, 1.1) * 0.22 * u_contourStrength;
   landCol += vec3(0.26, 0.39, 0.54) * landContour * smoothstep(0.04, 0.20, elevCurve);
 
+  // --- OPTIONAL PER-COUNTRY CHOROPLETH LENS (RPKI / IPv6 / VOLATILITY) ---
+  if (u_choroplethMix > 0.002) {
+    float cidRaw = texture(u_countryIdTex, equirectUv).r;
+    int cid = int(floor(cidRaw * 255.0 + 0.5));
+    if (cid > 0) {
+      vec4 choro = texture(u_countryPaletteTex, vec2((float(cid) + 0.5) / 256.0, 0.5));
+      float reliefMod = mix(0.76, 1.24, clamp(combinedShade, 0.0, 1.0));
+      vec3 tintedLand = choro.rgb * reliefMod + vec3(0.20, 0.28, 0.38) * ridgeSpec * 0.45;
+      landCol = mix(landCol, tintedLand, choro.a * u_choroplethMix);
+
+      // Subtle crisp dark country borders when choropleth lens is active
+      vec2 bStep = vec2(1.0 / 4096.0, 1.0 / 2048.0);
+      int cidL = int(floor(texture(u_countryIdTex, vec2(fract(equirectUv.x - bStep.x), equirectUv.y)).r * 255.0 + 0.5));
+      int cidR = int(floor(texture(u_countryIdTex, vec2(fract(equirectUv.x + bStep.x), equirectUv.y)).r * 255.0 + 0.5));
+      int cidU = int(floor(texture(u_countryIdTex, vec2(equirectUv.x, clamp(equirectUv.y - bStep.y, 0.0, 1.0))).r * 255.0 + 0.5));
+      int cidD = int(floor(texture(u_countryIdTex, vec2(equirectUv.x, clamp(equirectUv.y + bStep.y, 0.0, 1.0))).r * 255.0 + 0.5));
+      bool isBorder = (cidL != cid && cidL > 0) || (cidR != cid && cidR > 0) || (cidU != cid && cidU > 0) || (cidD != cid && cidD > 0);
+      if (isBorder) {
+        landCol = mix(landCol, vec3(0.03, 0.055, 0.095), 0.62 * u_choroplethMix);
+      }
+    }
+  }
+
   // Blend ocean & land smoothly using the crisp land mask
   float isLand = smoothstep(0.38, 0.62, landMask);
   vec3 mapCol = mix(oceanCol, landCol, isLand);
@@ -184,9 +210,9 @@ void main() {
     vec3 spherePos = vec3(cosLat * cos(lonRad), sin(latRad), cosLat * sin(lonRad));
     float sunDot = dot(spherePos, u_sunDir);
     float dayFactor = smoothstep(-0.12, 0.10, sunDot);
-    // Deep cool night shadow vs crisp sunlit day side
-    vec3 nightTint = vec3(0.32, 0.40, 0.58);
-    vec3 dayTint = vec3(1.16, 1.15, 1.12);
+    // Keep choropleth hues evenly legible across the night hemisphere while preserving subtle atmosphere
+    vec3 nightTint = mix(vec3(0.32, 0.40, 0.58), vec3(0.76, 0.80, 0.88), u_choroplethMix * 0.82);
+    vec3 dayTint = mix(vec3(1.16, 1.15, 1.12), vec3(1.06, 1.06, 1.06), u_choroplethMix * 0.75);
     mapCol *= mix(nightTint, dayTint, dayFactor);
   }
 
@@ -508,6 +534,7 @@ uniform sampler2D u_mapTex;
 uniform sampler2D u_pulseTex;
 uniform sampler2D u_bloomTex;
 uniform float u_bloomIntensity;
+uniform float u_pulseDim;
 
 vec3 softHighlightCompress(vec3 x) {
   // Smooth knee that lets stacked hotspots incandesce cleanly without harsh channel clipping
@@ -519,11 +546,11 @@ vec3 softHighlightCompress(vec3 x) {
 void main() {
   vec3 baseMap = texture(u_mapTex, v_uv).rgb;
   vec4 pulseSample = texture(u_pulseTex, v_uv);
-  vec3 pulses = pulseSample.rgb;
-  vec3 bloom = texture(u_bloomTex, v_uv).rgb * u_bloomIntensity;
+  vec3 pulses = pulseSample.rgb * u_pulseDim;
+  vec3 bloom = texture(u_bloomTex, v_uv).rgb * u_bloomIntensity * u_pulseDim;
 
   // Dim the base map underneath strong error pulses so crimson/violet alerts look rich & opaque
-  float occlude = smoothstep(0.38, 1.0, pulseSample.a) * 0.78;
+  float occlude = smoothstep(0.38, 1.0, pulseSample.a) * 0.78 * u_pulseDim;
   vec3 dimmedBase = baseMap * (1.0 - occlude);
 
   vec3 lightEnergy = pulses + bloom;

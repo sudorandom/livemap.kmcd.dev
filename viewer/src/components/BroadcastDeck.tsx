@@ -9,12 +9,15 @@ import {
   type RpkiSnapshot,
   type TelemetrySnapshot,
 } from '../grpc/liveMapClient';
+import { LENS_LEGEND, type MapLens } from '../engine/choropleth';
 import { formatOutageCause } from './CloudflareOutageOverlay';
 import { ShapeGlyph } from './ShapeGlyph';
 
 interface BroadcastDeckProps {
   telemetry: TelemetrySnapshot;
   advanceSignal?: number;
+  activeMapLens?: MapLens;
+  onActiveSlideChange?: (slide: SlideId) => void;
 }
 
 export type SlideId =
@@ -24,6 +27,7 @@ export type SlideId =
   | 'flappiest'
   | 'countries'
   | 'rpki'
+  | 'ipv6'
   | 'backbone';
 
 function readPinnedSlide(): SlideId | null {
@@ -36,6 +40,7 @@ function readPinnedSlide(): SlideId | null {
     raw === 'flappiest' ||
     raw === 'countries' ||
     raw === 'rpki' ||
+    raw === 'ipv6' ||
     raw === 'backbone'
   ) {
     return raw;
@@ -44,19 +49,20 @@ function readPinnedSlide(): SlideId | null {
 }
 
 const WEIGHTED_PLAYLIST: SlideId[] = [
-  // Cycle 0: Live focus + RPKI
+  // Cycle 0: Live focus + RPKI choropleth
   'states',
   'disruptions',
   'warnings',
   'flappiest',
   'countries',
   'rpki',
-  // Cycle 1: Pure live focus
+  // Cycle 1: Live focus + IPv6 choropleth
   'states',
   'disruptions',
   'warnings',
   'flappiest',
   'countries',
+  'ipv6',
   // Cycle 2: Live focus + RPKI + rare structural interlude
   'states',
   'disruptions',
@@ -116,6 +122,13 @@ const SLIDE_META: Record<
     dot: '#00f5a0',
     explainer:
       'BGP runs on neighbor trust, so routers can accidentally announce another network\'s IPs. RPKI adds cryptographic signatures to verify prefix ownership.',
+    liveDurationMs: 24_000,
+  },
+  ipv6: {
+    title: 'IPv6 Adoption',
+    dot: '#7b9dff',
+    explainer:
+      'IPv6 expands the internet beyond 32-bit IPv4 addresses. Adoption varies sharply by country as ISPs upgrade core and mobile networks.',
     liveDurationMs: 24_000,
   },
   backbone: {
@@ -817,7 +830,12 @@ function hasRpkiData(rpki: RpkiSnapshot): boolean {
   );
 }
 
-export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckProps) {
+export function BroadcastDeck({
+  telemetry,
+  advanceSignal = 0,
+  activeMapLens = 'live',
+  onActiveSlideChange,
+}: BroadcastDeckProps) {
   const {
     connectionState,
     rows,
@@ -826,6 +844,9 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     cloudflareOutages,
     flappiestNetworks,
     volatileCountries,
+    countryNetworkStats,
+    ipv4PrefixCount,
+    ipv6PrefixCount,
     upstreamTransits,
     maxPrependedPath,
     largestOrgName,
@@ -870,6 +891,22 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
   );
   const hasCountries = significantCountries.length > 0;
   const hasRpki = hasRpkiData(rpki);
+  const topIpv6Countries = useMemo(() => {
+    return countryNetworkStats
+      .filter((c) => c.ipv4Prefixes + c.ipv6Prefixes >= 100 && c.ipv6Prefixes > 0)
+      .map((c) => {
+        const total = c.ipv4Prefixes + c.ipv6Prefixes;
+        return {
+          countryCode: c.countryCode,
+          ipv6Prefixes: c.ipv6Prefixes,
+          totalPrefixes: total,
+          sharePct: (c.ipv6Prefixes / total) * 100,
+        };
+      })
+      .sort((a, b) => b.sharePct - a.sharePct || b.ipv6Prefixes - a.ipv6Prefixes)
+      .slice(0, 4);
+  }, [countryNetworkStats]);
+  const hasIpv6 = topIpv6Countries.length > 0 && ipv4PrefixCount + ipv6PrefixCount > 0;
   const hasBackbone =
     upstreamTransits.length > 0 ||
     maxPrependedPath !== null ||
@@ -883,6 +920,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     if (hasFlappiest) s.add('flappiest');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
+    if (hasIpv6) s.add('ipv6');
     if (hasBackbone) s.add('backbone');
     // Keep states as a single fallback placeholder only when no other slide has data yet
     if (s.size === 0) s.add('states');
@@ -894,6 +932,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     hasFlappiest,
     hasCountries,
     hasRpki,
+    hasIpv6,
     hasBackbone,
   ]);
 
@@ -1169,6 +1208,10 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     pinnedSlide && availableSet.has(pinnedSlide)
       ? pinnedSlide
       : (displayedItem?.slide ?? pickDefaultSlide(availableSet));
+
+  useEffect(() => {
+    onActiveSlideChange?.(displayedSlide);
+  }, [displayedSlide, onActiveSlideChange]);
   const displayedDisruptionPage =
     displayedSlide === 'disruptions'
       ? Math.min(displayedItem?.page ?? 0, Math.max(0, disruptionPageCount - 1))
@@ -1261,6 +1304,12 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
 
   const hasV4Rpki = rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n;
   const hasV6Rpki = rpki.validIpv6 + rpki.invalidIpv6 + rpki.notFoundIpv6 > 0n;
+
+  const totalGlobalPrefixes = ipv4PrefixCount + ipv6PrefixCount;
+  const globalIpv6Pct =
+    totalGlobalPrefixes > 0 ? (ipv6PrefixCount / totalGlobalPrefixes) * 100 : 0;
+  const maxIpv6CountryPct = Math.max(10, ...topIpv6Countries.map((c) => c.sharePct));
+  const activeLegend = activeMapLens !== 'live' ? LENS_LEGEND[activeMapLens] : null;
 
   return (
     <section className="hud-panel rounded-[0.55rem] h-[8.1rem] w-full grid grid-cols-[23.5rem_1fr] overflow-hidden">
@@ -1389,11 +1438,26 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
             </div>
 
             <p
-              className="text-[0.81rem] leading-[1.38] text-[#c2d6ea] transition-opacity duration-250"
+              className="text-[0.81rem] leading-[1.35] text-[#c2d6ea] transition-opacity duration-250"
               style={{ opacity: contentFading ? 0 : 1 }}
             >
               {meta.explainer}
             </p>
+
+            {activeLegend && (
+              <div
+                className="mt-auto flex items-center gap-[0.45rem] font-mono-num text-[0.6rem] uppercase tracking-[0.04em] text-[#8ea8c4] transition-opacity duration-250"
+                style={{ opacity: contentFading ? 0 : 1 }}
+              >
+                <span className="shrink-0 text-[#a5bdd6]">{activeLegend.label}</span>
+                <span className="shrink-0">{activeLegend.lowLabel}</span>
+                <span
+                  className="h-[0.3rem] flex-1 rounded-full"
+                  style={{ background: activeLegend.gradient }}
+                />
+                <span className="shrink-0 text-[#d5e5f5]">{activeLegend.highLabel}</span>
+              </div>
+            )}
           </div>
 
           {/* Wide Data Column */}
@@ -1633,6 +1697,75 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                     notFound={rpki.notFoundIpv6}
                   />
                 )}
+              </div>
+            )}
+
+            {displayedSlide === 'ipv6' && (
+              <div className="grid grid-cols-[0.95fr_1.15fr] gap-x-[1.5rem] items-center h-full">
+                <div className="flex flex-col justify-center gap-[0.46rem] min-w-0 border-r border-[#93c5fd]/14 pr-[1.5rem]">
+                  <div className="flex items-baseline justify-between font-mono-num">
+                    <span className="text-[0.88rem] font-bold tracking-[0.04em] text-[#f4f8fd]">
+                      Global IPv6 Share
+                    </span>
+                    <span className="text-[1rem] font-bold text-[#76e8ff]">
+                      {globalIpv6Pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="h-[0.52rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-700"
+                      style={{
+                        width: `${Math.max(4, Math.min(100, globalIpv6Pct))}%`,
+                        background: 'linear-gradient(90deg, #6b52e8 0%, #76e8ff 100%)',
+                        boxShadow: '0 0 10px rgba(118, 232, 255, 0.35)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-baseline justify-between font-mono-num text-[0.72rem] text-[#9eb6cf]">
+                    <span>
+                      <span className="text-[#c8b8ff] font-semibold">
+                        {formatShortNumber(ipv6PrefixCount)}
+                      </span>{' '}
+                      IPv6 prefixes
+                    </span>
+                    <span>
+                      <span className="text-[#d5e5f5] font-semibold">
+                        {formatShortNumber(ipv4PrefixCount)}
+                      </span>{' '}
+                      IPv4 prefixes
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-[1.25rem] gap-y-[0.55rem] content-center min-w-0">
+                  {topIpv6Countries.map((c) => {
+                    const barW = Math.max(10, Math.min(100, (c.sharePct / maxIpv6CountryPct) * 100));
+                    return (
+                      <div key={c.countryCode} className="space-y-[0.2rem] min-w-0">
+                        <div className="flex items-baseline justify-between gap-[0.4rem] text-[0.8rem]">
+                          <span className="text-[#f4f8fd] font-semibold leading-[1.18] break-words min-w-0">
+                            {countryNameFromCode(c.countryCode)}
+                            <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
+                              {c.countryCode}
+                            </span>
+                          </span>
+                          <span className="font-mono-num text-[0.76rem] font-semibold text-[#76e8ff] shrink-0">
+                            {c.sharePct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="h-[0.3rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-[width] duration-700"
+                            style={{
+                              width: `${barW}%`,
+                              background: 'linear-gradient(90deg, #7c5ceb 0%, #76e8ff 100%)',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 

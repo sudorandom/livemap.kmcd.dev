@@ -6,7 +6,12 @@ import {
 } from '../gen/livemap/v1/livemap_pb';
 import { getClassificationMeta, SUMMARY_DISPLAY_ORDER } from '../engine/classifications';
 import type { PulseSmoothingBuffer } from '../engine/pulseBuffer';
-import { mergeAnomaly, type CriticalAnomalyItem, type TelemetrySnapshot } from './liveMapClient';
+import {
+  mergeAnomaly,
+  type CountryNetworkStatItem,
+  type CriticalAnomalyItem,
+  type TelemetrySnapshot,
+} from './liveMapClient';
 
 interface HubNode {
   lat: number;
@@ -146,6 +151,116 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
     shortLabel: 'Sydney',
   },
 ];
+
+// Realistic global per-country RPKI & IPv6 prefix shares for 4K simulation choropleths
+// Tuple: [ISO-A2, totalPrefixes, rpkiValidRatio, ipv6PrefixRatio]
+const DEMO_COUNTRY_SPECS: [string, number, number, number][] = [
+  ['US', 240_000, 0.54, 0.28],
+  ['CA', 28_000, 0.62, 0.24],
+  ['MX', 14_000, 0.58, 0.22],
+  ['BR', 112_000, 0.78, 0.42],
+  ['AR', 16_000, 0.69, 0.26],
+  ['CL', 9_200, 0.74, 0.29],
+  ['CO', 11_000, 0.66, 0.24],
+  ['PE', 6_400, 0.61, 0.20],
+  ['VE', 3_200, 0.34, 0.08],
+  ['EC', 5_100, 0.72, 0.27],
+  ['UY', 2_800, 0.81, 0.34],
+  ['BO', 1_900, 0.42, 0.11],
+  ['PY', 2_100, 0.56, 0.16],
+  ['GB', 48_000, 0.79, 0.32],
+  ['DE', 56_000, 0.84, 0.44],
+  ['FR', 42_000, 0.86, 0.46],
+  ['NL', 36_000, 0.89, 0.39],
+  ['BE', 11_000, 0.88, 0.48],
+  ['ES', 24_000, 0.76, 0.21],
+  ['IT', 26_000, 0.72, 0.19],
+  ['PT', 8_500, 0.82, 0.31],
+  ['CH', 16_000, 0.85, 0.37],
+  ['AT', 12_000, 0.81, 0.33],
+  ['SE', 18_000, 0.87, 0.35],
+  ['NO', 11_000, 0.86, 0.34],
+  ['FI', 10_500, 0.88, 0.41],
+  ['DK', 9_800, 0.84, 0.28],
+  ['IE', 9_400, 0.77, 0.29],
+  ['PL', 29_000, 0.78, 0.27],
+  ['CZ', 14_000, 0.82, 0.32],
+  ['RO', 13_000, 0.74, 0.25],
+  ['UA', 19_000, 0.68, 0.18],
+  ['GR', 6_200, 0.71, 0.26],
+  ['HU', 7_800, 0.79, 0.31],
+  ['TR', 22_000, 0.52, 0.12],
+  ['RU', 58_000, 0.64, 0.16],
+  ['KZ', 5_400, 0.48, 0.10],
+  ['IL', 9_600, 0.67, 0.24],
+  ['SA', 12_000, 0.61, 0.28],
+  ['AE', 10_200, 0.73, 0.31],
+  ['EG', 7_400, 0.44, 0.11],
+  ['MA', 3_600, 0.51, 0.09],
+  ['DZ', 2_900, 0.38, 0.07],
+  ['NG', 6_800, 0.59, 0.14],
+  ['KE', 4_900, 0.68, 0.22],
+  ['ZA', 18_000, 0.74, 0.25],
+  ['ET', 1_600, 0.26, 0.06],
+  ['SD', 1_200, 0.22, 0.05],
+  ['YE', 900, 0.18, 0.04],
+  ['IR', 11_000, 0.41, 0.12],
+  ['IQ', 4_200, 0.33, 0.07],
+  ['PK', 8_900, 0.46, 0.11],
+  ['IN', 64_000, 0.63, 0.47],
+  ['BD', 9_400, 0.57, 0.16],
+  ['CN', 98_000, 0.49, 0.31],
+  ['HK', 24_000, 0.76, 0.26],
+  ['TW', 16_000, 0.79, 0.38],
+  ['JP', 46_000, 0.77, 0.41],
+  ['KR', 31_000, 0.71, 0.27],
+  ['VN', 18_000, 0.83, 0.44],
+  ['TH', 15_000, 0.75, 0.36],
+  ['MY', 14_000, 0.78, 0.43],
+  ['SG', 26_000, 0.84, 0.33],
+  ['ID', 34_000, 0.72, 0.26],
+  ['PH', 12_000, 0.64, 0.23],
+  ['AU', 34_000, 0.81, 0.34],
+  ['NZ', 9_200, 0.79, 0.32],
+  ['MN', 1_800, 0.52, 0.15],
+  ['MM', 2_400, 0.41, 0.14],
+  ['UZ', 2_100, 0.37, 0.08],
+  ['TZ', 2_200, 0.54, 0.13],
+  ['GH', 2_600, 0.58, 0.14],
+  ['AO', 1_900, 0.31, 0.07],
+  ['MZ', 1_400, 0.36, 0.08],
+  ['CD', 1_500, 0.29, 0.06],
+  ['CM', 1_300, 0.34, 0.07],
+  ['LY', 1_100, 0.24, 0.04],
+  ['AF', 1_200, 0.27, 0.05],
+  ['GL', 450, 0.68, 0.22],
+  ['IS', 2_400, 0.86, 0.31],
+  ['BG', 8_200, 0.76, 0.21],
+  ['RS', 4_800, 0.66, 0.15],
+  ['HR', 4_600, 0.74, 0.23],
+  ['SK', 5_400, 0.79, 0.27],
+  ['LT', 5_100, 0.83, 0.29],
+  ['LV', 4_400, 0.81, 0.25],
+  ['EE', 4_200, 0.85, 0.33],
+];
+
+const DEMO_COUNTRY_NETWORK_STATS: CountryNetworkStatItem[] = DEMO_COUNTRY_SPECS.map(
+  ([countryCode, total, rpkiRatio, ipv6Ratio]) => {
+    const ipv6Prefixes = Math.round(total * ipv6Ratio);
+    const ipv4Prefixes = Math.max(1, total - ipv6Prefixes);
+    const rpkiValid = Math.round(total * rpkiRatio);
+    const rpkiInvalid = Math.max(1, Math.round(total * 0.004));
+    const rpkiNotFound = Math.max(0, total - rpkiValid - rpkiInvalid);
+    return {
+      countryCode,
+      rpkiValid,
+      rpkiInvalid,
+      rpkiNotFound,
+      ipv4Prefixes,
+      ipv6Prefixes,
+    };
+  },
+);
 
 /**
  * Offline simulation generator for visually tuning the 4K broadcast display
@@ -483,12 +598,18 @@ export class DemoStreamRunner {
         anomalies,
         lastAnomalyAddedAtMs,
         volatileCountries: [
+          { countryCode: 'YE', eventCount: 68, percentage: 7.4 },
+          { countryCode: 'SD', eventCount: 82, percentage: 5.8 },
+          { countryCode: 'UA', eventCount: 384, percentage: 3.1 },
           { countryCode: 'BR', eventCount: 412, percentage: 2.8 },
           { countryCode: 'IN', eventCount: 318, percentage: 2.1 },
           { countryCode: 'ID', eventCount: 194, percentage: 1.7 },
           { countryCode: 'US', eventCount: 684, percentage: 1.2 },
           { countryCode: 'DE', eventCount: 142, percentage: 0.9 },
+          { countryCode: 'FR', eventCount: 118, percentage: 0.6 },
+          { countryCode: 'JP', eventCount: 92, percentage: 0.5 },
         ],
+        countryNetworkStats: DEMO_COUNTRY_NETWORK_STATS,
         upstreamTransits: [
           { asn: 3356, asName: 'LEVEL3 / LUMEN', routeCount: 412_000, percentage: 18.4 },
           { asn: 174, asName: 'COGENT-174', routeCount: 368_000, percentage: 14.9 },

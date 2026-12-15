@@ -128,7 +128,18 @@ struct AppState {
     top_rpki_not_found_ipv6: AtomicU64,
     top_volatile_countries: RwLock<Vec<livemap_proto::CountryInstabilityStats>>,
     top_upstream_transits: RwLock<Vec<livemap_proto::UpstreamTransitStats>>,
+    country_network_stats: RwLock<Vec<livemap_proto::CountryNetworkStats>>,
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedCountryNetStat {
+    c: String,
+    rv: u32,
+    ri: u32,
+    rn: u32,
+    v4: u32,
+    v6: u32,
 }
 
 struct LiveMapServiceImpl {
@@ -381,6 +392,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
                     ..Default::default()
                 },
             ],
+            country_network_stats: self.state.country_network_stats.read().clone(),
             ..Default::default()
         }))
     }
@@ -1521,6 +1533,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let (iv4v, iv4i, iv4n, iv6v, iv6i, iv6n) =
         db.get_cached_rpki_stats().unwrap_or((0, 0, 0, 0, 0, 0));
+    let initial_country_net_stats: Vec<livemap_proto::CountryNetworkStats> = db
+        .get_metadata("country_network_stats_v1")
+        .and_then(|raw| serde_json::from_str::<Vec<CachedCountryNetStat>>(&raw).ok())
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|it| livemap_proto::CountryNetworkStats {
+                    country_code: it.c,
+                    rpki_valid: it.rv,
+                    rpki_invalid: it.ri,
+                    rpki_not_found: it.rn,
+                    ipv4_prefixes: it.v4,
+                    ipv6_prefixes: it.v6,
+                    ..Default::default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let app_state = Arc::new(AppState {
         subscribers: RwLock::new(Vec::new()),
@@ -1555,6 +1585,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         top_rpki_not_found_ipv6: AtomicU64::new(iv6n),
         top_volatile_countries: RwLock::new(Vec::new()),
         top_upstream_transits: RwLock::new(Vec::new()),
+        country_network_stats: RwLock::new(initial_country_net_stats),
         cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache::default())),
     });
 
@@ -1767,7 +1798,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| b.event_count.cmp(&a.event_count))
             });
-            volatile.truncate(8);
+            volatile.truncate(40);
             *s_mem_stats.top_volatile_countries.write() = volatile;
         }
     });
@@ -1775,6 +1806,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s_heavy = app_state.clone();
     let db_heavy = db.clone();
     let heavy_classifier = classifier.clone();
+    let heavy_geo = geo.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(600));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1787,6 +1819,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             info!("[STATS] Starting heavy IP aggregation...");
 
             let hc = heavy_classifier.clone();
+            let hg = heavy_geo.clone();
             if let Ok(summary) = tokio::task::spawn_blocking(move || {
                 let mut rpki_v6_valid = 0u64;
                 let mut rpki_v6_invalid = 0u64;
@@ -1804,6 +1837,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut nets_all: Vec<ipnet::Ipv4Net> = Vec::new();
                 let mut rpki_v4_counts: [u64; 4] = [0; 4];
                 let mut org_nets: HashMap<Arc<String>, Vec<ipnet::Ipv4Net>> = HashMap::new();
+                // country_code -> (rpki_valid, rpki_invalid, rpki_not_found, ipv4_prefixes, ipv6_prefixes)
+                let mut country_agg: HashMap<String, (u32, u32, u32, u32, u32)> = HashMap::new();
 
                 // Read prefix rows quickly and release the SQLite connection immediately so
                 // long RPKI validation does not pin a WAL read snapshot open for minutes.
@@ -1825,7 +1860,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     out
                 };
 
-                let mut local_asinfo: HashMap<u32, Option<Arc<String>>> = HashMap::new();
+                // Cache per-ASN (org_name, country_code)
+                let mut local_asinfo: HashMap<u32, (Option<Arc<String>>, Option<String>)> =
+                    HashMap::new();
                 for (p_str, c_i32, o_asn) in snapshot_rows {
                     let raw_ct = ClassificationType::from_i32(c_i32);
                     let normalized_ct = match raw_ct {
@@ -1842,6 +1879,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             | ClassificationType::Outage
                     );
 
+                    let (org_opt, asn_country_opt) = if !exclude_from_baseline && o_asn > 0 {
+                        local_asinfo
+                            .entry(o_asn)
+                            .or_insert_with(|| {
+                                if let Some(bgpkit) = bgpkit_opt
+                                    && let Ok(Some(info)) = bgpkit.asinfo_get(o_asn)
+                                {
+                                    let cc = if info.country.len() == 2 {
+                                        Some(info.country.to_uppercase())
+                                    } else {
+                                        None
+                                    };
+                                    let org = if let Some(o) = info.as2org {
+                                        Some(Arc::new(o.org_name))
+                                    } else if !info.name.is_empty() {
+                                        Some(Arc::new(info.name))
+                                    } else {
+                                        None
+                                    };
+                                    return (org, cc);
+                                }
+                                (None, None)
+                            })
+                            .clone()
+                    } else {
+                        (None, None)
+                    };
+
                     let net_parsed = IpNet::from_str(&p_str).ok();
                     match net_parsed {
                         Some(IpNet::V4(v4)) => {
@@ -1849,26 +1914,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 nets_by_class.entry(normalized_ct).or_default().push(v4);
                                 nets_all.push(v4);
 
-                                if !exclude_from_baseline && o_asn > 0 {
-                                    let org = local_asinfo
-                                        .entry(o_asn)
-                                        .or_insert_with(|| {
-                                            if let Some(bgpkit) = bgpkit_opt
-                                                && let Ok(Some(info)) = bgpkit.asinfo_get(o_asn)
-                                            {
-                                                if let Some(o) = info.as2org {
-                                                    return Some(Arc::new(o.org_name));
-                                                } else if !info.name.is_empty() {
-                                                    return Some(Arc::new(info.name));
-                                                }
-                                            }
-                                            None
-                                        })
-                                        .clone();
-
-                                    if let Some(org_name) = org {
-                                        org_nets.entry(org_name).or_default().push(v4);
-                                    }
+                                if let Some(org_name) = org_opt {
+                                    org_nets.entry(org_name).or_default().push(v4);
                                 }
                             }
 
@@ -1891,13 +1938,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if rpki > 0 {
                                 rpki_v4_counts[rpki as usize] += 1;
                             }
-                        }
-                        Some(IpNet::V6(_)) => {
+
                             if !exclude_from_baseline
+                                && let Some(cc) = hg
+                                    .lookup_country_uncached(std::net::IpAddr::V4(v4.addr()))
+                                    .or(asn_country_opt)
+                            {
+                                let entry = country_agg.entry(cc).or_insert((0, 0, 0, 0, 0));
+                                entry.3 = entry.3.saturating_add(1);
+                                match rpki {
+                                    1 => entry.0 = entry.0.saturating_add(1),
+                                    2 => entry.1 = entry.1.saturating_add(1),
+                                    3 => entry.2 = entry.2.saturating_add(1),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Some(IpNet::V6(v6)) => {
+                            let status = if !exclude_from_baseline
                                 && rpki_loaded
                                 && let Some(bgpkit) = bgpkit_opt
                             {
-                                let status = if o_asn > 0 {
+                                if o_asn > 0 {
                                     match bgpkit.rpki_validate(o_asn, &p_str) {
                                         Ok(bgpkit_commons::rpki::RpkiValidation::Valid) => 1,
                                         Ok(bgpkit_commons::rpki::RpkiValidation::Invalid) => 2,
@@ -1905,12 +1967,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                 } else {
                                     3
-                                };
+                                }
+                            } else {
+                                0
+                            };
 
+                            match status {
+                                1 => rpki_v6_valid += 1,
+                                2 => rpki_v6_invalid += 1,
+                                3 => rpki_v6_missing += 1,
+                                _ => {}
+                            }
+
+                            if !exclude_from_baseline
+                                && let Some(cc) = hg
+                                    .lookup_country_uncached(std::net::IpAddr::V6(v6.addr()))
+                                    .or(asn_country_opt)
+                            {
+                                let entry = country_agg.entry(cc).or_insert((0, 0, 0, 0, 0));
+                                entry.4 = entry.4.saturating_add(1);
                                 match status {
-                                    1 => rpki_v6_valid += 1,
-                                    2 => rpki_v6_invalid += 1,
-                                    _ => rpki_v6_missing += 1,
+                                    1 => entry.0 = entry.0.saturating_add(1),
+                                    2 => entry.1 = entry.1.saturating_add(1),
+                                    3 => entry.2 = entry.2.saturating_add(1),
+                                    _ => {}
                                 }
                             }
                         }
@@ -1950,6 +2030,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (0, 0, 0)
                 };
 
+                let mut country_stats: Vec<livemap_proto::CountryNetworkStats> = country_agg
+                    .into_iter()
+                    .filter(|(_, (_, _, _, v4, v6))| v4 + v6 >= 5)
+                    .map(|(country_code, (rv, ri, rn, v4, v6))| {
+                        livemap_proto::CountryNetworkStats {
+                            country_code,
+                            rpki_valid: rv,
+                            rpki_invalid: ri,
+                            rpki_not_found: rn,
+                            ipv4_prefixes: v4,
+                            ipv6_prefixes: v6,
+                            ..Default::default()
+                        }
+                    })
+                    .collect();
+                country_stats.sort_by(|a, b| a.country_code.cmp(&b.country_code));
+
                 (
                     g_ipv4,
                     c_ipv4,
@@ -1962,6 +2059,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     rpki_v6_invalid,
                     rpki_v6_missing,
                     rpki_loaded,
+                    country_stats,
                 )
             })
             .await
@@ -2024,6 +2122,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     s_heavy
                         .top_rpki_not_found_ipv6
                         .store(cv6n, Ordering::Relaxed);
+                }
+
+                let country_stats = summary.11;
+                if !country_stats.is_empty() {
+                    let merged_stats: Vec<livemap_proto::CountryNetworkStats> = if rpki_loaded {
+                        country_stats
+                    } else {
+                        let prev = s_heavy.country_network_stats.read();
+                        let prev_map: HashMap<&str, (u32, u32, u32)> = prev
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.country_code.as_str(),
+                                    (c.rpki_valid, c.rpki_invalid, c.rpki_not_found),
+                                )
+                            })
+                            .collect();
+                        country_stats
+                            .into_iter()
+                            .map(|mut c| {
+                                if let Some(&(rv, ri, rn)) = prev_map.get(c.country_code.as_str()) {
+                                    c.rpki_valid = rv;
+                                    c.rpki_invalid = ri;
+                                    c.rpki_not_found = rn;
+                                }
+                                c
+                            })
+                            .collect()
+                    };
+
+                    if let Ok(json) = serde_json::to_string(
+                        &merged_stats
+                            .iter()
+                            .map(|c| CachedCountryNetStat {
+                                c: c.country_code.clone(),
+                                rv: c.rpki_valid,
+                                ri: c.rpki_invalid,
+                                rn: c.rpki_not_found,
+                                v4: c.ipv4_prefixes,
+                                v6: c.ipv6_prefixes,
+                            })
+                            .collect::<Vec<_>>(),
+                    ) {
+                        db_heavy.set_metadata("country_network_stats_v1", &json);
+                    }
+                    *s_heavy.country_network_stats.write() = merged_stats;
                 }
 
                 info!("[STATS] Refreshed heavy IP aggregation.");
@@ -2973,6 +3117,7 @@ mod connect_rpc_tests {
             top_rpki_not_found_ipv6: AtomicU64::new(2),
             top_volatile_countries: RwLock::new(Vec::new()),
             top_upstream_transits: RwLock::new(Vec::new()),
+            country_network_stats: RwLock::new(Vec::new()),
             cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache {
                 outages: Vec::new(),
                 configured: true,
