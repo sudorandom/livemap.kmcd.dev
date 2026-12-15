@@ -12,6 +12,7 @@ interface MapAlertsOverlayProps {
   camera: CameraState;
   mapScale: number;
   aspect: number;
+  showAllAlerts?: boolean;
 }
 
 export function formatOutageCause(cause: string): string {
@@ -37,8 +38,6 @@ export function formatOutageCause(cause: string): string {
   }
 }
 
-type LabelPlacement = 'below' | 'above' | 'right' | 'left' | 'none';
-
 interface Box {
   left: number;
   right: number;
@@ -46,23 +45,45 @@ interface Box {
   bottom: number;
 }
 
-interface PlacedMarker {
+type SnugPlacement = 'below' | 'above' | 'right' | 'left';
+
+interface RawMarker {
   id: string;
   severity: 'alert' | 'warning';
   title: string;
   subtitle: string;
   xPct: number;
   yPct: number;
-  placement: LabelPlacement;
 }
 
-function boxesOverlap(a: Box, b: Box): boolean {
-  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+interface PlacedMarker extends RawMarker {
+  snug: SnugPlacement | null;
+  labelX: number | null;
+  labelY: number | null;
+  needsLeader: boolean;
+}
+
+function boxesOverlap(a: Box, b: Box, padX = 0.35, padY = 0.3): boolean {
+  return (
+    a.left - padX < b.right &&
+    a.right + padX > b.left &&
+    a.top - padY < b.bottom &&
+    a.bottom + padY > b.top
+  );
+}
+
+function makeCenteredBox(cx: number, cy: number, w: number, h: number): Box {
+  return {
+    left: cx - w / 2,
+    right: cx + w / 2,
+    top: cy - h / 2,
+    bottom: cy + h / 2,
+  };
 }
 
 /**
- * Projects ongoing Cloudflare Radar outages (amber) and major live BGP alerts
- * (crimson) onto the Mollweide map with strict 2D bounding-box label collision avoidance.
+ * Projects ongoing Cloudflare Radar outages (red) and active live BGP alerts (amber)
+ * onto the Mollweide map with snug dot-anchored placement and multi-ring collision avoidance.
  */
 export function CloudflareOutageOverlay({
   outages,
@@ -70,188 +91,271 @@ export function CloudflareOutageOverlay({
   camera,
   mapScale,
   aspect,
+  showAllAlerts = false,
 }: MapAlertsOverlayProps) {
-  const markers: PlacedMarker[] = [];
-  const occupiedBoxes: Box[] = [];
+  const maxMarkers = showAllAlerts ? Number.POSITIVE_INFINITY : 5;
+  const rawMarkers: RawMarker[] = [];
 
-  const tryAddMarker = (
-    id: string,
-    severity: 'alert' | 'warning',
-    title: string,
-    subtitle: string,
-    lat: number,
-    lon: number,
-  ): boolean => {
-    const pos = geoToViewportPercent(lat, lon, camera, mapScale, aspect);
-    if (!pos) return false;
-
-    // Estimate pill dimensions in viewport percentages (with safe padding)
-    const charCount = title.length + subtitle.length + 4;
-    const wPct = Math.max(8.5, charCount * 0.56);
-    const hPct = 3.6;
-
-    const candidates: { placement: Exclude<LabelPlacement, 'none'>; box: Box }[] = [
-      {
-        placement: 'below',
-        box: {
-          left: pos.xPct - wPct / 2,
-          right: pos.xPct + wPct / 2,
-          top: pos.yPct + 1.4,
-          bottom: pos.yPct + 1.4 + hPct,
-        },
-      },
-      {
-        placement: 'above',
-        box: {
-          left: pos.xPct - wPct / 2,
-          right: pos.xPct + wPct / 2,
-          top: pos.yPct - 1.4 - hPct,
-          bottom: pos.yPct - 1.4,
-        },
-      },
-      {
-        placement: 'right',
-        box: {
-          left: pos.xPct + 1.2,
-          right: pos.xPct + 1.2 + wPct,
-          top: pos.yPct - hPct / 2,
-          bottom: pos.yPct + hPct / 2,
-        },
-      },
-      {
-        placement: 'left',
-        box: {
-          left: pos.xPct - 1.2 - wPct,
-          right: pos.xPct - 1.2,
-          top: pos.yPct - hPct / 2,
-          bottom: pos.yPct + hPct / 2,
-        },
-      },
-    ];
-
-    let chosen: LabelPlacement = 'none';
-    for (const c of candidates) {
-      if (c.box.left < 2 || c.box.right > 98 || c.box.top < 7 || c.box.bottom > 68) {
-        continue;
-      }
-      if (!occupiedBoxes.some((b) => boxesOverlap(c.box, b))) {
-        chosen = c.placement;
-        occupiedBoxes.push(c.box);
-        break;
-      }
-    }
-
-    // Reserve a small halo around the beacon dot itself so later labels don't cover dots
-    occupiedBoxes.push({
-      left: pos.xPct - 1.4,
-      right: pos.xPct + 1.4,
-      top: pos.yPct - 1.8,
-      bottom: pos.yPct + 1.8,
-    });
-
-    markers.push({
-      id,
-      severity,
-      title,
-      subtitle,
-      xPct: pos.xPct,
-      yPct: pos.yPct,
-      placement: chosen,
-    });
-    return true;
-  };
-
-  const MAX_MAP_MARKERS = 3;
-
-  // 1. Always prefer ongoing Cloudflare Radar alerts first (up to MAX_MAP_MARKERS)
+  // 1. Prefer ongoing Cloudflare Radar alerts first
   const seenCountries = new Set<string>();
   for (const o of outages) {
-    if (markers.length >= MAX_MAP_MARKERS) break;
+    if (rawMarkers.length >= maxMarkers) break;
     if (!o.ongoing || o.locations.length === 0) continue;
     const code = o.locations[0].toUpperCase();
     if (seenCountries.has(code)) continue;
     const coords = COUNTRY_CENTROIDS[code];
     if (!coords) continue;
+    const pos = geoToViewportPercent(coords[0], coords[1], camera, mapScale, aspect);
+    if (!pos) continue;
     seenCountries.add(code);
-    tryAddMarker(
-      o.id,
-      'alert',
-      countryNameFromCode(code),
-      formatOutageCause(o.outageCause),
-      coords[0],
-      coords[1],
-    );
+    rawMarkers.push({
+      id: o.id,
+      severity: 'alert',
+      title: countryNameFromCode(code),
+      subtitle: formatOutageCause(o.outageCause),
+      xPct: pos.xPct,
+      yPct: pos.yPct,
+    });
   }
 
-  // 2. Fill any remaining slots (up to 3 total) with active major BGP warnings
+  // 2. Add active located BGP alerts (all of them when on Active Disruptions / BGP Alerts, or fill up to 5 otherwise)
+  const seenBgpKeys = new Set<string>();
   for (const a of anomalies) {
-    if (markers.length >= MAX_MAP_MARKERS) break;
+    if (rawMarkers.length >= maxMarkers) break;
     if (a.resolved || a.lat === undefined || a.lon === undefined) continue;
-    tryAddMarker(
-      a.id,
-      'warning',
-      a.shortLabel || a.detailValue,
-      a.typeLabel,
-      a.lat,
-      a.lon,
-    );
+    const title = a.shortLabel || a.detailValue;
+    const dedupKey = `${Math.round(a.lat * 2)},${Math.round(a.lon * 2)}:${title}:${a.typeLabel}`;
+    if (seenBgpKeys.has(dedupKey)) continue;
+    const pos = geoToViewportPercent(a.lat, a.lon, camera, mapScale, aspect);
+    if (!pos) continue;
+    seenBgpKeys.add(dedupKey);
+    rawMarkers.push({
+      id: a.id,
+      severity: 'warning',
+      title,
+      subtitle: a.typeLabel,
+      xPct: pos.xPct,
+      yPct: pos.yPct,
+    });
   }
 
-  if (markers.length === 0) return null;
+  if (rawMarkers.length === 0) return null;
+
+  // Reserve HUD zones and marker dots separately so a marker never collides with its own dot
+  const occupiedLabelBoxes: Box[] = [
+    // Top-left broadcast badge
+    { left: 0, right: 27, top: 0, bottom: 7.5 },
+    // Eastern Pacific quote block
+    { left: 10, right: 34, top: 55, bottom: 72 },
+  ];
+  const dotBoxes: { ownerId: string; box: Box }[] = rawMarkers.map((m) => ({
+    ownerId: m.id,
+    box: {
+      left: m.xPct - 0.65,
+      right: m.xPct + 0.65,
+      top: m.yPct - 1.0,
+      bottom: m.yPct + 1.0,
+    },
+  }));
+
+  const placed: PlacedMarker[] = rawMarkers.map((m) => {
+    // Tightly calibrated 4K pill bounding box in viewport percentages (0.58rem/0.50rem text)
+    const charCount = m.title.length + m.subtitle.length + 3;
+    const wPct = Math.max(4.4, charCount * 0.27 + 0.95);
+    const hPct = 2.1;
+    const halfW = wPct / 2;
+    const halfH = hPct / 2;
+
+    // Ring 0 uses exact CSS edge-anchoring right beside the dot (0.62rem vertical / 0.68rem horizontal)
+    const snugCandidates: { snug: SnugPlacement; box: Box }[] = [
+      {
+        snug: 'below',
+        box: makeCenteredBox(m.xPct, m.yPct + 1.15 + halfH, wPct, hPct),
+      },
+      {
+        snug: 'above',
+        box: makeCenteredBox(m.xPct, m.yPct - 1.15 - halfH, wPct, hPct),
+      },
+      {
+        snug: 'right',
+        box: makeCenteredBox(m.xPct + 0.72 + halfW, m.yPct, wPct, hPct),
+      },
+      {
+        snug: 'left',
+        box: makeCenteredBox(m.xPct - 0.72 - halfW, m.yPct, wPct, hPct),
+      },
+    ];
+
+    const fitsCleanly = (box: Box): boolean => {
+      if (box.left < 1.5 || box.right > 98.5 || box.top < 7.2 || box.bottom > 75.5) {
+        return false;
+      }
+      const hitsLabel = occupiedLabelBoxes.some((b) => boxesOverlap(box, b, 0.35, 0.3));
+      if (hitsLabel) return false;
+      return !dotBoxes.some((d) => d.ownerId !== m.id && boxesOverlap(box, d.box, 0.2, 0.2));
+    };
+
+    for (const c of snugCandidates) {
+      if (fitsCleanly(c.box)) {
+        occupiedLabelBoxes.push(c.box);
+        return {
+          ...m,
+          snug: c.snug,
+          labelX: null,
+          labelY: null,
+          needsLeader: false,
+        };
+      }
+    }
+
+    // Ring 1..3: displaced radial fan-out with hairline leader only when Ring 0 collides
+    const displacedCandidates: { cx: number; cy: number }[] = [
+      // Tight diagonals
+      { cx: m.xPct + 0.8 + halfW, cy: m.yPct + 1.35 + halfH },
+      { cx: m.xPct - 0.8 - halfW, cy: m.yPct + 1.35 + halfH },
+      { cx: m.xPct + 0.8 + halfW, cy: m.yPct - 1.35 - halfH },
+      { cx: m.xPct - 0.8 - halfW, cy: m.yPct - 1.35 - halfH },
+      // Medium ring
+      { cx: m.xPct, cy: m.yPct + 3.2 + halfH },
+      { cx: m.xPct, cy: m.yPct - 3.2 - halfH },
+      { cx: m.xPct + 2.6 + halfW, cy: m.yPct },
+      { cx: m.xPct - 2.6 - halfW, cy: m.yPct },
+      { cx: m.xPct + 2.4 + halfW, cy: m.yPct + 3.1 + halfH },
+      { cx: m.xPct - 2.4 - halfW, cy: m.yPct + 3.1 + halfH },
+      { cx: m.xPct + 2.4 + halfW, cy: m.yPct - 3.1 - halfH },
+      { cx: m.xPct - 2.4 - halfW, cy: m.yPct - 3.1 - halfH },
+      // Outer ring for extreme clusters
+      { cx: m.xPct, cy: m.yPct + 5.8 + halfH },
+      { cx: m.xPct, cy: m.yPct - 5.8 - halfH },
+      { cx: m.xPct + 4.8 + halfW, cy: m.yPct + 2.2 },
+      { cx: m.xPct - 4.8 - halfW, cy: m.yPct + 2.2 },
+      { cx: m.xPct + 4.8 + halfW, cy: m.yPct - 2.2 },
+      { cx: m.xPct - 4.8 - halfW, cy: m.yPct - 2.2 },
+    ];
+
+    for (const c of displacedCandidates) {
+      const box = makeCenteredBox(c.cx, c.cy, wPct, hPct);
+      if (fitsCleanly(box)) {
+        occupiedLabelBoxes.push(box);
+        return {
+          ...m,
+          snug: null,
+          labelX: c.cx,
+          labelY: c.cy,
+          needsLeader: true,
+        };
+      }
+    }
+
+    return {
+      ...m,
+      snug: null,
+      labelX: null,
+      labelY: null,
+      needsLeader: false,
+    };
+  });
 
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
-      {markers.map((m) => {
+      {/* Hairline SVG leader connectors for displaced labels in crowded regions */}
+      <svg
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className="absolute inset-0 w-full h-full"
+        aria-hidden="true"
+      >
+        {placed.map((m) => {
+          if (!m.needsLeader || m.labelX === null || m.labelY === null) return null;
+          const stroke =
+            m.severity === 'alert' ? 'rgba(255, 68, 68, 0.55)' : 'rgba(255, 176, 72, 0.50)';
+          return (
+            <line
+              key={`leader-${m.id}`}
+              x1={m.xPct}
+              y1={m.yPct}
+              x2={m.labelX}
+              y2={m.labelY}
+              stroke={stroke}
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+      </svg>
+
+      {/* Beacon dots */}
+      {placed.map((m) => {
         const isAlert = m.severity === 'alert';
         const dotBg = isAlert ? '#ff1f1f' : '#ffa033';
-        const ringBorder = isAlert ? 'rgba(255, 36, 36, 0.72)' : 'rgba(255, 160, 51, 0.65)';
-        const glow = isAlert ? 'rgba(255, 31, 31, 0.95)' : 'rgba(255, 160, 51, 0.85)';
-        const pillBorder = isAlert ? 'rgba(255, 42, 42, 0.68)' : 'rgba(255, 160, 51, 0.52)';
-        const subColor = isAlert ? '#ff6b6b' : '#ffd08f';
-
-        const placementStyle: React.CSSProperties =
-          m.placement === 'above'
-            ? { bottom: '1.25rem', left: '50%', transform: 'translateX(-50%)' }
-            : m.placement === 'right'
-              ? { left: '1.2rem', top: '50%', transform: 'translateY(-50%)' }
-              : m.placement === 'left'
-                ? { right: '1.2rem', top: '50%', transform: 'translateY(-50%)' }
-                : { top: '1.25rem', left: '50%', transform: 'translateX(-50%)' };
+        const ringBorder = isAlert ? 'rgba(255, 36, 36, 0.68)' : 'rgba(255, 160, 51, 0.62)';
+        const glow = isAlert ? 'rgba(255, 31, 31, 0.9)' : 'rgba(255, 160, 51, 0.8)';
 
         return (
           <div
-            key={m.id}
+            key={`dot-${m.id}`}
             className="absolute -translate-x-1/2 -translate-y-1/2"
             style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
           >
             <div className="relative flex items-center justify-center">
               <span
-                className="absolute w-[2.5rem] h-[2.5rem] rounded-full border animate-ping"
-                style={{ borderColor: ringBorder, animationDuration: '1.8s' }}
+                className="absolute w-[1.5rem] h-[1.5rem] rounded-full border animate-ping"
+                style={{ borderColor: ringBorder, animationDuration: '1.9s' }}
               />
               <span
-                className="w-[0.7rem] h-[0.7rem] rounded-full border border-[#ffe8e2]"
-                style={{ backgroundColor: dotBg, boxShadow: `0 0 16px ${glow}` }}
+                className="w-[0.44rem] h-[0.44rem] rounded-full border border-[#ffe8e2]"
+                style={{ backgroundColor: dotBg, boxShadow: `0 0 12px ${glow}` }}
               />
             </div>
+          </div>
+        );
+      })}
 
-            {m.placement !== 'none' && (
-              <div
-                className="absolute inline-flex items-center gap-[0.38rem] whitespace-nowrap rounded-[0.3rem] px-[0.55rem] py-[0.22rem] bg-[#060c18]/94 shadow-[0_8px_22px_rgba(0,0,0,0.72)] border"
-                style={{ borderColor: pillBorder, ...placementStyle }}
-              >
-                <span className="font-display font-bold text-[0.82rem] tracking-[0.04em] text-[#f7fafe] uppercase">
-                  {m.title}
-                </span>
-                <span className="text-[#829ab4] text-[0.72rem]">·</span>
-                <span
-                  className="font-mono-num text-[0.7rem] font-semibold tracking-[0.04em]"
-                  style={{ color: subColor }}
-                >
-                  {m.subtitle}
-                </span>
-              </div>
-            )}
+      {/* Non-overlapping label pills */}
+      {placed.map((m) => {
+        if (!m.snug && (m.labelX === null || m.labelY === null)) return null;
+        const isAlert = m.severity === 'alert';
+        const pillBorder = isAlert ? 'rgba(255, 42, 42, 0.65)' : 'rgba(255, 160, 51, 0.52)';
+        const subColor = isAlert ? '#ff6b6b' : '#ffd08f';
+
+        const posStyle: React.CSSProperties = m.snug
+          ? {
+              left: `${m.xPct}%`,
+              top: `${m.yPct}%`,
+              transform:
+                m.snug === 'below'
+                  ? 'translate(-50%, 0.62rem)'
+                  : m.snug === 'above'
+                    ? 'translate(-50%, calc(-100% - 0.62rem))'
+                    : m.snug === 'right'
+                      ? 'translate(0.68rem, -50%)'
+                      : 'translate(calc(-100% - 0.68rem), -50%)',
+            }
+          : {
+              left: `${m.labelX}%`,
+              top: `${m.labelY}%`,
+              transform: 'translate(-50%, -50%)',
+            };
+
+        return (
+          <div
+            key={`label-${m.id}`}
+            className="absolute inline-flex items-center gap-[0.26rem] whitespace-nowrap rounded-[0.24rem] px-[0.38rem] py-[0.14rem] bg-[#060c18]/92 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border"
+            style={{
+              borderColor: pillBorder,
+              ...posStyle,
+            }}
+          >
+            <span className="font-display font-bold text-[0.58rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none">
+              {m.title}
+            </span>
+            <span className="text-[#829ab4] text-[0.5rem] leading-none">·</span>
+            <span
+              className="font-mono-num text-[0.5rem] font-semibold tracking-[0.04em] leading-none"
+              style={{ color: subColor }}
+            >
+              {m.subtitle}
+            </span>
           </div>
         );
       })}

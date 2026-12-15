@@ -764,53 +764,121 @@ function pickDefaultSlide(available: Set<SlideId>): SlideId {
   return first.done ? 'states' : first.value;
 }
 
-function pullNextSlide(
-  cursorRef: { current: number },
-  pendingPagesRef: { current: { slide: SlideId; page: number }[] },
+interface QueueState {
+  items: QueueItem[];
+  cursor: number;
+  pendingPages: { slide: SlideId; page: number }[];
+  nextUid: number;
+  prevDisruptionPages: number;
+  prevWarningPages: number;
+}
+
+function pullNextSlidePure(
+  cursor: number,
+  pendingPages: { slide: SlideId; page: number }[],
   available: Set<SlideId>,
   disruptionPages: number,
   warningPages: number,
   avoidImmediate?: { slide: SlideId; page?: number },
-): { slide: SlideId; page?: number } {
+): {
+  next: { slide: SlideId; page?: number };
+  cursor: number;
+  pendingPages: { slide: SlideId; page: number }[];
+} {
+  const nextPending = [...pendingPages];
+  let nextCursor = cursor;
+
   // Drain any remaining pages from a multi-page disruptions or warnings block first
-  while (pendingPagesRef.current.length > 0) {
-    const next = pendingPagesRef.current.shift()!;
+  while (nextPending.length > 0) {
+    const next = nextPending.shift()!;
     const maxPages = pageCountFor(next.slide, disruptionPages, warningPages);
     if (available.has(next.slide) && next.page < maxPages) {
-      return next;
+      return { next, cursor: nextCursor, pendingPages: nextPending };
     }
   }
 
   if (available.size <= 1) {
     const only = pickDefaultSlide(available);
-    return isPaginatedSlide(only) ? { slide: only, page: 0 } : { slide: only };
+    const next = isPaginatedSlide(only) ? { slide: only, page: 0 } : { slide: only };
+    return { next, cursor: nextCursor, pendingPages: nextPending };
   }
 
   for (let tries = 0; tries < WEIGHTED_PLAYLIST.length * 2; tries++) {
-    const candidate = WEIGHTED_PLAYLIST[cursorRef.current % WEIGHTED_PLAYLIST.length];
-    cursorRef.current = (cursorRef.current + 1) % WEIGHTED_PLAYLIST.length;
+    const candidate = WEIGHTED_PLAYLIST[nextCursor % WEIGHTED_PLAYLIST.length];
+    nextCursor = (nextCursor + 1) % WEIGHTED_PLAYLIST.length;
     if (!available.has(candidate)) continue;
     if (candidate === avoidImmediate?.slide) continue;
     if (isPaginatedSlide(candidate)) {
       const count = pageCountFor(candidate, disruptionPages, warningPages);
       if (count > 0) {
         for (let p = 1; p < count; p++) {
-          pendingPagesRef.current.push({ slide: candidate, page: p });
+          nextPending.push({ slide: candidate, page: p });
         }
-        return { slide: candidate, page: 0 };
+        return {
+          next: { slide: candidate, page: 0 },
+          cursor: nextCursor,
+          pendingPages: nextPending,
+        };
       }
       continue;
     }
-    return { slide: candidate };
+    return { next: { slide: candidate }, cursor: nextCursor, pendingPages: nextPending };
   }
 
   for (const id of available) {
     if (id !== avoidImmediate?.slide) {
-      return isPaginatedSlide(id) ? { slide: id, page: 0 } : { slide: id };
+      const next = isPaginatedSlide(id) ? { slide: id, page: 0 } : { slide: id };
+      return { next, cursor: nextCursor, pendingPages: nextPending };
     }
   }
   const fallback = pickDefaultSlide(available);
-  return isPaginatedSlide(fallback) ? { slide: fallback, page: 0 } : { slide: fallback };
+  const next = isPaginatedSlide(fallback) ? { slide: fallback, page: 0 } : { slide: fallback };
+  return { next, cursor: nextCursor, pendingPages: nextPending };
+}
+
+function spliceGrownPages(
+  items: QueueItem[],
+  slide: SlideId,
+  pageCount: number,
+  prevPageCount: number,
+  allocItem: (slide: SlideId, page?: number) => QueueItem,
+): QueueItem[] {
+  if (pageCount <= prevPageCount || pageCount <= 0) return items;
+
+  const firstIdx = items.findIndex((item) => item.slide === slide);
+  if (firstIdx !== -1) {
+    // Expand the first contiguous block of this paginated slide in-place with any new pages
+    let blockEnd = firstIdx;
+    const presentPages = new Set<number>([items[firstIdx].page ?? 0]);
+    while (blockEnd + 1 < items.length && items[blockEnd + 1].slide === slide) {
+      blockEnd++;
+      presentPages.add(items[blockEnd].page ?? 0);
+    }
+    const maxPresent = Math.max(...presentPages);
+    const additions: QueueItem[] = [];
+    for (let p = maxPresent + 1; p < pageCount; p++) {
+      if (!presentPages.has(p)) {
+        additions.push(allocItem(slide, p));
+      }
+    }
+    if (additions.length === 0) return items;
+    const copy = [...items];
+    copy.splice(blockEnd + 1, 0, ...additions);
+    return copy;
+  }
+
+  // Brand-new alert category went from 0 -> >0 on an already-populated queue: queue it right after head
+  if (prevPageCount === 0 && items.length > 1) {
+    const additions: QueueItem[] = [];
+    for (let p = 0; p < pageCount; p++) {
+      additions.push(allocItem(slide, p));
+    }
+    const copy = [...items];
+    copy.splice(1, 0, ...additions);
+    return copy;
+  }
+
+  return items;
 }
 
 function isSignificantCountryVolatility(c: {
@@ -944,52 +1012,55 @@ export function BroadcastDeck({
   warningPageCountRef.current = warningPageCount;
 
   const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
-  const uidCounterRef = useRef(1);
-  const scheduleCursorRef = useRef(1);
-  const pendingPagesRef = useRef<{ slide: SlideId; page: number }[]>([]);
   const lastHandledWarningRef = useRef(0);
+  const lastManualAdvanceAtRef = useRef(0);
   const phaseTimersRef = useRef<number[]>([]);
 
-  const makeItem = useCallback((slide: SlideId, page?: number): QueueItem => {
-    const uid = uidCounterRef.current++;
-    return page !== undefined ? { uid, slide, page } : { uid, slide };
-  }, []);
+  const [queueState, setQueueState] = useState<QueueState>(() => {
+    let nextUid = 1;
+    const alloc = (slide: SlideId, page?: number): QueueItem =>
+      page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
 
-  const [queue, setQueue] = useState<QueueItem[]>(() => {
     const firstSlide = pinnedSlide ?? pickDefaultSlide(availableSet);
-    const firstItem: QueueItem = isPaginatedSlide(firstSlide)
-      ? { uid: uidCounterRef.current++, slide: firstSlide, page: 0 }
-      : { uid: uidCounterRef.current++, slide: firstSlide };
+    const firstItem = alloc(firstSlide, isPaginatedSlide(firstSlide) ? 0 : undefined);
     const items: QueueItem[] = [firstItem];
+    let pendingPages: { slide: SlideId; page: number }[] = [];
     if (isPaginatedSlide(firstSlide)) {
       const count = pageCountFor(firstSlide, disruptionPageCount, warningPageCount);
       for (let p = 1; p < count; p++) {
-        pendingPagesRef.current.push({ slide: firstSlide, page: p });
+        pendingPages.push({ slide: firstSlide, page: p });
       }
     }
+    let cursor = 1;
     const hasMultipleSlots =
       availableSet.size > 1 || disruptionPageCount > 1 || warningPageCount > 1;
     if (hasMultipleSlots) {
       let prev: { slide: SlideId; page?: number } = firstItem;
       for (let i = 1; i < QUEUE_VISIBLE_COUNT; i++) {
-        const next = pullNextSlide(
-          scheduleCursorRef,
-          pendingPagesRef,
+        const pulled = pullNextSlidePure(
+          cursor,
+          pendingPages,
           availableSet,
           disruptionPageCount,
           warningPageCount,
           prev,
         );
-        items.push(
-          next.page !== undefined
-            ? { uid: uidCounterRef.current++, slide: next.slide, page: next.page }
-            : { uid: uidCounterRef.current++, slide: next.slide },
-        );
-        prev = next;
+        cursor = pulled.cursor;
+        pendingPages = pulled.pendingPages;
+        items.push(alloc(pulled.next.slide, pulled.next.page));
+        prev = pulled.next;
       }
     }
-    return items;
+    return {
+      items,
+      cursor,
+      pendingPages,
+      nextUid,
+      prevDisruptionPages: disruptionPageCount,
+      prevWarningPages: warningPageCount,
+    };
   });
+  const queue = queueState.items;
 
   const [phase, setPhase] = useState<TransitionPhase>('idle');
   const phaseRef = useRef<TransitionPhase>('idle');
@@ -1015,8 +1086,12 @@ export function BroadcastDeck({
   // Keep upcoming schedule queue dynamically synced when alerts/warnings/pages change or data warms up
   useEffect(() => {
     if (phase !== 'idle') return;
-    setQueue((prev) => {
-      const current = prev[0];
+    setQueueState((prev) => {
+      let nextUid = prev.nextUid;
+      const alloc = (slide: SlideId, page?: number): QueueItem =>
+        page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
+
+      const current = prev.items[0];
       const currentMaxPages = current
         ? pageCountFor(current.slide, disruptionPageCount, warningPageCount)
         : 0;
@@ -1028,20 +1103,34 @@ export function BroadcastDeck({
         pinnedSlide && availableSet.has(pinnedSlide)
           ? current?.slide === pinnedSlide
             ? current
-            : makeItem(pinnedSlide, isPaginatedSlide(pinnedSlide) ? 0 : undefined)
+            : alloc(pinnedSlide, isPaginatedSlide(pinnedSlide) ? 0 : undefined)
           : currentValid
             ? current
             : (() => {
                 const nextDefault = pickDefaultSlide(availableSet);
-                return makeItem(nextDefault, isPaginatedSlide(nextDefault) ? 0 : undefined);
+                return alloc(nextDefault, isPaginatedSlide(nextDefault) ? 0 : undefined);
               })();
 
       if (availableSet.size <= 1 && disruptionPageCount <= 1 && warningPageCount <= 1) {
-        return prev.length === 1 && prev[0].uid === head.uid ? prev : [head];
+        if (
+          prev.items.length === 1 &&
+          prev.items[0].uid === head.uid &&
+          prev.prevDisruptionPages === disruptionPageCount &&
+          prev.prevWarningPages === warningPageCount
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          items: [head],
+          nextUid,
+          prevDisruptionPages: disruptionPageCount,
+          prevWarningPages: warningPageCount,
+        };
       }
 
-      // Prune stale slides and out-of-range disruption/warning pages
-      const existingUpcoming = prev.slice(1).filter((item) => {
+      // Prune stale slides and out-of-range disruption/warning pages without disturbing valid upcoming dots
+      const existingUpcoming = prev.items.slice(1).filter((item) => {
         if (!availableSet.has(item.slide)) return false;
         if (
           isPaginatedSlide(item.slide) &&
@@ -1052,158 +1141,177 @@ export function BroadcastDeck({
         return true;
       });
 
-      const hasMissingPages = (slide: SlideId, pageCount: number): boolean => {
-        if (pageCount <= 0) return false;
-        const presentPages = new Set(
-          [head, ...existingUpcoming]
-            .filter((item) => item.slide === slide)
-            .map((item) => item.page ?? 0),
-        );
-        return presentPages.size === 0 || presentPages.size < Math.min(pageCount, QUEUE_VISIBLE_COUNT);
-      };
-
-      const missingPages =
-        hasMissingPages('disruptions', disruptionPageCount) ||
-        hasMissingPages('warnings', warningPageCount);
-
-      const nextQueue: QueueItem[] = [head];
+      let nextItems: QueueItem[] = [head];
       let prevEntry: { slide: SlideId; page?: number } = head;
-
-      if (!missingPages) {
-        for (const item of existingUpcoming) {
-          if (nextQueue.length >= QUEUE_VISIBLE_COUNT) break;
-          if (item.slide === prevEntry.slide && !isPaginatedSlide(item.slide)) continue;
-          if (
-            isPaginatedSlide(item.slide) &&
-            item.slide === prevEntry.slide &&
-            (item.page ?? 0) === (prevEntry.page ?? 0)
-          ) {
-            continue;
-          }
-          nextQueue.push(item);
-          prevEntry = item;
+      for (const item of existingUpcoming) {
+        if (item.slide === prevEntry.slide && !isPaginatedSlide(item.slide)) continue;
+        if (
+          isPaginatedSlide(item.slide) &&
+          item.slide === prevEntry.slide &&
+          (item.page ?? 0) === (prevEntry.page ?? 0)
+        ) {
+          continue;
         }
-      } else {
-        // Rebuild upcoming slots cleanly so multi-page alert/warning blocks appear consecutively
-        pendingPagesRef.current = [];
-        if (isPaginatedSlide(head.slide)) {
-          const maxPages = pageCountFor(head.slide, disruptionPageCount, warningPageCount);
-          const startPage = (head.page ?? 0) + 1;
-          for (let p = startPage; p < maxPages; p++) {
-            pendingPagesRef.current.push({ slide: head.slide, page: p });
-          }
-        } else {
-          scheduleCursorRef.current = 1;
-        }
+        nextItems.push(item);
+        prevEntry = item;
       }
 
-      while (nextQueue.length < QUEUE_VISIBLE_COUNT) {
-        const next = pullNextSlide(
-          scheduleCursorRef,
-          pendingPagesRef,
+      // If alert or warning page counts grew, splice the new pages in-place rather than wiping upcoming slides
+      nextItems = spliceGrownPages(
+        nextItems,
+        'disruptions',
+        disruptionPageCount,
+        prev.prevDisruptionPages,
+        alloc,
+      );
+      nextItems = spliceGrownPages(
+        nextItems,
+        'warnings',
+        warningPageCount,
+        prev.prevWarningPages,
+        alloc,
+      );
+
+      let cursor = prev.cursor;
+      let pendingPages = prev.pendingPages;
+      prevEntry = nextItems[nextItems.length - 1];
+
+      while (nextItems.length < QUEUE_VISIBLE_COUNT) {
+        const pulled = pullNextSlidePure(
+          cursor,
+          pendingPages,
           availableSet,
           disruptionPageCount,
           warningPageCount,
           prevEntry,
         );
-        nextQueue.push(makeItem(next.slide, next.page));
-        prevEntry = next;
+        cursor = pulled.cursor;
+        pendingPages = pulled.pendingPages;
+        nextItems.push(alloc(pulled.next.slide, pulled.next.page));
+        prevEntry = pulled.next;
       }
 
+      const itemsUnchanged =
+        nextItems.length === prev.items.length &&
+        nextItems.every(
+          (item, idx) => item.uid === prev.items[idx]?.uid && item.page === prev.items[idx]?.page,
+        );
       if (
-        nextQueue.length === prev.length &&
-        nextQueue.every(
-          (item, idx) => item.uid === prev[idx]?.uid && item.page === prev[idx]?.page,
-        )
+        itemsUnchanged &&
+        cursor === prev.cursor &&
+        pendingPages === prev.pendingPages &&
+        prev.prevDisruptionPages === disruptionPageCount &&
+        prev.prevWarningPages === warningPageCount
       ) {
         return prev;
       }
-      return nextQueue;
+      return {
+        items: nextItems,
+        cursor,
+        pendingPages,
+        nextUid,
+        prevDisruptionPages: disruptionPageCount,
+        prevWarningPages: warningPageCount,
+      };
     });
-  }, [
-    availableSet,
-    hasDisruptions,
-    disruptionPageCount,
-    warningPageCount,
-    phase,
-    pinnedSlide,
-    makeItem,
-  ]);
+  }, [availableSet, disruptionPageCount, warningPageCount, phase, pinnedSlide]);
 
-  const startTransition = useCallback(
-    (forceNextSlide?: SlideId) => {
-      if (
-        availableSetRef.current.size <= 1 &&
-        disruptionPageCountRef.current <= 1 &&
-        warningPageCountRef.current <= 1
-      ) {
-        return;
-      }
-      for (const id of phaseTimersRef.current) window.clearTimeout(id);
-      phaseTimersRef.current = [];
+  const startTransition = useCallback((forceNextSlide?: SlideId) => {
+    if (
+      availableSetRef.current.size <= 1 &&
+      disruptionPageCountRef.current <= 1 &&
+      warningPageCountRef.current <= 1
+    ) {
+      return;
+    }
+    for (const id of phaseTimersRef.current) window.clearTimeout(id);
+    phaseTimersRef.current = [];
 
-      // Phase A (morphing): old pill shrinks to circle, next dot grows to pill, entering dot queued on right at width 0
-      const wasMidTransition = phaseRef.current !== 'idle';
-      setQueue((prev) => {
-        const base = wasMidTransition && prev.length > 1 ? prev.slice(1) : prev;
-        if (base.length < 2) return base;
-        const nextQueue = [...base];
-        if (forceNextSlide && isPaginatedSlide(forceNextSlide)) {
-          const count = pageCountFor(
-            forceNextSlide,
-            disruptionPageCountRef.current,
-            warningPageCountRef.current,
-          );
-          if (count > 0 && nextQueue[1].slide !== forceNextSlide) {
-            const pagesToInsert: QueueItem[] = [];
-            for (let p = 0; p < count; p++) {
-              pagesToInsert.push(makeItem(forceNextSlide, p));
-            }
-            nextQueue.splice(1, 0, ...pagesToInsert);
-            return nextQueue.slice(0, QUEUE_VISIBLE_COUNT + 1);
+    // Phase A (morphing): old pill shrinks to circle, next dot grows to pill, entering dot queued on right at width 0
+    const wasMidTransition = phaseRef.current !== 'idle';
+    setQueueState((prev) => {
+      const base = wasMidTransition && prev.items.length > 1 ? prev.items.slice(1) : prev.items;
+      if (base.length < 2) return prev;
+
+      let nextUid = prev.nextUid;
+      const alloc = (slide: SlideId, page?: number): QueueItem =>
+        page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
+
+      const nextItems = [...base];
+      if (forceNextSlide && isPaginatedSlide(forceNextSlide)) {
+        const count = pageCountFor(
+          forceNextSlide,
+          disruptionPageCountRef.current,
+          warningPageCountRef.current,
+        );
+        if (count > 0 && nextItems[1].slide !== forceNextSlide) {
+          const pagesToInsert: QueueItem[] = [];
+          for (let p = 0; p < count; p++) {
+            pagesToInsert.push(alloc(forceNextSlide, p));
           }
-        } else if (forceNextSlide && nextQueue[1].slide !== forceNextSlide) {
-          nextQueue.splice(1, 0, makeItem(forceNextSlide));
-          return nextQueue.slice(0, QUEUE_VISIBLE_COUNT + 1);
+          nextItems.splice(1, 0, ...pagesToInsert);
         }
-        const tail = nextQueue[nextQueue.length - 1];
-        const incoming = pullNextSlide(
-          scheduleCursorRef,
-          pendingPagesRef,
+      } else if (forceNextSlide && nextItems[1].slide !== forceNextSlide) {
+        nextItems.splice(1, 0, alloc(forceNextSlide));
+      }
+
+      let cursor = prev.cursor;
+      let pendingPages = prev.pendingPages;
+      while (nextItems.length < QUEUE_VISIBLE_COUNT + 1) {
+        const tail = nextItems[nextItems.length - 1];
+        const pulled = pullNextSlidePure(
+          cursor,
+          pendingPages,
           availableSetRef.current,
           disruptionPageCountRef.current,
           warningPageCountRef.current,
           tail,
         );
-        return [...nextQueue, makeItem(incoming.slide, incoming.page)];
-      });
-      phaseRef.current = 'morphing';
-      setPhase('morphing');
-      setContentFading(true);
+        cursor = pulled.cursor;
+        pendingPages = pulled.pendingPages;
+        nextItems.push(alloc(pulled.next.slide, pulled.next.page));
+      }
 
-      // Phase B (shifting): swap content + fade back in, collapse old circle on left & expand new dot on right
-      const tShift = window.setTimeout(() => {
-        phaseRef.current = 'shifting';
-        setPhase('shifting');
-        setContentFading(false);
-      }, 320);
+      return {
+        ...prev,
+        items: nextItems,
+        cursor,
+        pendingPages,
+        nextUid,
+      };
+    });
+    phaseRef.current = 'morphing';
+    setPhase('morphing');
+    setContentFading(true);
 
-      // Phase C (commit): drop exited item from front and begin filling the new active pill
-      const tCommit = window.setTimeout(() => {
-        setQueue((prev) => (prev.length > 1 ? prev.slice(1) : prev));
-        phaseRef.current = 'idle';
-        setPhase('idle');
-        setSlideEpoch((n) => n + 1);
-      }, 640);
+    // Phase B (shifting): swap content + fade back in, collapse old circle on left & expand new dot on right
+    const tShift = window.setTimeout(() => {
+      phaseRef.current = 'shifting';
+      setPhase('shifting');
+      setContentFading(false);
+    }, 320);
 
-      phaseTimersRef.current = [tShift, tCommit];
-    },
-    [makeItem],
-  );
+    // Phase C (commit): drop exited item from front and begin filling the new active pill
+    const tCommit = window.setTimeout(() => {
+      setQueueState((prev) =>
+        prev.items.length > 1 ? { ...prev, items: prev.items.slice(1) } : prev,
+      );
+      phaseRef.current = 'idle';
+      setPhase('idle');
+      setSlideEpoch((n) => n + 1);
+    }, 640);
 
-  // Active slide + page for content display: swaps to queue[1] at the start of Phase B ('shifting')
+    phaseTimersRef.current = [tShift, tCommit];
+  }, []);
+
+  const visibleQueue =
+    phase === 'idle'
+      ? queue.slice(0, QUEUE_VISIBLE_COUNT)
+      : queue.slice(0, QUEUE_VISIBLE_COUNT + 1);
+
+  // Active slide + page for content display: swaps to visibleQueue[1] at the start of Phase B ('shifting')
   const displayedItem: QueueItem | undefined =
-    phase === 'shifting' && queue[1] ? queue[1] : queue[0];
+    phase === 'shifting' && visibleQueue[1] ? visibleQueue[1] : visibleQueue[0];
   const displayedSlide: SlideId =
     pinnedSlide && availableSet.has(pinnedSlide)
       ? pinnedSlide
@@ -1238,19 +1346,21 @@ export function BroadcastDeck({
   useEffect(() => {
     if (advanceSignal === lastAdvanceSignalRef.current) return;
     lastAdvanceSignalRef.current = advanceSignal;
+    lastManualAdvanceAtRef.current = Date.now();
     setPinnedSlide(null);
     startTransition();
   }, [advanceSignal, startTransition]);
 
-  // Smoothly transition to BGP Warnings when a brand-new live BGP anomaly arrives (without interrupting Active Disruptions)
+  // Smoothly transition to BGP Alerts when a brand-new live BGP anomaly arrives (skip in demo or right after manual 'n')
   useEffect(() => {
-    if (pinnedSlide || !hasWarnings || phase !== 'idle') return;
+    if (pinnedSlide || isDemo || !hasWarnings || phase !== 'idle') return;
     if (lastAnomalyAddedAtMs <= 0 || lastAnomalyAddedAtMs <= lastHandledWarningRef.current) return;
     lastHandledWarningRef.current = lastAnomalyAddedAtMs;
+    if (Date.now() - lastManualAdvanceAtRef.current < 30_000) return;
     if (queue[0]?.slide !== 'warnings' && queue[0]?.slide !== 'disruptions') {
       startTransition('warnings');
     }
-  }, [pinnedSlide, hasWarnings, lastAnomalyAddedAtMs, phase, queue, startTransition]);
+  }, [pinnedSlide, isDemo, hasWarnings, lastAnomalyAddedAtMs, phase, queue, startTransition]);
 
   // Steady-state slide timer: fires right as the active pill's progress fill reaches the end
   useEffect(() => {
@@ -1345,17 +1455,19 @@ export function BroadcastDeck({
               </div>
 
               {/* Persistent Schedule & Progress Dots (morph old->dot, dot->pill, then shift left) */}
-              {queue.length > 1 && (
+              {visibleQueue.length > 1 && (
                 <div className="flex items-center shrink-0 h-[0.55rem]" aria-hidden="true">
-                  {queue.map((item, idx) => {
+                  {visibleQueue.map((item, idx) => {
                     const color = SLIDE_META[item.slide].dot;
                     const isExiting = phase === 'shifting' && idx === 0;
-                    const isEnteringHidden = phase === 'morphing' && idx === queue.length - 1;
+                    const isEnteringHidden = phase === 'morphing' && idx === visibleQueue.length - 1;
                     const isPill =
                       (phase === 'idle' && idx === 0) ||
                       ((phase === 'morphing' || phase === 'shifting') && idx === 1);
                     const isLastVisible =
-                      phase === 'morphing' ? idx === queue.length - 2 : idx === queue.length - 1;
+                      phase === 'morphing'
+                        ? idx === visibleQueue.length - 2
+                        : idx === visibleQueue.length - 1;
 
                     const visualOffset =
                       phase === 'idle' ? idx : Math.max(0, idx - 1);

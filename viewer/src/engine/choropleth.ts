@@ -1,7 +1,7 @@
 import { COUNTRY_TO_ID } from './countryIds';
 import type { CountryNetworkStatItem, VolatileCountryItem } from '../grpc/liveMapClient';
 
-export type MapLens = 'live' | 'rpki' | 'ipv6' | 'volatility';
+export type MapLens = 'live' | 'rpki' | 'ipv6' | 'volatility' | 'backbone';
 
 interface ColorStop {
   t: number;
@@ -82,7 +82,7 @@ export function buildChoroplethPalette(
   countryNetworkStats: CountryNetworkStatItem[],
   volatileCountries: VolatileCountryItem[],
 ): Uint8Array | null {
-  if (lens === 'live') return null;
+  if (lens === 'live' || lens === 'backbone') return null;
 
   const lut = new Uint8Array(256 * 4);
 
@@ -168,5 +168,11 @@ export const LENS_LEGEND: Record<
     lowLabel: 'Calm',
     highLabel: '6%+',
     gradient: 'linear-gradient(90deg, #2a3648 0%, #9e6c28 20%, #eb7c24 50%, #f2363c 85%, #ff2430 100%)',
+  },
+  backbone: {
+    label: 'Peering & Cables',
+    lowLabel: 'Regional',
+    highLabel: 'Tier-1 IXP',
+    gradient: 'linear-gradient(90deg, #4b38d4 0%, #a95cff 55%, #ffe6ff 100%)',
   },
 };

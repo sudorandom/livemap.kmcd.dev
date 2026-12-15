@@ -20,6 +20,7 @@ interface ViewerConfig {
   hideUi: boolean;
   minimalUi: boolean;
   solar: boolean;
+  cities: boolean;
   smoothingSec: number;
   targetFps: number;
   hudBlur: boolean;
@@ -58,7 +59,8 @@ function readConfigFromUrl(): ViewerConfig {
     lensRaw === 'live' ||
     lensRaw === 'rpki' ||
     lensRaw === 'ipv6' ||
-    lensRaw === 'volatility'
+    lensRaw === 'volatility' ||
+    lensRaw === 'backbone'
       ? lensRaw
       : 'auto';
   const pinnedFromUrl = params.has('slide') || params.has('lens');
@@ -69,6 +71,7 @@ function readConfigFromUrl(): ViewerConfig {
     hideUi: parseBool('hideUi', false),
     minimalUi: parseBool('minimalUi', false),
     solar: parseBool('solar', true),
+    cities: parseBool('cities', true),
     smoothingSec,
     targetFps,
     hudBlur: parseBool('blur', false),
@@ -144,6 +147,7 @@ export function App() {
     rendererRef.current = renderer;
     renderer.setCamera(GLOBAL_CAMERA.cx, GLOBAL_CAMERA.cy, GLOBAL_CAMERA.zoom);
     renderer.setSolarEnabled(initialConfig.solar);
+    renderer.setCityIpsEnabled(initialConfig.cities);
 
     const solarTimer = window.setInterval(() => {
       renderer.updateSolarPosition(new Date());
@@ -164,6 +168,12 @@ export function App() {
     });
     void renderer.loadCountryIdTexture('/assets/country-ids.png').catch((err) => {
       console.error('Failed to load country ID lookup texture:', err);
+    });
+    void renderer.loadCityIpsTexture('/assets/city-ips.png').catch((err) => {
+      console.error('Failed to load fallback city IP texture:', err);
+    });
+    void renderer.loadPeeringCitiesTexture('/assets/peering-cities.png').catch((err) => {
+      console.error('Failed to load fallback peering cities texture:', err);
     });
     void renderer.loadSubmarineCables('/assets/cables.bin').catch((err) => {
       console.error('Failed to load submarine cables:', err);
@@ -209,7 +219,32 @@ export function App() {
       renderer.dispose();
       rendererRef.current = null;
     };
-  }, [contextEpoch, initialConfig.solar, initialConfig.targetFps]);
+  }, [contextEpoch, initialConfig.solar, initialConfig.cities, initialConfig.targetFps]);
+
+  // Periodically refresh the collector's daily rasterized city IP map (every 24h in live mode)
+  useEffect(() => {
+    if (demoMode) return;
+    const base = initialConfig.endpoint.replace(/\/+$/, '');
+    if (!base) return;
+    const refreshFromCollector = () => {
+      const renderer = rendererRef.current;
+      if (!renderer) return;
+      const cacheBust = Date.now();
+      void renderer
+        .loadCityIpsTexture(`${base}/assets/city-ips.png?t=${cacheBust}`)
+        .catch(() => {
+          // Keep bundled fallback texture if collector is still warming up or offline
+        });
+      void renderer
+        .loadPeeringCitiesTexture(`${base}/assets/peering-cities.png?t=${cacheBust}`)
+        .catch(() => {
+          // Keep bundled fallback texture if collector is still warming up or offline
+        });
+    };
+    refreshFromCollector();
+    const dailyTimer = window.setInterval(refreshFromCollector, 24 * 60 * 60 * 1000);
+    return () => window.clearInterval(dailyTimer);
+  }, [demoMode, initialConfig.endpoint, contextEpoch]);
 
   // Connect either to the Rust ConnectRPC backend or the offline demo generator
   useEffect(() => {
@@ -257,8 +292,18 @@ export function App() {
       } else if (key === 'c') {
         const preset = rendererRef.current?.cycleCablePreset();
         if (preset) showToast(preset.label);
+      } else if (key === 'i') {
+        const enabled = rendererRef.current?.toggleCityIps();
+        if (enabled !== undefined) showToast(enabled ? 'CITY IP LAYER: ON' : 'CITY IP LAYER: OFF');
       } else if (key === 'v') {
-        const order: (MapLens | 'auto')[] = ['auto', 'rpki', 'ipv6', 'volatility', 'live'];
+        const order: (MapLens | 'auto')[] = [
+          'auto',
+          'rpki',
+          'ipv6',
+          'volatility',
+          'backbone',
+          'live',
+        ];
         setLensOverride((prev) => {
           const next = order[(order.indexOf(prev) + 1) % order.length];
           showToast(`MAP LENS: ${next.toUpperCase()}`);
@@ -281,6 +326,7 @@ export function App() {
     if (activeSlide === 'rpki') return 'rpki';
     if (activeSlide === 'ipv6') return 'ipv6';
     if (activeSlide === 'countries') return 'volatility';
+    if (activeSlide === 'backbone') return 'backbone';
     return 'live';
   }, [lensOverride, activeSlide]);
 
@@ -294,15 +340,21 @@ export function App() {
     [desiredMapLens, telemetry.countryNetworkStats, telemetry.volatileCountries],
   );
 
-  const effectiveMapLens: MapLens = activeChoroplethLut ? desiredMapLens : 'live';
+  const isBackboneLens = desiredMapLens === 'backbone';
+  const effectiveMapLens: MapLens = isBackboneLens
+    ? 'backbone'
+    : activeChoroplethLut
+      ? desiredMapLens
+      : 'live';
 
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
     const immediate = initialConfig.pinnedFromUrl && !firstLensAppliedRef.current;
-    if (activeChoroplethLut) firstLensAppliedRef.current = true;
+    if (activeChoroplethLut || isBackboneLens) firstLensAppliedRef.current = true;
     renderer.setChoroplethPalette(activeChoroplethLut, immediate);
-  }, [activeChoroplethLut, contextEpoch, initialConfig.pinnedFromUrl]);
+    renderer.setBackboneMode(isBackboneLens, immediate);
+  }, [activeChoroplethLut, isBackboneLens, contextEpoch, initialConfig.pinnedFromUrl]);
 
   if (webglError) {
     return (
@@ -327,13 +379,14 @@ export function App() {
       <canvas ref={canvasRef} className="block w-full h-full" />
 
       {/* Active Cloudflare Radar Outages & Live BGP Alert Map Beacons */}
-      {!hideUi && (
+      {!hideUi && !isBackboneLens && (
         <CloudflareOutageOverlay
           outages={telemetry.cloudflareOutages}
           anomalies={telemetry.anomalies}
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
+          showAllAlerts={activeSlide === 'disruptions' || activeSlide === 'warnings'}
         />
       )}
 

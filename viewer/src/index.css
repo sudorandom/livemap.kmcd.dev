@@ -11,8 +11,8 @@
   --rpki-valid: #00f5a0;
   --rpki-invalid: #ff3870;
   --rpki-unknown: #6b7f96;
-  /* Broadcast-legible root scale: 19.2px @ 1080p, 38.4px @ 4K */
-  font-size: clamp(13px, 1vw, 38.4px);
+  /* Broadcast-legible root scale locked to 16:9 globe height: 19.2px @ 1080p, 38.4px @ 4K */
+  font-size: clamp(13px, min(1vw, 1.7778vh), 38.4px);
 }
 
 html,

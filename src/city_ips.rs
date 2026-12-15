@@ -1,0 +1,651 @@
+use anyhow::{Context, Result};
+use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use log::{info, warn};
+use parking_lot::RwLock;
+use serde::Deserialize;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+pub const CITY_MAP_WIDTH: usize = 4096;
+pub const CITY_MAP_HEIGHT: usize = 2048;
+
+const META_URL: &str = "https://data.map.kmcd.dev/city-dominance/meta.json";
+const TILE_BASE_URL: &str = "https://data.map.kmcd.dev/city-dominance";
+const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const CACHE_FILENAME: &str = "city-ips.png";
+const PEERING_CACHE_FILENAME: &str = "peering-cities.png";
+
+const TILE_BANDS: [&str; 4] = ["S2", "S1", "N1", "N2"];
+const TILE_COLS: [&str; 4] = ["W2", "W1", "E0", "E1"];
+
+#[derive(Clone, Default)]
+pub struct CityIpsCache {
+    png: Arc<RwLock<Option<Bytes>>>,
+    peering_png: Arc<RwLock<Option<Bytes>>>,
+}
+
+impl CityIpsCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get_png(&self) -> Option<Bytes> {
+        self.png.read().clone()
+    }
+
+    pub fn set_png(&self, data: Bytes) {
+        *self.png.write() = Some(data);
+    }
+
+    pub fn get_peering_png(&self) -> Option<Bytes> {
+        self.peering_png.read().clone()
+    }
+
+    pub fn set_peering_png(&self, data: Bytes) {
+        *self.peering_png.write() = Some(data);
+    }
+}
+
+#[derive(Deserialize)]
+struct CityDominanceMeta {
+    max_year: u32,
+    #[serde(default)]
+    max_logical_dominance_ips: u64,
+}
+
+#[derive(Deserialize)]
+struct RawCityRecord {
+    coordinates: Option<[f64; 2]>,
+    #[serde(default)]
+    logical_dominance_ips: f64,
+}
+
+#[derive(Deserialize)]
+struct RawPeeringCityRecord {
+    coordinates: Option<[f64; 2]>,
+    #[serde(default)]
+    member_count: f64,
+    #[serde(default)]
+    physical_capacity_tbps: f64,
+    #[serde(default)]
+    facility_count: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct CityIpPoint {
+    pub lon: f64,
+    pub lat: f64,
+    pub ips: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct PeeringCityPoint {
+    pub lon: f64,
+    pub lat: f64,
+    pub score: f64,
+}
+
+fn load_cached_png(path: &Path) -> Option<(Bytes, Duration)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let age = SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or(Duration::ZERO);
+    let data = std::fs::read(path).ok()?;
+    if data.len() < 8 || &data[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    Some((Bytes::from(data), age))
+}
+
+fn save_cached_png(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("png.tmp");
+    std::fs::write(&tmp, data).with_context(|| format!("write temp city PNG {:?}", tmp))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("rename city PNG {:?}", path))?;
+    Ok(())
+}
+
+async fn fetch_all_cities(client: &reqwest::Client) -> Result<(Vec<CityIpPoint>, u64, u32)> {
+    let meta: CityDominanceMeta = client
+        .get(META_URL)
+        .send()
+        .await
+        .context("fetch city-dominance meta.json")?
+        .error_for_status()
+        .context("city-dominance meta.json status")?
+        .json()
+        .await
+        .context("parse city-dominance meta.json")?;
+
+    let year = meta.max_year;
+    let mut tile_urls = Vec::with_capacity(TILE_BANDS.len() * TILE_COLS.len());
+    for band in TILE_BANDS {
+        for col in TILE_COLS {
+            tile_urls.push(format!("{TILE_BASE_URL}/{year}-tile-{band}_{col}.json"));
+        }
+    }
+
+    let mut cities = Vec::with_capacity(40_000);
+    let mut observed_max_ips = meta.max_logical_dominance_ips;
+
+    // Fetch 4 tiles at a time to keep memory and connection bursts modest
+    for chunk in tile_urls.chunks(4) {
+        let mut futs = Vec::with_capacity(chunk.len());
+        for url in chunk {
+            let c = client.clone();
+            let u = url.clone();
+            futs.push(async move {
+                let resp = c
+                    .get(&u)
+                    .send()
+                    .await
+                    .with_context(|| format!("fetch {u}"))?
+                    .error_for_status()
+                    .with_context(|| format!("status for {u}"))?;
+                let bytes = resp.bytes().await.with_context(|| format!("read {u}"))?;
+                let records: Vec<RawCityRecord> =
+                    serde_json::from_slice(&bytes).with_context(|| format!("parse {u}"))?;
+                Ok::<Vec<RawCityRecord>, anyhow::Error>(records)
+            });
+        }
+        let results = futures::future::try_join_all(futs).await?;
+        for records in results {
+            for rec in records {
+                let ips = rec.logical_dominance_ips.max(0.0).round() as u64;
+                if ips == 0 {
+                    continue;
+                }
+                let Some([lon, lat]) = rec.coordinates else {
+                    continue;
+                };
+                if !lon.is_finite()
+                    || !lat.is_finite()
+                    || !(-180.0..=180.0).contains(&lon)
+                    || !(-85.0..=85.0).contains(&lat)
+                {
+                    continue;
+                }
+                if ips > observed_max_ips {
+                    observed_max_ips = ips;
+                }
+                cities.push(CityIpPoint { lon, lat, ips });
+            }
+        }
+    }
+
+    Ok((cities, observed_max_ips, year))
+}
+
+#[inline]
+fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn screen_blend(dst: f32, src: f32) -> f32 {
+    dst + src * (1.0 - dst)
+}
+
+/// Rasterize city IP allocations onto a 4096x2048 equirectangular RGB PNG.
+/// R channel = anti-aliased pinpoint core density, G channel = large-hub glow/heat.
+pub fn rasterize_cities_png(cities: &[CityIpPoint], max_ips: u64) -> Result<Vec<u8>> {
+    let w = CITY_MAP_WIDTH;
+    let h = CITY_MAP_HEIGHT;
+    let mut core_buf = vec![0.0_f32; w * h];
+    let mut hub_buf = vec![0.0_f32; w * h];
+
+    let ln_min = 64.0_f64.ln();
+    let ln_max = (max_ips as f64).max(80_000_000.0).ln();
+    let ln_span = (ln_max - ln_min).max(1.0);
+
+    for city in cities {
+        let t = (((city.ips.max(1) as f64).ln() - ln_min) / ln_span).clamp(0.0, 1.0);
+
+        // Keep both min and max dot radii compact so 35k+ cities read as crisp clusters
+        let r = 0.62 + (3.10 - 0.62) * t.powf(1.55);
+        let cos_lat = city.lat.to_radians().cos().abs().max(0.28);
+        let rx = r / cos_lat;
+        let ry = r;
+
+        let cx = ((city.lon + 180.0) / 360.0) * (w as f64);
+        let cy = ((90.0 - city.lat) / 180.0) * (h as f64);
+
+        let core_amp = (0.24 + 0.72 * t.powf(1.15)) as f32;
+        let bound_x = (rx * 1.35).ceil() as isize;
+        let bound_y = (ry * 1.35).ceil() as isize;
+        let base_x = cx.floor() as isize;
+        let base_y = cy.floor() as isize;
+
+        for dy_i in -bound_y..=bound_y {
+            let py = base_y + dy_i;
+            if py < 0 || py >= h as isize {
+                continue;
+            }
+            let dy = (py as f64 + 0.5 - cy) / ry;
+            let dy2 = dy * dy;
+            if dy2 > 1.7 {
+                continue;
+            }
+            let row_off = (py as usize) * w;
+            for dx_i in -bound_x..=bound_x {
+                let dx = ((base_x + dx_i) as f64 + 0.5 - cx) / rx;
+                let d2 = dx * dx + dy2;
+                if d2 > 1.7 {
+                    continue;
+                }
+                let falloff = smoothstep(1.28, 0.30, d2.sqrt()) as f32;
+                if falloff <= 0.001 {
+                    continue;
+                }
+                let px = (base_x + dx_i).rem_euclid(w as isize) as usize;
+                let idx = row_off + px;
+                core_buf[idx] = screen_blend(core_buf[idx], core_amp * falloff);
+            }
+        }
+
+        // Subtle warm hub highlight for larger IP concentration hubs
+        if t > 0.30 {
+            let hub_t = (t - 0.30) / 0.70;
+            let hub_amp = (hub_t.powf(1.4) * 0.78) as f32;
+            let gx = rx * 1.85;
+            let gy = ry * 1.85;
+            let gbx = gx.ceil() as isize;
+            let gby = gy.ceil() as isize;
+
+            for dy_i in -gby..=gby {
+                let py = base_y + dy_i;
+                if py < 0 || py >= h as isize {
+                    continue;
+                }
+                let dy = (py as f64 + 0.5 - cy) / gy;
+                let dy2 = dy * dy;
+                if dy2 > 1.0 {
+                    continue;
+                }
+                let row_off = (py as usize) * w;
+                for dx_i in -gbx..=gbx {
+                    let dx = ((base_x + dx_i) as f64 + 0.5 - cx) / gx;
+                    let d2 = dx * dx + dy2;
+                    if d2 > 1.0 {
+                        continue;
+                    }
+                    let falloff = (-d2 * 3.2).exp() as f32;
+                    if falloff <= 0.004 {
+                        continue;
+                    }
+                    let px = (base_x + dx_i).rem_euclid(w as isize) as usize;
+                    let idx = row_off + px;
+                    hub_buf[idx] = screen_blend(hub_buf[idx], hub_amp * falloff);
+                }
+            }
+        }
+    }
+
+    encode_rgb_png(w, h, &core_buf, &hub_buf)
+}
+
+async fn fetch_peering_cities(
+    client: &reqwest::Client,
+    year: u32,
+) -> Result<(Vec<PeeringCityPoint>, f64)> {
+    let url = format!("{TILE_BASE_URL}/{year}.json");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("fetch {url}"))?
+        .error_for_status()
+        .with_context(|| format!("status for {url}"))?;
+    let bytes = resp.bytes().await.with_context(|| format!("read {url}"))?;
+    let records: Vec<RawPeeringCityRecord> =
+        serde_json::from_slice(&bytes).with_context(|| format!("parse {url}"))?;
+
+    let mut points = Vec::with_capacity(records.len());
+    let mut max_score = 100.0_f64;
+    for rec in records {
+        let score = rec.member_count.max(0.0)
+            + rec.physical_capacity_tbps.max(0.0) * 3.5
+            + rec.facility_count.max(0.0) * 1.5;
+        if score <= 0.0 {
+            continue;
+        }
+        let Some([lon, lat]) = rec.coordinates else {
+            continue;
+        };
+        if !lon.is_finite()
+            || !lat.is_finite()
+            || !(-180.0..=180.0).contains(&lon)
+            || !(-85.0..=85.0).contains(&lat)
+        {
+            continue;
+        }
+        if score > max_score {
+            max_score = score;
+        }
+        points.push(PeeringCityPoint { lon, lat, score });
+    }
+    Ok((points, max_score))
+}
+
+/// Rasterize map.kmcd.dev peering cities onto a 4096x2048 equirectangular RGB PNG.
+/// R channel = crisp IXP hub core, G channel = soft Tier-1 peering halo.
+pub fn rasterize_peering_cities_png(
+    cities: &[PeeringCityPoint],
+    max_score: f64,
+) -> Result<Vec<u8>> {
+    let w = CITY_MAP_WIDTH;
+    let h = CITY_MAP_HEIGHT;
+    let mut core_buf = vec![0.0_f32; w * h];
+    let mut hub_buf = vec![0.0_f32; w * h];
+
+    let ln_min = 1.0_f64.ln();
+    let ln_max = max_score.max(1200.0).ln();
+    let ln_span = (ln_max - ln_min).max(1.0);
+
+    for city in cities {
+        let t = ((city.score.max(1.0).ln() - ln_min) / ln_span).clamp(0.0, 1.0);
+        let r = 1.65 + (8.50 - 1.65) * t.powf(1.35);
+        let cos_lat = city.lat.to_radians().cos().abs().max(0.28);
+        let rx = r / cos_lat;
+        let ry = r;
+
+        let cx = ((city.lon + 180.0) / 360.0) * (w as f64);
+        let cy = ((90.0 - city.lat) / 180.0) * (h as f64);
+
+        let core_amp = (0.55 + 0.45 * t.powf(0.8)) as f32;
+        let bound_x = (rx * 1.35).ceil() as isize;
+        let bound_y = (ry * 1.35).ceil() as isize;
+        let base_x = cx.floor() as isize;
+        let base_y = cy.floor() as isize;
+
+        for dy_i in -bound_y..=bound_y {
+            let py = base_y + dy_i;
+            if py < 0 || py >= h as isize {
+                continue;
+            }
+            let dy = (py as f64 + 0.5 - cy) / ry;
+            let dy2 = dy * dy;
+            if dy2 > 1.7 {
+                continue;
+            }
+            let row_off = (py as usize) * w;
+            for dx_i in -bound_x..=bound_x {
+                let dx = ((base_x + dx_i) as f64 + 0.5 - cx) / rx;
+                let d2 = dx * dx + dy2;
+                if d2 > 1.7 {
+                    continue;
+                }
+                let falloff = smoothstep(1.22, 0.25, d2.sqrt()) as f32;
+                if falloff <= 0.001 {
+                    continue;
+                }
+                let px = (base_x + dx_i).rem_euclid(w as isize) as usize;
+                let idx = row_off + px;
+                core_buf[idx] = screen_blend(core_buf[idx], core_amp * falloff);
+            }
+        }
+
+        if t > 0.12 {
+            let hub_t = (t - 0.12) / 0.88;
+            let hub_amp = (hub_t.powf(1.1) * 0.96) as f32;
+            let gx = rx * 2.6;
+            let gy = ry * 2.6;
+            let gbx = gx.ceil() as isize;
+            let gby = gy.ceil() as isize;
+
+            for dy_i in -gby..=gby {
+                let py = base_y + dy_i;
+                if py < 0 || py >= h as isize {
+                    continue;
+                }
+                let dy = (py as f64 + 0.5 - cy) / gy;
+                let dy2 = dy * dy;
+                if dy2 > 1.0 {
+                    continue;
+                }
+                let row_off = (py as usize) * w;
+                for dx_i in -gbx..=gbx {
+                    let dx = ((base_x + dx_i) as f64 + 0.5 - cx) / gx;
+                    let d2 = dx * dx + dy2;
+                    if d2 > 1.0 {
+                        continue;
+                    }
+                    let falloff = (-d2 * 2.4).exp() as f32;
+                    if falloff <= 0.004 {
+                        continue;
+                    }
+                    let px = (base_x + dx_i).rem_euclid(w as isize) as usize;
+                    let idx = row_off + px;
+                    hub_buf[idx] = screen_blend(hub_buf[idx], hub_amp * falloff);
+                }
+            }
+        }
+    }
+
+    encode_rgb_png(w, h, &core_buf, &hub_buf)
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(chunk_type);
+    hasher.update(data);
+    out.extend_from_slice(&hasher.finalize().to_be_bytes());
+}
+
+fn encode_rgb_png(w: usize, h: usize, r_buf: &[f32], g_buf: &[f32]) -> Result<Vec<u8>> {
+    let mut raw = Vec::with_capacity(h * (1 + w * 3));
+    for y in 0..h {
+        raw.push(0u8); // Filter type 0 (None): compresses great on sparse black backgrounds
+        let row = y * w;
+        for x in 0..w {
+            let idx = row + x;
+            let r = (r_buf[idx].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g = (g_buf[idx].clamp(0.0, 1.0) * 255.0).round() as u8;
+            raw.push(r);
+            raw.push(g);
+            raw.push(0);
+        }
+    }
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&raw)?;
+    let idat = encoder.finish()?;
+
+    let mut png = Vec::with_capacity(idat.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.push(8); // bit depth
+    ihdr.push(2); // color type: RGB
+    ihdr.push(0); // compression
+    ihdr.push(0); // filter
+    ihdr.push(0); // interlace
+    write_png_chunk(&mut png, b"IHDR", &ihdr);
+    write_png_chunk(&mut png, b"IDAT", &idat);
+    write_png_chunk(&mut png, b"IEND", &[]);
+
+    Ok(png)
+}
+
+pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
+    let cache_path: PathBuf = Path::new(&db_dir).join(CACHE_FILENAME);
+    let peering_cache_path: PathBuf = Path::new(&db_dir).join(PEERING_CACHE_FILENAME);
+
+    let mut min_remaining: Option<Duration> = None;
+    if let Some((png_bytes, age)) = load_cached_png(&cache_path) {
+        info!(
+            "Loaded cached city IP map ({} KB, age {}m) from {:?}",
+            png_bytes.len() / 1024,
+            age.as_secs() / 60,
+            cache_path
+        );
+        cache.set_png(png_bytes);
+        min_remaining = Some(REFRESH_INTERVAL.saturating_sub(age));
+    }
+    if let Some((png_bytes, age)) = load_cached_png(&peering_cache_path) {
+        info!(
+            "Loaded cached peering cities map ({} KB, age {}m) from {:?}",
+            png_bytes.len() / 1024,
+            age.as_secs() / 60,
+            peering_cache_path
+        );
+        cache.set_peering_png(png_bytes);
+        let rem = REFRESH_INTERVAL.saturating_sub(age);
+        min_remaining = Some(match min_remaining {
+            Some(prev) => prev.min(rem),
+            None => rem,
+        });
+    } else {
+        min_remaining = None;
+    }
+
+    let initial_delay = min_remaining.unwrap_or(Duration::from_secs(2));
+
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .user_agent("livemap.kmcd.dev/1.0")
+            .timeout(Duration::from_secs(45))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("Failed to build HTTP client for city IP rasterizer: {}", e);
+                return;
+            }
+        };
+
+        if !initial_delay.is_zero() {
+            tokio::time::sleep(initial_delay).await;
+        }
+
+        loop {
+            match fetch_all_cities(&client).await {
+                Ok((cities, max_ips, year)) => {
+                    let count = cities.len();
+                    let peering_res = fetch_peering_cities(&client, year).await;
+
+                    let raster_res = tokio::task::spawn_blocking(move || {
+                        let city_png = rasterize_cities_png(&cities, max_ips)?;
+                        let peering_png = match peering_res {
+                            Ok((peering_pts, max_score)) => Some((
+                                peering_pts.len(),
+                                rasterize_peering_cities_png(&peering_pts, max_score)?,
+                            )),
+                            Err(e) => {
+                                warn!("Failed to fetch peering cities JSON: {}", e);
+                                None
+                            }
+                        };
+                        Ok::<(Vec<u8>, Option<(usize, Vec<u8>)>), anyhow::Error>((
+                            city_png,
+                            peering_png,
+                        ))
+                    })
+                    .await;
+
+                    match raster_res {
+                        Ok(Ok((png_vec, peering_opt))) => {
+                            if let Err(e) = save_cached_png(&cache_path, &png_vec) {
+                                warn!("Failed to persist city IP PNG to {:?}: {}", cache_path, e);
+                            }
+                            let kb = png_vec.len() / 1024;
+                            cache.set_png(Bytes::from(png_vec));
+
+                            if let Some((p_count, p_vec)) = peering_opt {
+                                if let Err(e) = save_cached_png(&peering_cache_path, &p_vec) {
+                                    warn!(
+                                        "Failed to persist peering cities PNG to {:?}: {}",
+                                        peering_cache_path, e
+                                    );
+                                }
+                                let p_kb = p_vec.len() / 1024;
+                                cache.set_peering_png(Bytes::from(p_vec));
+                                info!(
+                                    "Refreshed map.kmcd.dev rasters (year {}: {} IP cities {} KB, {} peering cities {} KB)",
+                                    year, count, kb, p_count, p_kb
+                                );
+                            } else {
+                                info!(
+                                    "Refreshed city IP raster ({} cities, year {}, {} KB)",
+                                    count, year, kb
+                                );
+                            }
+                            tokio::time::sleep(REFRESH_INTERVAL).await;
+                        }
+                        Ok(Err(e)) => {
+                            warn!("Failed to rasterize map.kmcd.dev PNGs: {}", e);
+                            tokio::time::sleep(RETRY_INTERVAL).await;
+                        }
+                        Err(e) => {
+                            warn!("City IP rasterization task failed: {}", e);
+                            tokio::time::sleep(RETRY_INTERVAL).await;
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!("Failed to fetch map.kmcd.dev city IP tiles: {}", e);
+                    tokio::time::sleep(RETRY_INTERVAL).await;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rasterize_cities_produces_valid_png() {
+        let sample = vec![
+            CityIpPoint {
+                lon: -73.9249,
+                lat: 40.6943,
+                ips: 83_261_362,
+            },
+            CityIpPoint {
+                lon: -0.1275,
+                lat: 51.5072,
+                ips: 58_431_055,
+            },
+            CityIpPoint {
+                lon: 139.7514,
+                lat: 35.6581,
+                ips: 1_024,
+            },
+        ];
+        let png = rasterize_cities_png(&sample, 83_261_362).expect("rasterize PNG");
+        assert!(png.len() > 64);
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn test_rasterize_peering_cities_produces_valid_png() {
+        let sample = vec![
+            PeeringCityPoint {
+                lon: 4.8936,
+                lat: 52.3728,
+                score: 1618.0,
+            },
+            PeeringCityPoint {
+                lon: -46.6333,
+                lat: -23.55,
+                score: 910.0,
+            },
+        ];
+        let png = rasterize_peering_cities_png(&sample, 1618.0).expect("rasterize peering PNG");
+        assert!(png.len() > 64);
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+}

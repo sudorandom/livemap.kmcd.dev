@@ -24,20 +24,20 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
   const alertLabelColor = '#ff5959';
 
   return (
-    <header className="hud-panel rounded-[0.45rem] px-[0.95rem] py-[0.55rem] inline-flex items-center gap-[0.65rem]">
-      <div className="inline-flex items-center gap-[0.55rem]">
+    <header className="hud-panel rounded-[0.42rem] px-[0.8rem] py-[0.44rem] inline-flex items-center gap-[0.58rem]">
+      <div className="inline-flex items-center gap-[0.48rem]">
         <span
-          className="inline-block w-[0.6rem] h-[0.6rem] rounded-full animate-live-dot"
+          className="inline-block w-[0.52rem] h-[0.52rem] rounded-full animate-live-dot"
           style={{
             backgroundColor: badge.dot,
-            boxShadow: `0 0 12px ${badge.dot}`,
+            boxShadow: `0 0 10px ${badge.dot}`,
           }}
         />
-        <span className="font-display font-bold tracking-[0.05em] text-[1.22rem] leading-none text-[#f7fafe]">
+        <span className="font-display font-bold tracking-[0.05em] text-[1.05rem] leading-none text-[#f7fafe]">
           livemap.kmcd.dev
         </span>
         <span
-          className="font-mono-num text-[0.72rem] font-bold tracking-[0.08em] px-[0.45rem] py-[0.16rem] rounded-[0.22rem] bg-white/8 border border-white/15"
+          className="font-mono-num text-[0.66rem] font-bold tracking-[0.08em] px-[0.4rem] py-[0.14rem] rounded-[0.2rem] bg-white/8 border border-white/15"
           style={{ color: badge.text }}
         >
           {badge.label}
@@ -46,21 +46,21 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
 
       {activeAlertCount > 0 && (
         <>
-          <div className="h-[1.05rem] w-px bg-[rgba(140,188,236,0.22)]" />
+          <div className="h-[0.92rem] w-px bg-[rgba(140,188,236,0.22)]" />
 
-          <div className="inline-flex items-center gap-[0.42rem] font-mono-num leading-none">
+          <div className="inline-flex items-center gap-[0.38rem] font-mono-num leading-none">
             <span
-              className="inline-block w-[0.46rem] h-[0.46rem] rounded-full shrink-0"
+              className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
               style={{
                 backgroundColor: alertDot,
-                boxShadow: `0 0 9px ${alertDot}`,
+                boxShadow: `0 0 8px ${alertDot}`,
               }}
             />
-            <span className="text-[0.86rem] font-bold text-[#f7fafe]">
+            <span className="text-[0.8rem] font-bold text-[#f7fafe]">
               {activeAlertCount}
             </span>
             <span
-              className="text-[0.7rem] font-bold uppercase tracking-[0.07em]"
+              className="text-[0.64rem] font-bold uppercase tracking-[0.07em]"
               style={{ color: alertLabelColor }}
             >
               {activeAlertCount === 1 ? 'Alert' : 'Alerts'}

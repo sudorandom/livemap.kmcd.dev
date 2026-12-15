@@ -1,5 +1,7 @@
 import {
   BLUR_FRAG,
+  CABLE_FLOW_FRAG,
+  CABLE_FLOW_VERT,
   CABLE_FRAG,
   CABLE_VERT,
   COMPOSITE_FRAG,
@@ -89,6 +91,7 @@ export class WebGLMapRenderer {
 
   private readonly mapProg: WebGLProgram;
   private readonly cableProg: WebGLProgram;
+  private readonly cableFlowProg: WebGLProgram;
   private readonly landingProg: WebGLProgram;
   private readonly pulseProg: WebGLProgram;
   private readonly blurProg: WebGLProgram;
@@ -101,6 +104,8 @@ export class WebGLMapRenderer {
 
   private cableVao: WebGLVertexArrayObject | null = null;
   private cableVbo: WebGLBuffer | null = null;
+  private cableFlowVao: WebGLVertexArrayObject | null = null;
+  private cableFlowVbo: WebGLBuffer | null = null;
   private cableVertexCount = 0;
 
   private landingVao: WebGLVertexArrayObject | null = null;
@@ -112,6 +117,13 @@ export class WebGLMapRenderer {
   private countryIdTex: WebGLTexture | null = null;
   private countryIdLoaded = false;
   private countryPaletteTex: WebGLTexture | null = null;
+  private cityIpsTex: WebGLTexture | null = null;
+  private cityIpsLoaded = false;
+  private cityIpsEnabled = true;
+  private peeringCitiesTex: WebGLTexture | null = null;
+  private peeringCitiesLoaded = false;
+  private backboneMix = 0;
+  private targetBackboneMix = 0;
   private readonly currentPalette = new Float32Array(256 * 4);
   private readonly targetPalette = new Float32Array(256 * 4);
   private readonly uploadPaletteBuf = new Uint8Array(256 * 4);
@@ -151,6 +163,7 @@ export class WebGLMapRenderer {
   // Cached uniform locations
   private readonly mapLocs: Record<string, WebGLUniformLocation | null>;
   private readonly cableLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly cableFlowLocs: Record<string, WebGLUniformLocation | null>;
   private readonly landingLocs: Record<string, WebGLUniformLocation | null>;
   private readonly pulseLocs: Record<string, WebGLUniformLocation | null>;
   private readonly blurLocs: Record<string, WebGLUniformLocation | null>;
@@ -174,6 +187,7 @@ export class WebGLMapRenderer {
 
     this.mapProg = linkProgram(gl, FULLSCREEN_VERT, MAP_FRAG);
     this.cableProg = linkProgram(gl, CABLE_VERT, CABLE_FRAG);
+    this.cableFlowProg = linkProgram(gl, CABLE_FLOW_VERT, CABLE_FLOW_FRAG);
     this.landingProg = linkProgram(gl, LANDING_VERT, LANDING_FRAG);
     this.pulseProg = linkProgram(gl, PULSE_VERT, PULSE_FRAG);
     this.blurProg = linkProgram(gl, FULLSCREEN_VERT, BLUR_FRAG);
@@ -184,6 +198,10 @@ export class WebGLMapRenderer {
       u_countryIdTex: gl.getUniformLocation(this.mapProg, 'u_countryIdTex'),
       u_countryPaletteTex: gl.getUniformLocation(this.mapProg, 'u_countryPaletteTex'),
       u_choroplethMix: gl.getUniformLocation(this.mapProg, 'u_choroplethMix'),
+      u_cityIpsTex: gl.getUniformLocation(this.mapProg, 'u_cityIpsTex'),
+      u_cityIpsOpacity: gl.getUniformLocation(this.mapProg, 'u_cityIpsOpacity'),
+      u_peeringCitiesTex: gl.getUniformLocation(this.mapProg, 'u_peeringCitiesTex'),
+      u_backboneMix: gl.getUniformLocation(this.mapProg, 'u_backboneMix'),
       u_resolution: gl.getUniformLocation(this.mapProg, 'u_resolution'),
       u_camCenter: gl.getUniformLocation(this.mapProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.mapProg, 'u_camZoom'),
@@ -202,6 +220,15 @@ export class WebGLMapRenderer {
       u_cableAlpha: gl.getUniformLocation(this.cableProg, 'u_cableAlpha'),
     };
 
+    this.cableFlowLocs = {
+      u_resolution: gl.getUniformLocation(this.cableFlowProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.cableFlowProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.cableFlowProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.cableFlowProg, 'u_mapScale'),
+      u_time: gl.getUniformLocation(this.cableFlowProg, 'u_time'),
+      u_intensity: gl.getUniformLocation(this.cableFlowProg, 'u_intensity'),
+    };
+
     this.landingLocs = {
       u_resolution: gl.getUniformLocation(this.landingProg, 'u_resolution'),
       u_camCenter: gl.getUniformLocation(this.landingProg, 'u_camCenter'),
@@ -217,6 +244,7 @@ export class WebGLMapRenderer {
       u_camCenter: gl.getUniformLocation(this.pulseProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.pulseProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.pulseProg, 'u_mapScale'),
+      u_pulseAlpha: gl.getUniformLocation(this.pulseProg, 'u_pulseAlpha'),
     };
 
     this.blurLocs = {
@@ -334,6 +362,44 @@ export class WebGLMapRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
+    // 1x1 fallback for rasterized city IP density layer (0 = no city light)
+    this.cityIpsTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.cityIpsTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([0, 0, 0, 255]),
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    // 1x1 fallback for rasterized peering cities layer (0 = no peering hub)
+    this.peeringCitiesTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.peeringCitiesTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([0, 0, 0, 255]),
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
     this.updateSolarPosition(new Date());
   }
 
@@ -436,6 +502,106 @@ export class WebGLMapRenderer {
     }
   }
 
+  public async loadCityIpsTexture(url: string): Promise<void> {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error(`Failed to load city IP texture: ${url}`));
+      img.src = url;
+    });
+
+    if (this.disposed) return;
+
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE3);
+    if (!this.cityIpsTex) this.cityIpsTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.cityIpsTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const anisoExt =
+      gl.getExtension('EXT_texture_filter_anisotropic') ||
+      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+    if (anisoExt) {
+      const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
+      gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.cityIpsLoaded = true;
+    if (this.cityIpsEnabled) {
+      this.mapDirty = true;
+    }
+  }
+
+  public setCityIpsEnabled(enabled: boolean): void {
+    if (this.cityIpsEnabled !== enabled) {
+      this.cityIpsEnabled = enabled;
+      this.mapDirty = true;
+    }
+  }
+
+  public toggleCityIps(): boolean {
+    this.cityIpsEnabled = !this.cityIpsEnabled;
+    this.mapDirty = true;
+    return this.cityIpsEnabled;
+  }
+
+  public async loadPeeringCitiesTexture(url: string): Promise<void> {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error(`Failed to load peering cities texture: ${url}`));
+      img.src = url;
+    });
+
+    if (this.disposed) return;
+
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE4);
+    if (!this.peeringCitiesTex) this.peeringCitiesTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.peeringCitiesTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const anisoExt =
+      gl.getExtension('EXT_texture_filter_anisotropic') ||
+      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+    if (anisoExt) {
+      const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
+      gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.peeringCitiesLoaded = true;
+    if (this.backboneMix > 0 || this.targetBackboneMix > 0) {
+      this.mapDirty = true;
+    }
+  }
+
+  /**
+   * Toggle Internet Backbone map mode (peering cities + highlighted cables + BGP pulses off).
+   */
+  public setBackboneMode(active: boolean, immediate = false): void {
+    this.targetBackboneMix = active ? 1 : 0;
+    if (immediate) {
+      this.backboneMix = this.targetBackboneMix;
+      this.mapDirty = true;
+    }
+  }
+
   /**
    * Set the target 256-entry RGBA choropleth LUT (pass null to return to Live Pulses mode).
    * Smoothly cross-fades mix & palette entries over ~0.9s with zero cost once settled.
@@ -524,6 +690,69 @@ export class WebGLMapRenderer {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 12, 8);
     this.cableVertexCount = segVertCount;
+
+    // Build animated cable-flow VBO (x, y, arcDist, signedPhase) for Backbone optical pulses
+    const flowData = new Float32Array(segVertCount * 4);
+    let polyIdx = 0;
+    let arcDist = 0;
+    let prevEndX = Number.NaN;
+    let prevEndY = Number.NaN;
+    let prevTint = Number.NaN;
+    let curPhase = 1.0;
+
+    for (let v = 0; v + 1 < segVertCount; v += 2) {
+      const i0 = v * 3;
+      const i1 = (v + 1) * 3;
+      const x0 = segData[i0];
+      const y0 = segData[i0 + 1];
+      const tint0 = segData[i0 + 2];
+      const x1 = segData[i1];
+      const y1 = segData[i1 + 1];
+
+      const continues =
+        Math.abs(x0 - prevEndX) < 1e-4 &&
+        Math.abs(y0 - prevEndY) < 1e-4 &&
+        Math.abs(tint0 - prevTint) < 1e-4;
+      if (!continues) {
+        polyIdx++;
+        arcDist = 0;
+        const seed = Math.abs(Math.sin(polyIdx * 12.9898 + tint0 * 78.233) * 43758.5453) % 1;
+        const dir = polyIdx % 2 === 0 ? 1 : -1;
+        curPhase = dir * (1.0 + seed);
+      }
+
+      const segLen = Math.hypot(x1 - x0, y1 - y0);
+      const d0 = arcDist;
+      const d1 = arcDist + segLen;
+      arcDist = d1;
+      prevEndX = x1;
+      prevEndY = y1;
+      prevTint = tint0;
+
+      const f0 = v * 4;
+      flowData[f0] = x0;
+      flowData[f0 + 1] = y0;
+      flowData[f0 + 2] = d0;
+      flowData[f0 + 3] = curPhase;
+
+      const f1 = (v + 1) * 4;
+      flowData[f1] = x1;
+      flowData[f1 + 1] = y1;
+      flowData[f1 + 2] = d1;
+      flowData[f1 + 3] = curPhase;
+    }
+
+    this.cableFlowVao = gl.createVertexArray();
+    this.cableFlowVbo = gl.createBuffer();
+    gl.bindVertexArray(this.cableFlowVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.cableFlowVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, flowData, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 8);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 16, 12);
 
     // Upload coastal landing station points VBO
     this.landingVao = gl.createVertexArray();
@@ -729,6 +958,14 @@ export class WebGLMapRenderer {
       this.mapDirty = true;
     }
 
+    if (Math.abs(this.targetBackboneMix - this.backboneMix) > 0.002) {
+      this.backboneMix += (this.targetBackboneMix - this.backboneMix) * step;
+      if (Math.abs(this.targetBackboneMix - this.backboneMix) <= 0.003) {
+        this.backboneMix = this.targetBackboneMix;
+      }
+      this.mapDirty = true;
+    }
+
     if (this.paletteTransitioning) {
       let maxDiff = 0;
       for (let i = 0; i < 256 * 4; i++) {
@@ -747,6 +984,7 @@ export class WebGLMapRenderer {
     }
 
     // Pass 1: Render elevation & bathymetry Mollweide map only when camera/viewport/preset/lens changes
+    const activeBackboneMix = this.backboneMix;
     if (this.mapDirty) {
       const preset = RELIEF_PRESETS[this.reliefPresetIdx];
       const activeMix = this.countryIdLoaded ? this.choroplethMix : 0;
@@ -764,6 +1002,20 @@ export class WebGLMapRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.countryPaletteTex);
       gl.uniform1i(this.mapLocs.u_countryPaletteTex, 2);
       gl.uniform1f(this.mapLocs.u_choroplethMix, activeMix);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, this.cityIpsTex);
+      gl.uniform1i(this.mapLocs.u_cityIpsTex, 3);
+      gl.uniform1f(
+        this.mapLocs.u_cityIpsOpacity,
+        this.cityIpsEnabled && this.cityIpsLoaded ? 1.0 : 0.0,
+      );
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, this.peeringCitiesTex);
+      gl.uniform1i(this.mapLocs.u_peeringCitiesTex, 4);
+      gl.uniform1f(
+        this.mapLocs.u_backboneMix,
+        this.peeringCitiesLoaded ? activeBackboneMix : 0.0,
+      );
       gl.uniform2f(this.mapLocs.u_resolution, mapFbo.width, mapFbo.height);
       gl.uniform2f(this.mapLocs.u_camCenter, this.camCx, this.camCy);
       gl.uniform1f(this.mapLocs.u_camZoom, this.camZoom);
@@ -777,7 +1029,11 @@ export class WebGLMapRenderer {
 
       // Pass 1b & 1c: Composite GPU submarine cables & coastal landing stations into cached mapFbo
       const cablePreset = CABLE_PRESETS[this.cablePresetIdx];
-      if (cablePreset.cableAlpha > 0 && this.cableVao && this.cableVertexCount > 0) {
+      const effectiveCableAlpha =
+        cablePreset.cableAlpha + (0.42 - cablePreset.cableAlpha) * activeBackboneMix;
+      const effectiveLandingAlpha =
+        cablePreset.landingAlpha + (0.62 - cablePreset.landingAlpha) * activeBackboneMix;
+      if (effectiveCableAlpha > 0 && this.cableVao && this.cableVertexCount > 0) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
         gl.useProgram(this.cableProg);
@@ -785,18 +1041,18 @@ export class WebGLMapRenderer {
         gl.uniform2f(this.cableLocs.u_camCenter, this.camCx, this.camCy);
         gl.uniform1f(this.cableLocs.u_camZoom, this.camZoom);
         gl.uniform1f(this.cableLocs.u_mapScale, this.mapScale);
-        gl.uniform1f(this.cableLocs.u_cableAlpha, cablePreset.cableAlpha);
+        gl.uniform1f(this.cableLocs.u_cableAlpha, effectiveCableAlpha);
         gl.bindVertexArray(this.cableVao);
         gl.drawArrays(gl.LINES, 0, this.cableVertexCount);
 
-        if (cablePreset.landingAlpha > 0 && this.landingVao && this.landingPointCount > 0) {
+        if (effectiveLandingAlpha > 0 && this.landingVao && this.landingPointCount > 0) {
           gl.useProgram(this.landingProg);
           gl.uniform2f(this.landingLocs.u_resolution, mapFbo.width, mapFbo.height);
           gl.uniform2f(this.landingLocs.u_camCenter, this.camCx, this.camCy);
           gl.uniform1f(this.landingLocs.u_camZoom, this.camZoom);
           gl.uniform1f(this.landingLocs.u_mapScale, this.mapScale);
-          gl.uniform1f(this.landingLocs.u_pointSize, 3.0 * this.dpr);
-          gl.uniform1f(this.landingLocs.u_alpha, cablePreset.landingAlpha);
+          gl.uniform1f(this.landingLocs.u_pointSize, (3.0 + 0.5 * activeBackboneMix) * this.dpr);
+          gl.uniform1f(this.landingLocs.u_alpha, effectiveLandingAlpha);
           gl.bindVertexArray(this.landingVao);
           gl.drawArrays(gl.POINTS, 0, this.landingPointCount);
         }
@@ -806,13 +1062,16 @@ export class WebGLMapRenderer {
       this.mapDirty = false;
     }
 
-    // Pass 2: Render all active BGP pulses in ONE instanced additive draw call into pulseFbo
+    // Pass 2: Render BGP pulses (Live mode) or animated submarine cable pulses (Backbone mode) into pulseFbo
+    const activeChoroMix = this.countryIdLoaded ? this.choroplethMix : 0;
+    const bgpPulseAlpha = (1.0 - activeChoroMix) * (1.0 - activeBackboneMix);
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, pulseFbo.fb);
     gl.viewport(0, 0, pulseFbo.width, pulseFbo.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    if (this.highWaterMark > 0) {
+    if (this.highWaterMark > 0 && bgpPulseAlpha > 0.002) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.useProgram(this.pulseProg);
@@ -821,6 +1080,7 @@ export class WebGLMapRenderer {
       gl.uniform2f(this.pulseLocs.u_camCenter, this.camCx, this.camCy);
       gl.uniform1f(this.pulseLocs.u_camZoom, this.camZoom);
       gl.uniform1f(this.pulseLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.pulseLocs.u_pulseAlpha, bgpPulseAlpha);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
       if (this.dirtyFull) {
@@ -864,6 +1124,21 @@ export class WebGLMapRenderer {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.highWaterMark);
     }
 
+    // Pass 2b: Animated light packets streaming along submarine cables when Backbone mode is active
+    if (activeBackboneMix > 0.005 && this.cableFlowVao && this.cableVertexCount > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.useProgram(this.cableFlowProg);
+      gl.uniform2f(this.cableFlowLocs.u_resolution, pulseFbo.width, pulseFbo.height);
+      gl.uniform2f(this.cableFlowLocs.u_camCenter, this.camCx, this.camCy);
+      gl.uniform1f(this.cableFlowLocs.u_camZoom, this.camZoom);
+      gl.uniform1f(this.cableFlowLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.cableFlowLocs.u_time, nowSec);
+      gl.uniform1f(this.cableFlowLocs.u_intensity, activeBackboneMix);
+      gl.bindVertexArray(this.cableFlowVao);
+      gl.drawArrays(gl.LINES, 0, this.cableVertexCount);
+    }
+
     // Pass 3: Single separable quarter-res Gaussian bloom (Horizontal -> bloomA, Vertical -> bloomB)
     gl.disable(gl.BLEND);
     gl.useProgram(this.blurProg);
@@ -903,9 +1178,8 @@ export class WebGLMapRenderer {
     gl.uniform1i(this.compLocs.u_bloomTex, 2);
 
     gl.uniform1f(this.compLocs.u_bloomIntensity, 0.58);
-    // Softly quiet live pulses while a country choropleth lens is active so country colors read cleanly
-    const pulseDim = 1.0 - (this.countryIdLoaded ? this.choroplethMix : 0) * 0.58;
-    gl.uniform1f(this.compLocs.u_pulseDim, pulseDim);
+    // BGP pulses are faded to 0 in Pass 2 on choropleths/backbone; cable flow pulses pass through at full bloom
+    gl.uniform1f(this.compLocs.u_pulseDim, 1.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
   }
@@ -927,16 +1201,27 @@ export class WebGLMapRenderer {
       gl.deleteTexture(this.countryPaletteTex);
       this.countryPaletteTex = null;
     }
+    if (this.cityIpsTex) {
+      gl.deleteTexture(this.cityIpsTex);
+      this.cityIpsTex = null;
+    }
+    if (this.peeringCitiesTex) {
+      gl.deleteTexture(this.peeringCitiesTex);
+      this.peeringCitiesTex = null;
+    }
     gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.instanceVbo);
     gl.deleteVertexArray(this.pulseVao);
     gl.deleteVertexArray(this.emptyVao);
     if (this.cableVbo) gl.deleteBuffer(this.cableVbo);
     if (this.cableVao) gl.deleteVertexArray(this.cableVao);
+    if (this.cableFlowVbo) gl.deleteBuffer(this.cableFlowVbo);
+    if (this.cableFlowVao) gl.deleteVertexArray(this.cableFlowVao);
     if (this.landingVbo) gl.deleteBuffer(this.landingVbo);
     if (this.landingVao) gl.deleteVertexArray(this.landingVao);
     gl.deleteProgram(this.mapProg);
     gl.deleteProgram(this.cableProg);
+    gl.deleteProgram(this.cableFlowProg);
     gl.deleteProgram(this.landingProg);
     gl.deleteProgram(this.pulseProg);
     gl.deleteProgram(this.blurProg);

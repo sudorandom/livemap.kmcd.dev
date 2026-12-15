@@ -36,6 +36,10 @@ uniform sampler2D u_reliefTex;
 uniform sampler2D u_countryIdTex;
 uniform sampler2D u_countryPaletteTex;
 uniform float u_choroplethMix;
+uniform sampler2D u_cityIpsTex;
+uniform float u_cityIpsOpacity;
+uniform sampler2D u_peeringCitiesTex;
+uniform float u_backboneMix;
 uniform vec2 u_resolution;
 uniform vec2 u_camCenter;
 uniform float u_camZoom;
@@ -76,9 +80,9 @@ void main() {
   float fwR = max(fwidth(r2), 0.002);
 
   if (r2 > 1.02) {
-    float atm = exp(-outerDist * 18.0) * 0.14;
-    float rimGlow = exp(-outerDist * 36.0) * 0.22;
-    vec3 col = voidCol + vec3(0.09, 0.24, 0.42) * atm + vec3(0.18, 0.40, 0.64) * rimGlow;
+    float atm = exp(-outerDist * 14.0) * 0.13;
+    float rimGlow = exp(-outerDist * 16.0) * 0.085;
+    vec3 col = voidCol + vec3(0.09, 0.24, 0.42) * atm + vec3(0.16, 0.36, 0.58) * rimGlow;
     outColor = vec4(col, 1.0);
     return;
   }
@@ -205,15 +209,54 @@ void main() {
   mapCol = mix(mapCol, vec3(0.22, 0.44, 0.66), coastLine * 0.62);
 
   // --- LIVE SOLAR DAY/NIGHT TERMINATOR ---
+  float dayFactor = 1.0;
+  float nightCityMask = 0.0;
   if (u_solarEnabled > 0.5) {
     float cosLat = cos(latRad);
     vec3 spherePos = vec3(cosLat * cos(lonRad), sin(latRad), cosLat * sin(lonRad));
     float sunDot = dot(spherePos, u_sunDir);
-    float dayFactor = smoothstep(-0.12, 0.10, sunDot);
-    // Keep choropleth hues evenly legible across the night hemisphere while preserving subtle atmosphere
-    vec3 nightTint = mix(vec3(0.32, 0.40, 0.58), vec3(0.76, 0.80, 0.88), u_choroplethMix * 0.82);
-    vec3 dayTint = mix(vec3(1.16, 1.15, 1.12), vec3(1.06, 1.06, 1.06), u_choroplethMix * 0.75);
+    dayFactor = smoothstep(-0.12, 0.10, sunDot);
+    // City IP lights appear smoothly only on the night hemisphere (clean daytime land)
+    nightCityMask = smoothstep(0.06, -0.18, sunDot);
+    // Keep choropleth & backbone layers evenly legible across the night hemisphere
+    float lensFlat = max(u_choroplethMix, u_backboneMix);
+    vec3 nightTint = mix(vec3(0.32, 0.40, 0.58), vec3(0.76, 0.80, 0.88), lensFlat * 0.82);
+    vec3 dayTint = mix(vec3(1.16, 1.15, 1.12), vec3(1.06, 1.06, 1.06), lensFlat * 0.75);
     mapCol *= mix(nightTint, dayTint, dayFactor);
+  }
+
+  // Darken terrain slightly in Backbone mode so highlighted cables & peering hubs pop
+  if (u_backboneMix > 0.002) {
+    mapCol *= mix(1.0, 0.66, u_backboneMix);
+  }
+
+  // --- FULL-RESOLUTION NIGHT-ONLY CITY IP ALLOCATION LAYER (map.kmcd.dev) ---
+  if (u_cityIpsOpacity > 0.005 && nightCityMask > 0.002) {
+    vec2 citySample = texture(u_cityIpsTex, equirectUv).rg;
+    float cityCore = citySample.r;
+    float cityHub = citySample.g;
+    float layerFade = (1.0 - u_choroplethMix * 0.78) * (1.0 - u_backboneMix);
+    vec3 cityTint = mix(
+      vec3(0.76, 0.86, 0.98),
+      vec3(1.0, 0.82, 0.46),
+      smoothstep(0.06, 0.72, cityHub)
+    );
+    mapCol += cityTint * cityCore * 0.76 * nightCityMask * u_cityIpsOpacity * layerFade;
+    mapCol += vec3(1.0, 0.74, 0.34) * cityHub * 0.28 * nightCityMask * u_cityIpsOpacity * layerFade;
+  }
+
+  // --- INTERNET BACKBONE PEERING CITIES LAYER (map.kmcd.dev) ---
+  if (u_backboneMix > 0.002) {
+    vec2 peerSample = texture(u_peeringCitiesTex, equirectUv).rg;
+    float peerCore = smoothstep(0.10, 0.95, peerSample.r);
+    float peerHalo = peerSample.g;
+    vec3 peerCol = mix(
+      vec3(0.68, 0.36, 0.98),
+      vec3(1.0, 0.93, 1.0),
+      smoothstep(0.14, 0.78, peerCore)
+    );
+    mapCol += peerCol * peerCore * 0.95 * u_backboneMix;
+    mapCol += vec3(0.76, 0.34, 0.98) * peerHalo * 0.44 * u_backboneMix;
   }
 
   // --- ANALYTICAL MOLLWEIDE GRATICULE (15 deg grid, Equator & Prime Meridian) ---
@@ -230,15 +273,16 @@ void main() {
   mapCol = mix(mapCol, vec3(0.24, 0.42, 0.64), grid * mix(0.08, 0.045, isLand));
   mapCol = mix(mapCol, vec3(0.28, 0.48, 0.72), majorGrid * 0.08);
 
-  // Anti-aliased Mollweide globe boundary & subtle limb darkening
-  float limb = smoothstep(1.0, 0.82, r2);
-  mapCol *= mix(0.84, 1.0, limb);
+  // Smooth feathered Mollweide globe horizon & atmospheric limb darkening
+  float limb = smoothstep(1.005, 0.76, r2);
+  mapCol *= mix(0.36, 1.0, limb);
 
-  float insideMask = 1.0 - smoothstep(1.0 - fwR, 1.0 + fwR, r2);
-  float rimGlow = exp(-abs(outerDist) * 36.0) * 0.22;
-  vec3 outerCol = voidCol + vec3(0.09, 0.24, 0.42) * exp(-max(outerDist, 0.0) * 18.0) * 0.14;
+  float featherW = max(fwR * 2.0, 0.032);
+  float insideMask = 1.0 - smoothstep(1.005 - featherW, 1.005, r2);
+  float rimGlow = exp(-abs(outerDist) * 16.0) * 0.085;
+  vec3 outerCol = voidCol + vec3(0.09, 0.24, 0.42) * exp(-max(outerDist, 0.0) * 14.0) * 0.13;
 
-  vec3 finalCol = mix(outerCol, mapCol, insideMask) + vec3(0.18, 0.40, 0.64) * rimGlow;
+  vec3 finalCol = mix(outerCol, mapCol, insideMask) + vec3(0.16, 0.36, 0.58) * rimGlow;
   outColor = vec4(finalCol, 1.0);
 }
 `;
@@ -260,6 +304,7 @@ uniform float u_camZoom;
 uniform float u_mapScale;
 
 out float v_tint;
+out vec2 v_mPos;
 
 void main() {
   float aspect = u_resolution.x / max(u_resolution.y, 1.0);
@@ -273,6 +318,7 @@ void main() {
   );
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_tint = a_tint;
+  v_mPos = a_pos;
 }
 `;
 
@@ -280,11 +326,17 @@ export const CABLE_FRAG = `#version 300 es
 precision highp float;
 
 in float v_tint;
+in vec2 v_mPos;
 out vec4 outColor;
 
 uniform float u_cableAlpha;
 
 void main() {
+  // Smoothly fade cables as they reach the Mollweide antimeridian horizon
+  float r2 = (v_mPos.x * v_mPos.x) * 0.25 + (v_mPos.y * v_mPos.y);
+  float edgeFade = smoothstep(1.002, 0.84, r2);
+  if (edgeFade < 0.004) discard;
+
   // Subtle oceanic fiber-optic palette variation across cable systems
   vec3 c1 = vec3(0.10, 0.72, 0.86); // Glacial cyan
   vec3 c2 = vec3(0.16, 0.84, 0.78); // Seafoam turquoise
@@ -292,13 +344,79 @@ void main() {
   vec3 col = v_tint < 0.5
     ? mix(c1, c2, v_tint * 2.0)
     : mix(c2, c3, (v_tint - 0.5) * 2.0);
-  outColor = vec4(col, u_cableAlpha);
+  outColor = vec4(col, u_cableAlpha * edgeFade);
 }
 `;
 
 /**
  * Pass 1c: GPU Submarine Cable Landing Stations (1,930 coastal termination points).
  */
+export const CABLE_FLOW_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in float a_dist;
+layout(location = 2) in float a_phase; // sign = travel direction (+1/-1), fract(abs) = per-cable seed
+
+uniform vec2 u_resolution;
+uniform vec2 u_camCenter;
+uniform float u_camZoom;
+uniform float u_mapScale;
+
+out float v_dist;
+out float v_phase;
+out vec2 v_mPos;
+
+void main() {
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  float halfH = 1.0 / u_mapScale;
+  float halfW = halfH * aspect;
+
+  vec2 camRel = (a_pos - u_camCenter) * u_camZoom;
+  vec2 ndc = vec2(
+    camRel.x / halfW,
+    camRel.y / halfH + 0.13
+  );
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  v_dist = a_dist;
+  v_phase = a_phase;
+  v_mPos = a_pos;
+}
+`;
+
+export const CABLE_FLOW_FRAG = `#version 300 es
+precision highp float;
+
+in float v_dist;
+in float v_phase;
+in vec2 v_mPos;
+out vec4 outColor;
+
+uniform float u_time;
+uniform float u_intensity;
+
+void main() {
+  float r2 = (v_mPos.x * v_mPos.x) * 0.25 + (v_mPos.y * v_mPos.y);
+  float edgeFade = smoothstep(1.002, 0.84, r2);
+  if (edgeFade < 0.004) discard;
+
+  float dir = v_phase >= 0.0 ? 1.0 : -1.0;
+  float seed = fract(abs(v_phase));
+  float speed = 0.15 + 0.11 * seed;
+  float spacing = 0.48 + 0.28 * fract(seed * 7.31);
+  float u = fract((v_dist * dir) / spacing - u_time * speed + seed * 3.7);
+
+  // Clean, well-spaced optical packets gliding along submarine fiber corridors
+  float tail = pow(smoothstep(0.74, 0.985, u), 3.6) * smoothstep(1.0, 0.985, u);
+  float head = smoothstep(0.958, 0.992, u) * smoothstep(1.0, 0.992, u);
+  float energy = (tail * 0.62 + head * 1.15) * u_intensity * edgeFade;
+  if (energy < 0.008) discard;
+
+  vec3 col = mix(vec3(0.18, 0.88, 1.0), vec3(0.94, 0.99, 1.0), clamp(head * 1.35, 0.0, 1.0));
+  outColor = vec4(col * energy, 0.0);
+}
+`;
+
 export const LANDING_VERT = `#version 300 es
 precision highp float;
 
@@ -309,6 +427,8 @@ uniform vec2 u_camCenter;
 uniform float u_camZoom;
 uniform float u_mapScale;
 uniform float u_pointSize;
+
+out float v_edgeFade;
 
 void main() {
   float aspect = u_resolution.x / max(u_resolution.y, 1.0);
@@ -322,21 +442,25 @@ void main() {
   );
   gl_Position = vec4(ndc, 0.0, 1.0);
   gl_PointSize = u_pointSize * mix(1.0, 1.65, clamp((u_camZoom - 1.0) * 0.45, 0.0, 1.0));
+  float r2 = (a_pos.x * a_pos.x) * 0.25 + (a_pos.y * a_pos.y);
+  v_edgeFade = smoothstep(1.002, 0.88, r2);
 }
 `;
 
 export const LANDING_FRAG = `#version 300 es
 precision highp float;
 
+in float v_edgeFade;
 out vec4 outColor;
 uniform float u_alpha;
 
 void main() {
+  if (v_edgeFade < 0.004) discard;
   vec2 p = gl_PointCoord * 2.0 - 1.0;
   float d = length(p);
   if (d > 1.0) discard;
   float core = exp(-d * d * 4.5);
-  outColor = vec4(vec3(0.45, 0.92, 0.98), core * u_alpha);
+  outColor = vec4(vec3(0.45, 0.92, 0.98), core * u_alpha * v_edgeFade);
 }
 `;
 
@@ -415,10 +539,12 @@ in float v_progress;
 in float v_shape;
 in vec4 v_color;
 
+uniform float u_pulseAlpha;
+
 out vec4 outColor;
 
 void main() {
-  if (v_progress < 0.0 || v_progress > 1.0) discard;
+  if (v_progress < 0.0 || v_progress > 1.0 || u_pulseAlpha <= 0.002) discard;
 
   vec2 p = v_local;
   float d = length(p);
@@ -485,10 +611,10 @@ void main() {
     coreHot = core * 0.45;
   }
 
-  intensity *= v_color.a;
+  intensity *= v_color.a * u_pulseAlpha;
   if (intensity < 0.002) discard;
 
-  vec3 col = v_color.rgb * intensity + vec3(1.0, 0.97, 0.94) * coreHot * v_color.a * 0.40;
+  vec3 col = v_color.rgb * intensity + vec3(1.0, 0.97, 0.94) * coreHot * v_color.a * u_pulseAlpha * 0.40;
   // Store opacity weight in alpha so strong error pulses occlude bright map terrain cleanly
   float opacity = clamp(intensity * mix(0.45, 1.35, isError), 0.0, 1.0);
   outColor = vec4(col, opacity);

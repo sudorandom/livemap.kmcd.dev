@@ -27,6 +27,7 @@ use tokio_tungstenite::{
     tungstenite::{Utf8Bytes, protocol::Message as WsMessage},
 };
 
+pub mod city_ips;
 pub mod classifier;
 pub mod cloudflare;
 pub mod db;
@@ -130,6 +131,7 @@ struct AppState {
     top_upstream_transits: RwLock<Vec<livemap_proto::UpstreamTransitStats>>,
     country_network_stats: RwLock<Vec<livemap_proto::CountryNetworkStats>>,
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
+    city_ips: city_ips::CityIpsCache,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1165,6 +1167,7 @@ fn build_rpc_app(
     let reflector =
         connectrpc_reflection::Reflector::from_descriptor_set_bytes(FILE_DESCRIPTOR_SET)?;
     let rpc_router = connectrpc_reflection::install(connectrpc::Router::new(), reflector);
+    let city_ips_cache = service.state.city_ips.clone();
     let rpc_router = service.register(rpc_router);
 
     let allow_origin = if cors_origin == "*" {
@@ -1203,7 +1206,62 @@ fn build_rpc_app(
             HeaderName::from_static("x-grpc-web"),
         ]);
 
+    let peering_cities_cache = city_ips_cache.clone();
     Ok(axum::Router::new()
+        .route(
+            "/assets/city-ips.png",
+            axum::routing::get(move || {
+                let cache = city_ips_cache.clone();
+                async move {
+                    if let Some(png) = cache.get_png() {
+                        (
+                            http::StatusCode::OK,
+                            [
+                                (http::header::CONTENT_TYPE, "image/png"),
+                                (http::header::CACHE_CONTROL, "public, max-age=3600"),
+                            ],
+                            png,
+                        )
+                    } else {
+                        (
+                            http::StatusCode::NOT_FOUND,
+                            [
+                                (http::header::CONTENT_TYPE, "text/plain"),
+                                (http::header::CACHE_CONTROL, "no-store"),
+                            ],
+                            Bytes::from_static(b"city-ips texture warming up"),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/assets/peering-cities.png",
+            axum::routing::get(move || {
+                let cache = peering_cities_cache.clone();
+                async move {
+                    if let Some(png) = cache.get_peering_png() {
+                        (
+                            http::StatusCode::OK,
+                            [
+                                (http::header::CONTENT_TYPE, "image/png"),
+                                (http::header::CACHE_CONTROL, "public, max-age=3600"),
+                            ],
+                            png,
+                        )
+                    } else {
+                        (
+                            http::StatusCode::NOT_FOUND,
+                            [
+                                (http::header::CONTENT_TYPE, "text/plain"),
+                                (http::header::CACHE_CONTROL, "no-store"),
+                            ],
+                            Bytes::from_static(b"peering-cities texture warming up"),
+                        )
+                    }
+                }
+            }),
+        )
         .fallback_service(rpc_router.into_axum_service())
         .layer(cors))
 }
@@ -1309,7 +1367,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut guard = classifier_fg.bgpkit.write();
             // Don't overwrite if the RPKI background task already finished (unlikely but possible)
             if guard.is_none() {
-                *guard = Some(bgpkit);
+                *guard = Some(Arc::new(bgpkit));
                 classifier_fg.clear_cache();
             }
         }
@@ -1341,7 +1399,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db_bg.set_refresh_timestamp("rpki", "success", Utc::now().timestamp());
         }
         {
-            *classifier_bg.bgpkit.write() = Some(bgpkit);
+            *classifier_bg.bgpkit.write() = Some(Arc::new(bgpkit));
             classifier_bg.clear_cache();
         }
         info!(
@@ -1497,7 +1555,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Ok(ready_master) = completed_master {
                         if let Some(mut c_bg) = classifier_bg.bgpkit.try_write() {
                             info!("Applying granular BGPKIT updates and clearing caches.");
-                            *c_bg = Some(ready_master);
+                            *c_bg = Some(Arc::new(ready_master));
                             classifier_bg.clear_cache();
                             *MASTER_BGPKIT.lock() = Some(bgpkit_commons::BgpkitCommons::new());
                         } else {
@@ -1587,6 +1645,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         top_upstream_transits: RwLock::new(Vec::new()),
         country_network_stats: RwLock::new(initial_country_net_stats),
         cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache::default())),
+        city_ips: city_ips::CityIpsCache::new(),
     });
 
     let cf_token = args
@@ -1594,6 +1653,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .or_else(|| std::env::var("CLOUDFLARE_API_TOKEN").ok());
     cloudflare::spawn_cloudflare_poller(cf_token, app_state.cloudflare_cache.clone());
+    city_ips::spawn_city_ips_refresh_task(app_state.city_ips.clone(), args.db_dir.clone());
     let workers = BgpWorkerPool::new(
         2,
         classifier.clone(),
@@ -1758,9 +1818,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // 2. Top volatile countries (10m incident window against 24h active prefix baseline)
             if tick_count.is_multiple_of(20) {
-                for entry in c_mem_stats.country_total_prefixes.iter() {
-                    entry.value().write().retain(|_, ts| *ts >= total_cutoff);
-                }
+                let c_prune = c_mem_stats.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    for entry in c_prune.country_total_prefixes.iter() {
+                        entry.value().write().retain(|_, ts| *ts >= total_cutoff);
+                    }
+                })
+                .await;
             }
             let mut volatile: Vec<livemap_proto::CountryInstabilityStats> = Vec::new();
             for entry in c_mem_stats.country_anomalous_prefixes.iter() {
@@ -1775,9 +1839,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let total_count =
                     if let Some(tmap) = c_mem_stats.country_total_prefixes.get(&country_code) {
-                        let mut w = tmap.write();
-                        w.retain(|_, ts| *ts >= total_cutoff);
-                        w.len() as u32
+                        tmap.read().len() as u32
                     } else {
                         0
                     };
@@ -1825,8 +1887,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut rpki_v6_invalid = 0u64;
                 let mut rpki_v6_missing = 0u64;
 
-                let guard = hc.bgpkit.read();
-                let bgpkit_opt = guard.as_ref();
+                let bgpkit_arc = hc.bgpkit.read().clone();
+                let bgpkit_opt = bgpkit_arc.as_deref();
                 let rpki_loaded = bgpkit_opt.is_some_and(|b| b.rpki_validate(0, "0.0.0.0/0").is_ok());
 
                 if !rpki_loaded {
@@ -1860,10 +1922,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     out
                 };
 
-                // Cache per-ASN (org_name, country_code)
+                // Cache per-ASN (org_name, country_code) and per-/16 IPv4 / per-/32 IPv6 MaxMind country
                 let mut local_asinfo: HashMap<u32, (Option<Arc<String>>, Option<String>)> =
                     HashMap::new();
-                for (p_str, c_i32, o_asn) in snapshot_rows {
+                let mut v4_geo_cache: HashMap<u32, Option<String>> = HashMap::with_capacity(65_536);
+                let mut v6_geo_cache: HashMap<u32, Option<String>> = HashMap::with_capacity(32_768);
+                for (row_idx, (p_str, c_i32, o_asn)) in snapshot_rows.into_iter().enumerate() {
+                    if row_idx & 0x3fff == 0x3fff {
+                        std::thread::yield_now();
+                    }
                     let raw_ct = ClassificationType::from_i32(c_i32);
                     let normalized_ct = match raw_ct {
                         ClassificationType::Bogon | ClassificationType::Discovery => {
@@ -1939,18 +2006,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 rpki_v4_counts[rpki as usize] += 1;
                             }
 
-                            if !exclude_from_baseline
-                                && let Some(cc) = hg
-                                    .lookup_country_uncached(std::net::IpAddr::V4(v4.addr()))
-                                    .or(asn_country_opt)
-                            {
-                                let entry = country_agg.entry(cc).or_insert((0, 0, 0, 0, 0));
-                                entry.3 = entry.3.saturating_add(1);
-                                match rpki {
-                                    1 => entry.0 = entry.0.saturating_add(1),
-                                    2 => entry.1 = entry.1.saturating_add(1),
-                                    3 => entry.2 = entry.2.saturating_add(1),
-                                    _ => {}
+                            if !exclude_from_baseline {
+                                let block16 = u32::from(v4.addr()) >> 16;
+                                let geo_cc = v4_geo_cache
+                                    .entry(block16)
+                                    .or_insert_with(|| {
+                                        hg.lookup_country_uncached(std::net::IpAddr::V4(v4.addr()))
+                                    })
+                                    .clone();
+                                if let Some(cc) = geo_cc.or(asn_country_opt) {
+                                    let entry = country_agg.entry(cc).or_insert((0, 0, 0, 0, 0));
+                                    entry.3 = entry.3.saturating_add(1);
+                                    match rpki {
+                                        1 => entry.0 = entry.0.saturating_add(1),
+                                        2 => entry.1 = entry.1.saturating_add(1),
+                                        3 => entry.2 = entry.2.saturating_add(1),
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
@@ -1979,18 +2051,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 _ => {}
                             }
 
-                            if !exclude_from_baseline
-                                && let Some(cc) = hg
-                                    .lookup_country_uncached(std::net::IpAddr::V6(v6.addr()))
-                                    .or(asn_country_opt)
-                            {
-                                let entry = country_agg.entry(cc).or_insert((0, 0, 0, 0, 0));
-                                entry.4 = entry.4.saturating_add(1);
-                                match status {
-                                    1 => entry.0 = entry.0.saturating_add(1),
-                                    2 => entry.1 = entry.1.saturating_add(1),
-                                    3 => entry.2 = entry.2.saturating_add(1),
-                                    _ => {}
+                            if !exclude_from_baseline {
+                                let block32 = (u128::from(v6.addr()) >> 96) as u32;
+                                let geo_cc = v6_geo_cache
+                                    .entry(block32)
+                                    .or_insert_with(|| {
+                                        hg.lookup_country_uncached(std::net::IpAddr::V6(v6.addr()))
+                                    })
+                                    .clone();
+                                if let Some(cc) = geo_cc.or(asn_country_opt) {
+                                    let entry = country_agg.entry(cc).or_insert((0, 0, 0, 0, 0));
+                                    entry.4 = entry.4.saturating_add(1);
+                                    match status {
+                                        1 => entry.0 = entry.0.saturating_add(1),
+                                        2 => entry.1 = entry.1.saturating_add(1),
+                                        3 => entry.2 = entry.2.saturating_add(1),
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
@@ -3124,6 +3201,7 @@ mod connect_rpc_tests {
                 updated_at: 1_700_000_000,
                 last_error_at: 0,
             })),
+            city_ips: city_ips::CityIpsCache::new(),
         });
         let classifier = Arc::new(Classifier::new(16, None, None));
         (state, classifier)

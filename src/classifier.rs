@@ -539,7 +539,7 @@ pub struct Classifier {
     pub shards: Vec<Mutex<LruCache<String, PrefixState>>>,
     pub seen_db: Option<DiskTrie>,
     pub state_db: Option<Arc<Db>>,
-    pub bgpkit: RwLock<Option<bgpkit_commons::BgpkitCommons>>,
+    pub bgpkit: RwLock<Option<Arc<bgpkit_commons::BgpkitCommons>>>,
     pub bgpkit_version: AtomicU64,
     pub bgpkit_cache: BgpkitCache,
     pub provider_db: dashmap::DashMap<(u32, u32), ()>,
@@ -2027,13 +2027,10 @@ impl Classifier {
     }
 
     fn is_bogon(&self, prefix: &str, ctx: &MessageContext) -> bool {
+        if let Some(bgpkit) = self.bgpkit.read().clone()
+            && let Ok(is_bogon) = bgpkit.bogons_match(prefix)
         {
-            let bgpkit_guard = self.bgpkit.read();
-            if let Some(ref bgpkit) = *bgpkit_guard
-                && let Ok(is_bogon) = bgpkit.bogons_match(prefix)
-            {
-                return is_bogon;
-            }
+            return is_bogon;
         }
 
         // Fallback local checks if bogons list is not loaded or missing
@@ -2271,14 +2268,11 @@ impl Classifier {
             return true;
         }
 
+        if let Some(bgpkit) = self.bgpkit.read().clone()
+            && let Ok(are_siblings) = bgpkit.asinfo_are_siblings(asn1, asn2)
+            && are_siblings
         {
-            let bgpkit_guard = self.bgpkit.read();
-            if let Some(ref bgpkit) = *bgpkit_guard
-                && let Ok(are_siblings) = bgpkit.asinfo_are_siblings(asn1, asn2)
-                && are_siblings
-            {
-                return true;
-            }
+            return true;
         }
 
         if let (Some(o1), Some(o2)) = (self.get_as_org(asn1), self.get_as_org(asn2))
@@ -2357,28 +2351,25 @@ impl Classifier {
             flags |= AS_FLAG_LARGE;
         }
 
-        let has_bgpkit = {
-            let bgpkit_guard = self.bgpkit.read();
-            if let Some(ref bgpkit) = *bgpkit_guard {
-                if let Ok(Some(info)) = bgpkit.asinfo_get(asn) {
-                    if let Some(hegemony) = info.hegemony {
-                        if hegemony.ipv4 > 0.05 || hegemony.ipv6 > 0.05 {
-                            flags |= AS_FLAG_TIER1;
-                        }
-                        if hegemony.ipv4 > 0.01 || hegemony.ipv6 > 0.01 {
-                            flags |= AS_FLAG_LARGE;
-                        }
+        let has_bgpkit = if let Some(bgpkit) = self.bgpkit.read().clone() {
+            if let Ok(Some(info)) = bgpkit.asinfo_get(asn) {
+                if let Some(hegemony) = info.hegemony {
+                    if hegemony.ipv4 > 0.05 || hegemony.ipv6 > 0.05 {
+                        flags |= AS_FLAG_TIER1;
                     }
-                    if let Some(pop) = info.population
-                        && (pop.percent_global > 0.01 || pop.user_count > 10_000_000)
-                    {
+                    if hegemony.ipv4 > 0.01 || hegemony.ipv6 > 0.01 {
                         flags |= AS_FLAG_LARGE;
                     }
                 }
-                true
-            } else {
-                false
+                if let Some(pop) = info.population
+                    && (pop.percent_global > 0.01 || pop.user_count > 10_000_000)
+                {
+                    flags |= AS_FLAG_LARGE;
+                }
             }
+            true
+        } else {
+            false
         };
 
         if has_bgpkit {
@@ -2399,8 +2390,7 @@ impl Classifier {
         if let Some(res) = self.bgpkit_cache.as2name.get(&asn) {
             return res.clone();
         }
-        let bgpkit_guard = self.bgpkit.read();
-        if let Some(ref bgpkit) = *bgpkit_guard {
+        if let Some(bgpkit) = self.bgpkit.read().clone() {
             let name = bgpkit.asinfo_get(asn).ok().flatten().and_then(|i| {
                 // Prefer Org name if it exists and is descriptive
                 if let Some(org) = &i.as2org {
@@ -2439,8 +2429,7 @@ impl Classifier {
         if let Some(res) = self.bgpkit_cache.as2org.get(&asn) {
             return res.clone();
         }
-        let bgpkit_guard = self.bgpkit.read();
-        if let Some(ref bgpkit) = *bgpkit_guard {
+        if let Some(bgpkit) = self.bgpkit.read().clone() {
             let org = bgpkit
                 .asinfo_get(asn)
                 .ok()
@@ -2466,8 +2455,7 @@ impl Classifier {
             return *res;
         }
 
-        let bgpkit_guard = self.bgpkit.read();
-        if let Some(ref bgpkit) = *bgpkit_guard
+        if let Some(bgpkit) = self.bgpkit.read().clone()
             && let Ok(status) = bgpkit.rpki_validate(asn, prefix)
         {
             let res = match status {
