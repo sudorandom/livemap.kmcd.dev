@@ -7,8 +7,6 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'build.rs'
-      - 'proto/**'
       - '.github/workflows/release.yml'
       - '.github/workflows/warm-release-cache.yml'
   schedule:
