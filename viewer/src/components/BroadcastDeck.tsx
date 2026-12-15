@@ -68,6 +68,8 @@ const CORE_CYCLE: SlideId[] = [
   'countries',
 ];
 
+const SLOW_STRUCTURAL_SLIDES = new Set<SlideId>(['rpki', 'ipv6', 'backbone']);
+
 // Keep live BGP states, disruptions, alerts, flappiest, and volatility front and center.
 // Slow-changing structural lenses (RPKI, IPv6, Backbone) appear at most once every ~5+ minutes.
 const WEIGHTED_PLAYLIST: SlideId[] = [
@@ -786,6 +788,8 @@ interface QueueState {
   nextUid: number;
   prevDisruptionPages: number;
   prevWarningPages: number;
+  prevLiveReady: boolean;
+  prevCoreCount: number;
 }
 
 function pullNextSlidePure(
@@ -1020,12 +1024,20 @@ export function BroadcastDeck({
     hasBackbone,
   ]);
 
+  const coreAvailableCount = useMemo(
+    () => CORE_CYCLE.reduce((count, id) => count + (availableSet.has(id) ? 1 : 0), 0),
+    [availableSet],
+  );
+
   const availableSetRef = useRef(availableSet);
   availableSetRef.current = availableSet;
   const disruptionPageCountRef = useRef(disruptionPageCount);
   disruptionPageCountRef.current = disruptionPageCount;
   const warningPageCountRef = useRef(warningPageCount);
   warningPageCountRef.current = warningPageCount;
+  const coreAvailableCountRef = useRef(coreAvailableCount);
+  coreAvailableCountRef.current = coreAvailableCount;
+  const prevLiveForTransitionRef = useRef(hasStatesReady);
 
   const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
   const [manualMode, setManualMode] = useState(false);
@@ -1052,9 +1064,13 @@ export function BroadcastDeck({
     let cursor = 1;
     const hasMultipleSlots =
       availableSet.size > 1 || disruptionPageCount > 1 || warningPageCount > 1;
+    const initialQueueCap =
+      coreAvailableCount === 0
+        ? Math.min(QUEUE_VISIBLE_COUNT, availableSet.size)
+        : QUEUE_VISIBLE_COUNT;
     if (hasMultipleSlots) {
       let prev: { slide: SlideId; page?: number } = firstItem;
-      for (let i = 1; i < QUEUE_VISIBLE_COUNT; i++) {
+      for (let i = 1; i < initialQueueCap; i++) {
         const pulled = pullNextSlidePure(
           cursor,
           pendingPages,
@@ -1076,6 +1092,8 @@ export function BroadcastDeck({
       nextUid,
       prevDisruptionPages: disruptionPageCount,
       prevWarningPages: warningPageCount,
+      prevLiveReady: hasStatesReady,
+      prevCoreCount: coreAvailableCount,
     };
   });
   const queue = queueState.items;
@@ -1145,7 +1163,9 @@ export function BroadcastDeck({
         if (
           same &&
           prev.prevDisruptionPages === disruptionPageCount &&
-          prev.prevWarningPages === warningPageCount
+          prev.prevWarningPages === warningPageCount &&
+          prev.prevLiveReady === hasStatesReady &&
+          prev.prevCoreCount === coreAvailableCount
         ) {
           return prev;
         }
@@ -1155,6 +1175,8 @@ export function BroadcastDeck({
           nextUid,
           prevDisruptionPages: disruptionPageCount,
           prevWarningPages: warningPageCount,
+          prevLiveReady: hasStatesReady,
+          prevCoreCount: coreAvailableCount,
         };
       }
 
@@ -1163,7 +1185,9 @@ export function BroadcastDeck({
           prev.items.length === 1 &&
           prev.items[0].uid === head.uid &&
           prev.prevDisruptionPages === disruptionPageCount &&
-          prev.prevWarningPages === warningPageCount
+          prev.prevWarningPages === warningPageCount &&
+          prev.prevLiveReady === hasStatesReady &&
+          prev.prevCoreCount === coreAvailableCount
         ) {
           return prev;
         }
@@ -1173,20 +1197,30 @@ export function BroadcastDeck({
           nextUid,
           prevDisruptionPages: disruptionPageCount,
           prevWarningPages: warningPageCount,
+          prevLiveReady: hasStatesReady,
+          prevCoreCount: coreAvailableCount,
         };
       }
 
+      // When historical sync finishes (goes live) or core live slides first appear after
+      // structural-only warmup (rpki/backbone), flush the stale warmup queue and reset to CORE_CYCLE.
+      const justWentLive = !prev.prevLiveReady && hasStatesReady;
+      const coreJustAppeared = prev.prevCoreCount === 0 && coreAvailableCount > 0;
+      const resetSchedule = (justWentLive || coreJustAppeared) && !pinnedSlide;
+
       // Prune stale slides and out-of-range disruption/warning pages without disturbing valid upcoming dots
-      const existingUpcoming = prev.items.slice(1).filter((item) => {
-        if (!availableSet.has(item.slide)) return false;
-        if (
-          isPaginatedSlide(item.slide) &&
-          (item.page ?? 0) >= pageCountFor(item.slide, disruptionPageCount, warningPageCount)
-        ) {
-          return false;
-        }
-        return true;
-      });
+      const existingUpcoming = resetSchedule
+        ? []
+        : prev.items.slice(1).filter((item) => {
+            if (!availableSet.has(item.slide)) return false;
+            if (
+              isPaginatedSlide(item.slide) &&
+              (item.page ?? 0) >= pageCountFor(item.slide, disruptionPageCount, warningPageCount)
+            ) {
+              return false;
+            }
+            return true;
+          });
 
       let nextItems: QueueItem[] = [head];
       let prevEntry: { slide: SlideId; page?: number } = head;
@@ -1203,27 +1237,35 @@ export function BroadcastDeck({
         prevEntry = item;
       }
 
-      // If alert or warning page counts grew, splice the new pages in-place rather than wiping upcoming slides
-      nextItems = spliceGrownPages(
-        nextItems,
-        'disruptions',
-        disruptionPageCount,
-        prev.prevDisruptionPages,
-        alloc,
-      );
-      nextItems = spliceGrownPages(
-        nextItems,
-        'warnings',
-        warningPageCount,
-        prev.prevWarningPages,
-        alloc,
-      );
+      if (!resetSchedule) {
+        // If alert or warning page counts grew, splice the new pages in-place rather than wiping upcoming slides
+        nextItems = spliceGrownPages(
+          nextItems,
+          'disruptions',
+          disruptionPageCount,
+          prev.prevDisruptionPages,
+          alloc,
+        );
+        nextItems = spliceGrownPages(
+          nextItems,
+          'warnings',
+          warningPageCount,
+          prev.prevWarningPages,
+          alloc,
+        );
+      }
 
-      let cursor = prev.cursor;
-      let pendingPages = prev.pendingPages;
+      let cursor = resetSchedule ? 0 : prev.cursor;
+      let pendingPages = resetSchedule ? [] : prev.pendingPages;
       prevEntry = nextItems[nextItems.length - 1];
 
-      while (nextItems.length < QUEUE_VISIBLE_COUNT) {
+      // During structural-only warmup (before any core live slide is ready), avoid repeating 2 dots 3x
+      const targetQueueLen =
+        coreAvailableCount === 0
+          ? Math.min(QUEUE_VISIBLE_COUNT, availableSet.size)
+          : QUEUE_VISIBLE_COUNT;
+
+      while (nextItems.length < targetQueueLen) {
         const pulled = pullNextSlidePure(
           cursor,
           pendingPages,
@@ -1248,7 +1290,9 @@ export function BroadcastDeck({
         cursor === prev.cursor &&
         pendingPages === prev.pendingPages &&
         prev.prevDisruptionPages === disruptionPageCount &&
-        prev.prevWarningPages === warningPageCount
+        prev.prevWarningPages === warningPageCount &&
+        prev.prevLiveReady === hasStatesReady &&
+        prev.prevCoreCount === coreAvailableCount
       ) {
         return prev;
       }
@@ -1259,9 +1303,20 @@ export function BroadcastDeck({
         nextUid,
         prevDisruptionPages: disruptionPageCount,
         prevWarningPages: warningPageCount,
+        prevLiveReady: hasStatesReady,
+        prevCoreCount: coreAvailableCount,
       };
     });
-  }, [availableSet, disruptionPageCount, warningPageCount, phase, pinnedSlide, manualMode]);
+  }, [
+    availableSet,
+    coreAvailableCount,
+    disruptionPageCount,
+    hasStatesReady,
+    warningPageCount,
+    phase,
+    pinnedSlide,
+    manualMode,
+  ]);
 
   const startTransition = useCallback((forceNextSlide?: SlideId) => {
     if (
@@ -1304,7 +1359,11 @@ export function BroadcastDeck({
 
       let cursor = prev.cursor;
       let pendingPages = prev.pendingPages;
-      while (nextItems.length < QUEUE_VISIBLE_COUNT + 1) {
+      const targetLen =
+        coreAvailableCountRef.current === 0
+          ? Math.min(QUEUE_VISIBLE_COUNT, availableSetRef.current.size) + 1
+          : QUEUE_VISIBLE_COUNT + 1;
+      while (nextItems.length < targetLen) {
         const tail = nextItems[nextItems.length - 1];
         const pulled = pullNextSlidePure(
           cursor,
@@ -1437,6 +1496,18 @@ export function BroadcastDeck({
     );
     setSlideEpoch((n) => n + 1);
   }, [resumeSignal]);
+
+  // As soon as the collector finishes historical sync and goes live, smoothly exit any structural
+  // warmup slide (RPKI/IPv6/Backbone) right into the live core schedule instead of waiting out its timer.
+  useEffect(() => {
+    if (phase !== 'idle') return;
+    const wentLive = !prevLiveForTransitionRef.current && hasStatesReady;
+    prevLiveForTransitionRef.current = hasStatesReady;
+    if (!wentLive || pinnedSlide || manualMode) return;
+    if (queue[0] && SLOW_STRUCTURAL_SLIDES.has(queue[0].slide)) {
+      startTransition(pickDefaultSlide(availableSet));
+    }
+  }, [hasStatesReady, pinnedSlide, manualMode, phase, queue, availableSet, startTransition]);
 
   // Smoothly transition to BGP Alerts when a brand-new live BGP anomaly arrives (skip in demo, manual mode, or right after 'n')
   useEffect(() => {
