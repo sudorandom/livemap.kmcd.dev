@@ -48,8 +48,7 @@ interface Box {
 
 interface PlacedMarker {
   id: string;
-  kind: 'cf' | 'bgp';
-  badge: string;
+  severity: 'alert' | 'warning';
   title: string;
   subtitle: string;
   xPct: number;
@@ -77,8 +76,7 @@ export function CloudflareOutageOverlay({
 
   const tryAddMarker = (
     id: string,
-    kind: 'cf' | 'bgp',
-    badge: string,
+    severity: 'alert' | 'warning',
     title: string,
     subtitle: string,
     lat: number,
@@ -88,7 +86,7 @@ export function CloudflareOutageOverlay({
     if (!pos) return false;
 
     // Estimate pill dimensions in viewport percentages (with safe padding)
-    const charCount = badge.length + title.length + subtitle.length + 5;
+    const charCount = title.length + subtitle.length + 4;
     const wPct = Math.max(8.5, charCount * 0.56);
     const hPct = 3.6;
 
@@ -153,8 +151,7 @@ export function CloudflareOutageOverlay({
 
     markers.push({
       id,
-      kind,
-      badge,
+      severity,
       title,
       subtitle,
       xPct: pos.xPct,
@@ -178,8 +175,7 @@ export function CloudflareOutageOverlay({
     seenCountries.add(code);
     tryAddMarker(
       o.id,
-      'cf',
-      'CF',
+      'alert',
       countryNameFromCode(code),
       formatOutageCause(o.outageCause),
       coords[0],
@@ -187,14 +183,13 @@ export function CloudflareOutageOverlay({
     );
   }
 
-  // 2. Fill any remaining slots (up to 3 total) with active major BGP anomalies
+  // 2. Fill any remaining slots (up to 3 total) with active major BGP warnings
   for (const a of anomalies) {
     if (markers.length >= MAX_MAP_MARKERS) break;
     if (a.resolved || a.lat === undefined || a.lon === undefined) continue;
     tryAddMarker(
       a.id,
-      'bgp',
-      'BGP',
+      'warning',
       a.shortLabel || a.detailValue,
       a.typeLabel,
       a.lat,
@@ -207,12 +202,12 @@ export function CloudflareOutageOverlay({
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
       {markers.map((m) => {
-        const dotBg = '#ff334d';
-        const ringBorder = 'rgba(255, 51, 77, 0.68)';
-        const glow = 'rgba(255, 51, 77, 0.95)';
-        const pillBorder = 'rgba(255, 71, 92, 0.58)';
-        const badgeColor = '#ff8090';
-        const subColor = '#ffb0ba';
+        const isAlert = m.severity === 'alert';
+        const dotBg = isAlert ? '#ff1f1f' : '#ffa033';
+        const ringBorder = isAlert ? 'rgba(255, 36, 36, 0.72)' : 'rgba(255, 160, 51, 0.65)';
+        const glow = isAlert ? 'rgba(255, 31, 31, 0.95)' : 'rgba(255, 160, 51, 0.85)';
+        const pillBorder = isAlert ? 'rgba(255, 42, 42, 0.68)' : 'rgba(255, 160, 51, 0.52)';
+        const subColor = isAlert ? '#ff6b6b' : '#ffd08f';
 
         const placementStyle: React.CSSProperties =
           m.placement === 'above'
@@ -245,12 +240,6 @@ export function CloudflareOutageOverlay({
                 className="absolute inline-flex items-center gap-[0.38rem] whitespace-nowrap rounded-[0.3rem] px-[0.55rem] py-[0.22rem] bg-[#060c18]/94 shadow-[0_8px_22px_rgba(0,0,0,0.72)] border"
                 style={{ borderColor: pillBorder, ...placementStyle }}
               >
-                <span
-                  className="font-mono-num text-[0.7rem] font-bold tracking-[0.06em]"
-                  style={{ color: badgeColor }}
-                >
-                  {m.badge}
-                </span>
                 <span className="font-display font-bold text-[0.82rem] tracking-[0.04em] text-[#f7fafe] uppercase">
                   {m.title}
                 </span>

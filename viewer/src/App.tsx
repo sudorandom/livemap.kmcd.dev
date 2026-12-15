@@ -285,6 +285,7 @@ export function App() {
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
+          advanceSignal={panelAdvanceSignal}
         />
       )}
 

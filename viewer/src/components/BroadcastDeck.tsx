@@ -17,13 +17,21 @@ interface BroadcastDeckProps {
   advanceSignal?: number;
 }
 
-export type SlideId = 'disruptions' | 'states' | 'flappiest' | 'countries' | 'rpki' | 'backbone';
+export type SlideId =
+  | 'disruptions'
+  | 'warnings'
+  | 'states'
+  | 'flappiest'
+  | 'countries'
+  | 'rpki'
+  | 'backbone';
 
 function readPinnedSlide(): SlideId | null {
   if (typeof window === 'undefined') return null;
   const raw = new URLSearchParams(window.location.search).get('slide');
   if (
     raw === 'disruptions' ||
+    raw === 'warnings' ||
     raw === 'states' ||
     raw === 'flappiest' ||
     raw === 'countries' ||
@@ -39,17 +47,20 @@ const WEIGHTED_PLAYLIST: SlideId[] = [
   // Cycle 0: Live focus + RPKI
   'states',
   'disruptions',
+  'warnings',
   'flappiest',
   'countries',
   'rpki',
   // Cycle 1: Pure live focus
   'states',
   'disruptions',
+  'warnings',
   'flappiest',
   'countries',
   // Cycle 2: Live focus + RPKI + rare structural interlude
   'states',
   'disruptions',
+  'warnings',
   'flappiest',
   'countries',
   'rpki',
@@ -62,16 +73,21 @@ const SLIDE_META: Record<
     title: string;
     dot: string;
     explainer: string;
-    cue: string;
     liveDurationMs: number;
   }
 > = {
   disruptions: {
     title: 'Active Disruptions',
-    dot: '#ff5252',
+    dot: '#ff2424',
     explainer:
-      'Networks are reporting active routing trouble right now. Red flares mark dropped or hijacked prefixes, and map pins flag verified outages from Cloudflare Radar.',
-    cue: 'Ongoing incidents only',
+      'Verified internet outages reported by Cloudflare Radar, including submarine cable cuts, power grid failures, and regional shutdowns.',
+    liveDurationMs: 26_000,
+  },
+  warnings: {
+    title: 'BGP Warnings',
+    dot: '#ffcf56',
+    explainer:
+      'Automated warnings spotted in live BGP routing feeds, flagging possible route leaks, hijacks, and sudden prefix drops.',
     liveDurationMs: 26_000,
   },
   states: {
@@ -79,7 +95,6 @@ const SLIDE_META: Record<
     dot: '#5fd4ff',
     explainer:
       'Every pulse on the map shows a routing behavior. Blue is normal chatter, purple probes backup paths, orange is a flapping link, and red marks a break.',
-    cue: 'Live rate · active ASNs · prefixes',
     liveDurationMs: 28_000,
   },
   flappiest: {
@@ -87,7 +102,6 @@ const SLIDE_META: Record<
     dot: '#ffa033',
     explainer:
       'A flapping prefix bounces up and down repeatedly. Faulty fiber, overloaded routers, or bad configs force networks worldwide to keep recalculating.',
-    cue: '24-hour rolling flap count',
     liveDurationMs: 24_000,
   },
   countries: {
@@ -95,7 +109,6 @@ const SLIDE_META: Record<
     dot: '#ff6b4a',
     explainer:
       'Routing churn often spikes inside one region at a time. Power drops, subsea cable cuts, and local maintenance windows show up here as sudden waves.',
-    cue: 'Share of active routing events',
     liveDurationMs: 22_000,
   },
   rpki: {
@@ -103,7 +116,6 @@ const SLIDE_META: Record<
     dot: '#00f5a0',
     explainer:
       'BGP runs on neighbor trust, so routers can accidentally announce another network\'s IPs. RPKI adds cryptographic signatures to verify prefix ownership.',
-    cue: 'Green valid · red invalid · gray unsigned',
     liveDurationMs: 24_000,
   },
   backbone: {
@@ -111,7 +123,6 @@ const SLIDE_META: Record<
     dot: '#c285ff',
     explainer:
       'A handful of Tier-1 carriers link the core internet through settlement-free peering. Operators also repeat their ASN in a path to steer traffic away.',
-    cue: 'Structural snapshot · changes slowly',
     liveDurationMs: 24_000,
   },
 };
@@ -469,11 +480,13 @@ function RpkiColumnMeter({
   valid,
   invalid,
   notFound,
+  withDivider = false,
 }: {
   protocol: string;
   valid: bigint;
   invalid: bigint;
   notFound: bigint;
+  withDivider?: boolean;
 }) {
   const total = Number(valid + invalid + notFound);
   if (total <= 0) return null;
@@ -483,61 +496,44 @@ function RpkiColumnMeter({
   const unknownPct = (Number(notFound) / total) * 100;
 
   return (
-    <div className="flex flex-col gap-[0.34rem] min-w-0">
-      <div className="flex items-baseline justify-between font-mono-num">
-        <span className="text-[0.8rem] font-bold tracking-[0.06em] text-[#e6f0fb]">
+    <div
+      className={`flex flex-col justify-center gap-[0.46rem] min-w-0 ${
+        withDivider ? 'border-r border-[#93c5fd]/14 pr-[1.6rem]' : ''
+      }`}
+    >
+      <div className="flex items-baseline gap-[0.55rem] font-mono-num">
+        <span className="text-[0.88rem] font-bold tracking-[0.05em] text-[#f4f8fd]">
           {protocol}
         </span>
-        <span className="text-[0.68rem] text-[#8ea8c4]">
-          {formatShortNumber(valid + invalid + notFound)} prefixes
+        <span className="text-[0.7rem] text-[#8ea8c4]">
+          {formatShortNumber(valid + invalid + notFound)} total prefixes
         </span>
       </div>
 
-      <div className="flex justify-between items-baseline text-[0.78rem] font-mono-num font-bold">
-        <span className="text-[#19f7a8]">
-          {validPct.toFixed(1)}%
-          <span className="text-[0.66rem] font-medium text-[#78f8c8]/75 ml-[0.22rem]">
-            {formatShortNumber(valid)}
-          </span>
-        </span>
-        <span className="text-[#ff4d80]">
-          {invalidPct.toFixed(1)}%
-          <span className="text-[0.66rem] font-medium text-[#ff7ca0]/75 ml-[0.22rem]">
-            {formatShortNumber(invalid)}
-          </span>
-        </span>
-        <span className="text-[#bfd2e6]">
-          {unknownPct.toFixed(1)}%
-          <span className="text-[0.66rem] font-medium text-[#9eb6cf]/75 ml-[0.22rem]">
-            {formatShortNumber(notFound)}
-          </span>
-        </span>
-      </div>
-
-      <div className="h-[0.7rem] w-full rounded-[0.24rem] bg-[#040810]/95 p-[0.12rem] border border-[rgba(136,184,234,0.22)] flex gap-[0.16rem] overflow-hidden">
+      <div className="h-[0.54rem] w-full rounded-full bg-[#091322] flex gap-[0.12rem] overflow-hidden">
         {validPct > 0.2 && (
           <div
-            className="h-full rounded-[0.14rem] transition-[width] duration-700"
+            className="h-full rounded-l-full transition-[width] duration-700"
             style={{
               width: `${validPct}%`,
               background: 'linear-gradient(90deg, #00cc84 0%, #19f7a8 100%)',
-              boxShadow: '0 0 10px rgba(0, 245, 160, 0.4)',
+              boxShadow: '0 0 8px rgba(0, 245, 160, 0.35)',
             }}
           />
         )}
         {invalidPct > 0.1 && (
           <div
-            className="h-full rounded-[0.14rem] transition-[width] duration-700"
+            className="h-full transition-[width] duration-700"
             style={{
-              width: `${Math.max(invalidPct, 1.2)}%`,
-              background: 'linear-gradient(90deg, #ff2463 0%, #ff5488 100%)',
-              boxShadow: '0 0 10px rgba(255, 56, 112, 0.5)',
+              width: `${Math.max(invalidPct, 1.4)}%`,
+              background: 'linear-gradient(90deg, #e02454 0%, #ff5c7c 100%)',
+              boxShadow: '0 0 8px rgba(255, 76, 114, 0.45)',
             }}
           />
         )}
         {unknownPct > 0.2 && (
           <div
-            className="h-full rounded-[0.14rem] transition-[width] duration-700"
+            className="h-full rounded-r-full transition-[width] duration-700"
             style={{
               width: `${unknownPct}%`,
               background: 'linear-gradient(90deg, #4b5e76 0%, #6c829b 100%)',
@@ -546,10 +542,36 @@ function RpkiColumnMeter({
         )}
       </div>
 
-      <div className="flex justify-between text-[0.64rem] font-mono-num uppercase tracking-[0.04em] text-[#8ea8c4]">
-        <span className="text-[#78f8c8]/85">Valid</span>
-        <span className="text-[#ff7ca0]/85">Invalid</span>
-        <span>Not Found</span>
+      <div className="grid grid-cols-3 gap-[0.5rem] pt-[0.06rem]">
+        <div className="flex flex-col items-start gap-[0.08rem]">
+          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-[0.6rem] uppercase tracking-[0.05em] text-[#8ea8c4]">
+            <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#19f7a8]" />
+            Valid
+          </span>
+          <span className="font-mono-num text-[0.92rem] font-bold text-[#19f7a8] leading-none">
+            {validPct.toFixed(1)}%
+          </span>
+        </div>
+
+        <div className="flex flex-col items-center gap-[0.08rem]">
+          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-[0.6rem] uppercase tracking-[0.05em] text-[#8ea8c4]">
+            <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#ff5c7c]" />
+            Invalid
+          </span>
+          <span className="font-mono-num text-[0.92rem] font-bold text-[#ff5c7c] leading-none">
+            {invalidPct.toFixed(1)}%
+          </span>
+        </div>
+
+        <div className="flex flex-col items-end gap-[0.08rem]">
+          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-[0.6rem] uppercase tracking-[0.05em] text-[#8ea8c4]">
+            <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#6c829b]" />
+            Unsigned
+          </span>
+          <span className="font-mono-num text-[0.92rem] font-bold text-[#c6d8ea] leading-none">
+            {unknownPct.toFixed(1)}%
+          </span>
+        </div>
       </div>
     </div>
   );
@@ -596,10 +618,10 @@ function ActiveDisruptionColumns({
                 <div className="flex items-center gap-[0.36rem] shrink-0">
                   <span
                     className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
-                    style={{ backgroundColor: '#ff5252', boxShadow: '0 0 8px #ff5252' }}
+                    style={{ backgroundColor: '#ff2424', boxShadow: '0 0 8px #ff2424' }}
                   />
-                  <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#ff7a82] whitespace-nowrap">
-                    CF · {formatOutageCause(item.outageCause)}
+                  <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#ff4d4d] whitespace-nowrap">
+                    {formatOutageCause(item.outageCause)}
                   </span>
                 </div>
                 {elapsed && (
@@ -644,14 +666,11 @@ function ActiveDisruptionColumns({
                 <span
                   className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
                   style={{
-                    backgroundColor: item.uiHex,
-                    boxShadow: `0 0 8px ${item.uiHex}`,
+                    backgroundColor: '#ffa033',
+                    boxShadow: '0 0 8px rgba(255, 160, 51, 0.7)',
                   }}
                 />
-                <span
-                  className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] whitespace-nowrap"
-                  style={{ color: item.uiHex }}
-                >
+                <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#ffc56b] whitespace-nowrap">
                   {item.typeLabel}
                 </span>
               </div>
@@ -701,18 +720,34 @@ type TransitionPhase = 'idle' | 'morphing' | 'shifting';
 
 const QUEUE_VISIBLE_COUNT = 6; // 1 active pill + 5 upcoming dots
 
+function isPaginatedSlide(slide: SlideId): boolean {
+  return slide === 'disruptions' || slide === 'warnings';
+}
+
+function pageCountFor(
+  slide: SlideId,
+  disruptionPages: number,
+  warningPages: number,
+): number {
+  if (slide === 'disruptions') return disruptionPages;
+  if (slide === 'warnings') return warningPages;
+  return 1;
+}
+
 function pullNextSlide(
   cursorRef: { current: number },
-  pendingAlertPagesRef: { current: number[] },
+  pendingPagesRef: { current: { slide: SlideId; page: number }[] },
   available: Set<SlideId>,
-  alertPageCount: number,
+  disruptionPages: number,
+  warningPages: number,
   avoidImmediate?: { slide: SlideId; page?: number },
 ): { slide: SlideId; page?: number } {
-  // Drain any remaining alert pages from a multi-page disruptions block first
-  while (pendingAlertPagesRef.current.length > 0) {
-    const nextPage = pendingAlertPagesRef.current.shift()!;
-    if (available.has('disruptions') && nextPage < alertPageCount) {
-      return { slide: 'disruptions', page: nextPage };
+  // Drain any remaining pages from a multi-page disruptions or warnings block first
+  while (pendingPagesRef.current.length > 0) {
+    const next = pendingPagesRef.current.shift()!;
+    const maxPages = pageCountFor(next.slide, disruptionPages, warningPages);
+    if (available.has(next.slide) && next.page < maxPages) {
+      return next;
     }
   }
 
@@ -725,18 +760,22 @@ function pullNextSlide(
     cursorRef.current = (cursorRef.current + 1) % WEIGHTED_PLAYLIST.length;
     if (!available.has(candidate)) continue;
     if (candidate === avoidImmediate?.slide) continue;
-    if (candidate === 'disruptions' && alertPageCount > 0) {
-      for (let p = 1; p < alertPageCount; p++) {
-        pendingAlertPagesRef.current.push(p);
+    if (isPaginatedSlide(candidate)) {
+      const count = pageCountFor(candidate, disruptionPages, warningPages);
+      if (count > 0) {
+        for (let p = 1; p < count; p++) {
+          pendingPagesRef.current.push({ slide: candidate, page: p });
+        }
+        return { slide: candidate, page: 0 };
       }
-      return { slide: 'disruptions', page: 0 };
+      continue;
     }
     return { slide: candidate };
   }
 
   for (const id of available) {
     if (id !== avoidImmediate?.slide) {
-      return id === 'disruptions' ? { slide: id, page: 0 } : { slide: id };
+      return isPaginatedSlide(id) ? { slide: id, page: 0 } : { slide: id };
     }
   }
   return { slide: 'states' };
@@ -776,15 +815,19 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     [anomalies],
   );
 
-  const allActiveDisruptions = useMemo<DisruptionEntry[]>(() => {
-    return [
-      ...activeCloudflare.map((item) => ({ kind: 'cf' as const, item })),
-      ...activeBgpAnomalies.map((item) => ({ kind: 'bgp' as const, item })),
-    ];
-  }, [activeCloudflare, activeBgpAnomalies]);
+  const activeCloudflareEntries = useMemo<DisruptionEntry[]>(
+    () => activeCloudflare.map((item) => ({ kind: 'cf' as const, item })),
+    [activeCloudflare],
+  );
+  const activeBgpEntries = useMemo<DisruptionEntry[]>(
+    () => activeBgpAnomalies.map((item) => ({ kind: 'bgp' as const, item })),
+    [activeBgpAnomalies],
+  );
 
-  const alertPageCount = Math.ceil(allActiveDisruptions.length / ALERTS_PER_PAGE);
-  const hasDisruptions = alertPageCount > 0;
+  const disruptionPageCount = Math.ceil(activeCloudflareEntries.length / ALERTS_PER_PAGE);
+  const warningPageCount = Math.ceil(activeBgpEntries.length / ALERTS_PER_PAGE);
+  const hasDisruptions = disruptionPageCount > 0;
+  const hasWarnings = warningPageCount > 0;
   const hasFlappiest = flappiestNetworks.length > 0;
   const hasCountries = volatileCountries.length > 0;
   const hasRpki = hasRpkiData(rpki);
@@ -796,23 +839,26 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
   const availableSet = useMemo(() => {
     const s = new Set<SlideId>(['states']);
     if (hasDisruptions) s.add('disruptions');
+    if (hasWarnings) s.add('warnings');
     if (hasFlappiest) s.add('flappiest');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
     if (hasBackbone) s.add('backbone');
     return s;
-  }, [hasDisruptions, hasFlappiest, hasCountries, hasRpki, hasBackbone]);
+  }, [hasDisruptions, hasWarnings, hasFlappiest, hasCountries, hasRpki, hasBackbone]);
 
   const availableSetRef = useRef(availableSet);
   availableSetRef.current = availableSet;
-  const alertPageCountRef = useRef(alertPageCount);
-  alertPageCountRef.current = alertPageCount;
+  const disruptionPageCountRef = useRef(disruptionPageCount);
+  disruptionPageCountRef.current = disruptionPageCount;
+  const warningPageCountRef = useRef(warningPageCount);
+  warningPageCountRef.current = warningPageCount;
 
   const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
   const uidCounterRef = useRef(1);
   const scheduleCursorRef = useRef(1);
-  const pendingAlertPagesRef = useRef<number[]>([]);
-  const lastHandledAlertRef = useRef(0);
+  const pendingPagesRef = useRef<{ slide: SlideId; page: number }[]>([]);
+  const lastHandledWarningRef = useRef(0);
   const phaseTimersRef = useRef<number[]>([]);
 
   const makeItem = useCallback((slide: SlideId, page?: number): QueueItem => {
@@ -822,24 +868,27 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
 
   const [queue, setQueue] = useState<QueueItem[]>(() => {
     const firstSlide = pinnedSlide ?? (hasDisruptions ? 'disruptions' : 'states');
-    const firstItem: QueueItem =
-      firstSlide === 'disruptions'
-        ? { uid: uidCounterRef.current++, slide: firstSlide, page: 0 }
-        : { uid: uidCounterRef.current++, slide: firstSlide };
+    const firstItem: QueueItem = isPaginatedSlide(firstSlide)
+      ? { uid: uidCounterRef.current++, slide: firstSlide, page: 0 }
+      : { uid: uidCounterRef.current++, slide: firstSlide };
     const items: QueueItem[] = [firstItem];
-    if (firstSlide === 'disruptions' && alertPageCount > 1) {
-      for (let p = 1; p < alertPageCount; p++) {
-        pendingAlertPagesRef.current.push(p);
+    if (isPaginatedSlide(firstSlide)) {
+      const count = pageCountFor(firstSlide, disruptionPageCount, warningPageCount);
+      for (let p = 1; p < count; p++) {
+        pendingPagesRef.current.push({ slide: firstSlide, page: p });
       }
     }
-    if (availableSet.size > 1 || alertPageCount > 1) {
+    const hasMultipleSlots =
+      availableSet.size > 1 || disruptionPageCount > 1 || warningPageCount > 1;
+    if (hasMultipleSlots) {
       let prev: { slide: SlideId; page?: number } = firstItem;
       for (let i = 1; i < QUEUE_VISIBLE_COUNT; i++) {
         const next = pullNextSlide(
           scheduleCursorRef,
-          pendingAlertPagesRef,
+          pendingPagesRef,
           availableSet,
-          alertPageCount,
+          disruptionPageCount,
+          warningPageCount,
           prev,
         );
         items.push(
@@ -874,20 +923,23 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     };
   }, []);
 
-  // Keep upcoming schedule queue dynamically synced when alerts/pages change or data warms up
+  // Keep upcoming schedule queue dynamically synced when alerts/warnings/pages change or data warms up
   useEffect(() => {
     if (phase !== 'idle') return;
     setQueue((prev) => {
       const current = prev[0];
+      const currentMaxPages = current
+        ? pageCountFor(current.slide, disruptionPageCount, warningPageCount)
+        : 0;
       const currentValid =
         current &&
         availableSet.has(current.slide) &&
-        (current.slide !== 'disruptions' || (current.page ?? 0) < alertPageCount);
+        (!isPaginatedSlide(current.slide) || (current.page ?? 0) < currentMaxPages);
       const head: QueueItem =
         pinnedSlide && availableSet.has(pinnedSlide)
           ? current?.slide === pinnedSlide
             ? current
-            : makeItem(pinnedSlide, pinnedSlide === 'disruptions' ? 0 : undefined)
+            : makeItem(pinnedSlide, isPaginatedSlide(pinnedSlide) ? 0 : undefined)
           : currentValid
             ? current
             : makeItem(
@@ -895,40 +947,46 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                 hasDisruptions ? 0 : undefined,
               );
 
-      if (availableSet.size <= 1 && alertPageCount <= 1) {
+      if (availableSet.size <= 1 && disruptionPageCount <= 1 && warningPageCount <= 1) {
         return prev.length === 1 && prev[0].uid === head.uid ? prev : [head];
       }
 
-      // Prune stale slides and out-of-range disruption pages
+      // Prune stale slides and out-of-range disruption/warning pages
       const existingUpcoming = prev.slice(1).filter((item) => {
         if (!availableSet.has(item.slide)) return false;
-        if (item.slide === 'disruptions' && (item.page ?? 0) >= alertPageCount) return false;
+        if (
+          isPaginatedSlide(item.slide) &&
+          (item.page ?? 0) >= pageCountFor(item.slide, disruptionPageCount, warningPageCount)
+        ) {
+          return false;
+        }
         return true;
       });
 
-      // Check if an existing disruption block is missing newly added pages or if alerts just appeared
-      const hasAnyDisruption =
-        head.slide === 'disruptions' ||
-        existingUpcoming.some((item) => item.slide === 'disruptions');
-      const existingDisruptionPages = new Set(
-        [head, ...existingUpcoming]
-          .filter((item) => item.slide === 'disruptions')
-          .map((item) => item.page ?? 0),
-      );
-      const missingAlertPages =
-        hasDisruptions &&
-        (!hasAnyDisruption || existingDisruptionPages.size < Math.min(alertPageCount, QUEUE_VISIBLE_COUNT));
+      const hasMissingPages = (slide: SlideId, pageCount: number): boolean => {
+        if (pageCount <= 0) return false;
+        const presentPages = new Set(
+          [head, ...existingUpcoming]
+            .filter((item) => item.slide === slide)
+            .map((item) => item.page ?? 0),
+        );
+        return presentPages.size === 0 || presentPages.size < Math.min(pageCount, QUEUE_VISIBLE_COUNT);
+      };
+
+      const missingPages =
+        hasMissingPages('disruptions', disruptionPageCount) ||
+        hasMissingPages('warnings', warningPageCount);
 
       const nextQueue: QueueItem[] = [head];
       let prevEntry: { slide: SlideId; page?: number } = head;
 
-      if (!missingAlertPages) {
+      if (!missingPages) {
         for (const item of existingUpcoming) {
           if (nextQueue.length >= QUEUE_VISIBLE_COUNT) break;
-          if (item.slide === prevEntry.slide && item.slide !== 'disruptions') continue;
+          if (item.slide === prevEntry.slide && !isPaginatedSlide(item.slide)) continue;
           if (
-            item.slide === 'disruptions' &&
-            prevEntry.slide === 'disruptions' &&
+            isPaginatedSlide(item.slide) &&
+            item.slide === prevEntry.slide &&
             (item.page ?? 0) === (prevEntry.page ?? 0)
           ) {
             continue;
@@ -937,15 +995,15 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
           prevEntry = item;
         }
       } else {
-        // Rebuild upcoming slots cleanly so all active alert pages appear consecutively
-        pendingAlertPagesRef.current = [];
-        if (head.slide === 'disruptions') {
+        // Rebuild upcoming slots cleanly so multi-page alert/warning blocks appear consecutively
+        pendingPagesRef.current = [];
+        if (isPaginatedSlide(head.slide)) {
+          const maxPages = pageCountFor(head.slide, disruptionPageCount, warningPageCount);
           const startPage = (head.page ?? 0) + 1;
-          for (let p = startPage; p < alertPageCount; p++) {
-            pendingAlertPagesRef.current.push(p);
+          for (let p = startPage; p < maxPages; p++) {
+            pendingPagesRef.current.push({ slide: head.slide, page: p });
           }
         } else {
-          // Ensure the next disruption block starts at page 0 right away
           scheduleCursorRef.current = 1;
         }
       }
@@ -953,9 +1011,10 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
       while (nextQueue.length < QUEUE_VISIBLE_COUNT) {
         const next = pullNextSlide(
           scheduleCursorRef,
-          pendingAlertPagesRef,
+          pendingPagesRef,
           availableSet,
-          alertPageCount,
+          disruptionPageCount,
+          warningPageCount,
           prevEntry,
         );
         nextQueue.push(makeItem(next.slide, next.page));
@@ -972,11 +1031,25 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
       }
       return nextQueue;
     });
-  }, [availableSet, hasDisruptions, alertPageCount, phase, pinnedSlide, makeItem]);
+  }, [
+    availableSet,
+    hasDisruptions,
+    disruptionPageCount,
+    warningPageCount,
+    phase,
+    pinnedSlide,
+    makeItem,
+  ]);
 
   const startTransition = useCallback(
     (forceNextSlide?: SlideId) => {
-      if (availableSetRef.current.size <= 1 && alertPageCountRef.current <= 1) return;
+      if (
+        availableSetRef.current.size <= 1 &&
+        disruptionPageCountRef.current <= 1 &&
+        warningPageCountRef.current <= 1
+      ) {
+        return;
+      }
       for (const id of phaseTimersRef.current) window.clearTimeout(id);
       phaseTimersRef.current = [];
 
@@ -986,11 +1059,16 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
         const base = wasMidTransition && prev.length > 1 ? prev.slice(1) : prev;
         if (base.length < 2) return base;
         const nextQueue = [...base];
-        if (forceNextSlide === 'disruptions' && alertPageCountRef.current > 0) {
-          if (nextQueue[1].slide !== 'disruptions') {
+        if (forceNextSlide && isPaginatedSlide(forceNextSlide)) {
+          const count = pageCountFor(
+            forceNextSlide,
+            disruptionPageCountRef.current,
+            warningPageCountRef.current,
+          );
+          if (count > 0 && nextQueue[1].slide !== forceNextSlide) {
             const pagesToInsert: QueueItem[] = [];
-            for (let p = 0; p < alertPageCountRef.current; p++) {
-              pagesToInsert.push(makeItem('disruptions', p));
+            for (let p = 0; p < count; p++) {
+              pagesToInsert.push(makeItem(forceNextSlide, p));
             }
             nextQueue.splice(1, 0, ...pagesToInsert);
             return nextQueue.slice(0, QUEUE_VISIBLE_COUNT + 1);
@@ -1002,9 +1080,10 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
         const tail = nextQueue[nextQueue.length - 1];
         const incoming = pullNextSlide(
           scheduleCursorRef,
-          pendingAlertPagesRef,
+          pendingPagesRef,
           availableSetRef.current,
-          alertPageCountRef.current,
+          disruptionPageCountRef.current,
+          warningPageCountRef.current,
           tail,
         );
         return [...nextQueue, makeItem(incoming.slide, incoming.page)];
@@ -1040,13 +1119,21 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     pinnedSlide && availableSet.has(pinnedSlide)
       ? pinnedSlide
       : (displayedItem?.slide ?? 'states');
-  const displayedAlertPage =
+  const displayedDisruptionPage =
     displayedSlide === 'disruptions'
-      ? Math.min(displayedItem?.page ?? 0, Math.max(0, alertPageCount - 1))
+      ? Math.min(displayedItem?.page ?? 0, Math.max(0, disruptionPageCount - 1))
       : 0;
-  const displayedDisruptionSlice = allActiveDisruptions.slice(
-    displayedAlertPage * ALERTS_PER_PAGE,
-    (displayedAlertPage + 1) * ALERTS_PER_PAGE,
+  const displayedWarningPage =
+    displayedSlide === 'warnings'
+      ? Math.min(displayedItem?.page ?? 0, Math.max(0, warningPageCount - 1))
+      : 0;
+  const displayedDisruptionSlice = activeCloudflareEntries.slice(
+    displayedDisruptionPage * ALERTS_PER_PAGE,
+    (displayedDisruptionPage + 1) * ALERTS_PER_PAGE,
+  );
+  const displayedWarningSlice = activeBgpEntries.slice(
+    displayedWarningPage * ALERTS_PER_PAGE,
+    (displayedWarningPage + 1) * ALERTS_PER_PAGE,
   );
 
   const isDemo = connectionState === 'demo';
@@ -1062,15 +1149,15 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     startTransition();
   }, [advanceSignal, startTransition]);
 
-  // Smoothly transition to Disruptions when a brand-new live BGP alert arrives
+  // Smoothly transition to BGP Warnings when a brand-new live BGP anomaly arrives (without interrupting Active Disruptions)
   useEffect(() => {
-    if (pinnedSlide || !hasDisruptions || phase !== 'idle') return;
-    if (lastAnomalyAddedAtMs <= 0 || lastAnomalyAddedAtMs <= lastHandledAlertRef.current) return;
-    lastHandledAlertRef.current = lastAnomalyAddedAtMs;
-    if (queue[0]?.slide !== 'disruptions') {
-      startTransition('disruptions');
+    if (pinnedSlide || !hasWarnings || phase !== 'idle') return;
+    if (lastAnomalyAddedAtMs <= 0 || lastAnomalyAddedAtMs <= lastHandledWarningRef.current) return;
+    lastHandledWarningRef.current = lastAnomalyAddedAtMs;
+    if (queue[0]?.slide !== 'warnings' && queue[0]?.slide !== 'disruptions') {
+      startTransition('warnings');
     }
-  }, [pinnedSlide, hasDisruptions, lastAnomalyAddedAtMs, phase, queue, startTransition]);
+  }, [pinnedSlide, hasWarnings, lastAnomalyAddedAtMs, phase, queue, startTransition]);
 
   // Steady-state slide timer: fires right as the active pill's progress fill reaches the end
   useEffect(() => {
@@ -1079,8 +1166,8 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     const priorityHoldMs = isDemo ? 12_000 : 20_000;
     const timer = window.setTimeout(() => {
       if (
-        hasDisruptions &&
-        queue[0]?.slide === 'disruptions' &&
+        hasWarnings &&
+        queue[0]?.slide === 'warnings' &&
         lastAnomalyAddedAtMs > 0 &&
         Date.now() - lastAnomalyAddedAtMs < priorityHoldMs
       ) {
@@ -1097,7 +1184,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     queue.length,
     activeDurationMs,
     slideEpoch,
-    hasDisruptions,
+    hasWarnings,
     lastAnomalyAddedAtMs,
     isDemo,
     startTransition,
@@ -1134,7 +1221,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
       <div className="relative min-w-0 h-full overflow-hidden">
         <div className="grid grid-cols-[21.5rem_1fr] h-full px-[1.15rem] py-[0.62rem] gap-[1.15rem]">
           {/* Context Column */}
-          <div className="border-r hud-divider pr-[1.1rem] flex flex-col justify-between min-w-0">
+          <div className="border-r hud-divider pr-[1.1rem] flex flex-col gap-[0.5rem] min-w-0">
             <div className="flex items-center justify-between gap-[0.5rem]">
               {/* Title fades cleanly on slide swap while dots stay persistently visible */}
               <div
@@ -1252,20 +1339,11 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
             </div>
 
             <p
-              className="text-[0.78rem] leading-[1.32] text-[#c2d6ea] transition-opacity duration-250"
+              className="text-[0.81rem] leading-[1.38] text-[#c2d6ea] transition-opacity duration-250"
               style={{ opacity: contentFading ? 0 : 1 }}
             >
               {meta.explainer}
             </p>
-
-            <div
-              className="font-mono-num text-[0.64rem] font-semibold tracking-[0.05em] uppercase text-[#8ba6c4] truncate transition-opacity duration-250"
-              style={{ opacity: contentFading ? 0 : 1 }}
-            >
-              {displayedSlide === 'disruptions' && alertPageCount > 1
-                ? `Ongoing incidents · ${displayedAlertPage * ALERTS_PER_PAGE + 1}-${Math.min((displayedAlertPage + 1) * ALERTS_PER_PAGE, allActiveDisruptions.length)} of ${allActiveDisruptions.length}`
-                : meta.cue}
-            </div>
           </div>
 
           {/* Wide Data Column */}
@@ -1276,6 +1354,13 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
             {displayedSlide === 'disruptions' && (
               <ActiveDisruptionColumns
                 entries={displayedDisruptionSlice}
+                nowMs={nowMs}
+              />
+            )}
+
+            {displayedSlide === 'warnings' && (
+              <ActiveDisruptionColumns
+                entries={displayedWarningSlice}
                 nowMs={nowMs}
               />
             )}
@@ -1447,7 +1532,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
 
             {displayedSlide === 'rpki' && (
               <div
-                className={`grid ${hasV4Rpki && hasV6Rpki ? 'grid-cols-2' : 'grid-cols-1'} gap-x-[1.75rem] items-center`}
+                className={`grid ${hasV4Rpki && hasV6Rpki ? 'grid-cols-2' : 'grid-cols-1'} gap-x-[1.6rem] items-center h-full`}
               >
                 {hasV4Rpki && (
                   <RpkiColumnMeter
@@ -1455,6 +1540,7 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                     valid={rpki.validIpv4}
                     invalid={rpki.invalidIpv4}
                     notFound={rpki.notFoundIpv4}
+                    withDivider={hasV6Rpki}
                   />
                 )}
                 {hasV6Rpki && (

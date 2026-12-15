@@ -5,7 +5,7 @@ interface BroadcastHeaderProps {
 }
 
 export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
-  const { connectionState, loadingHistorical, cloudflareOutages, anomalies } = telemetry;
+  const { connectionState, loadingHistorical, cloudflareOutages } = telemetry;
 
   const badge =
     connectionState === 'demo'
@@ -18,12 +18,10 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
             ? { label: 'SYNCING', dot: '#c285ff', text: '#e3ccff' }
             : { label: 'LIVE', dot: '#00f5a0', text: '#9affd9' };
 
-  const activeAlertCount =
-    cloudflareOutages.filter((o) => o.ongoing).length +
-    anomalies.filter((a) => !a.resolved).length;
+  const activeAlertCount = cloudflareOutages.filter((o) => o.ongoing).length;
 
-  const alertDot = '#ff475c';
-  const alertLabelColor = '#ff9ca8';
+  const alertDot = '#ff2424';
+  const alertLabelColor = '#ff5959';
 
   return (
     <header className="hud-panel rounded-[0.45rem] px-[0.95rem] py-[0.55rem] inline-flex items-center gap-[0.65rem]">
