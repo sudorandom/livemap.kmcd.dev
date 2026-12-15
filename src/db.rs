@@ -53,6 +53,11 @@ pub struct GlobalCounts {
     pub ipv6_prefix_count: u32,
 }
 
+/// Maximum quiet gap (seconds) between flap events before an ASN's continuous flapping streak resets.
+const FLAP_STREAK_GAP_SECS: i64 = 1800;
+const META_FLAPPIEST_LEADER_ASN: &str = "flappiest_leader_asn";
+const META_FLAPPIEST_LEADER_SINCE: &str = "flappiest_leader_since";
+
 pub struct TopStats {
     pub flappiest_networks: Vec<FlappyNetwork>,
 }
@@ -62,6 +67,8 @@ pub struct FlappyNetwork {
     pub prefix: String,
     pub flap_count: u32,
     pub event_rate: f32,
+    pub flapping_since: i64,
+    pub leader_since: i64,
 }
 
 impl Db {
@@ -104,6 +111,11 @@ impl Db {
                  CREATE TABLE IF NOT EXISTS metadata (
                      key TEXT PRIMARY KEY,
                      value TEXT
+                 );
+                 CREATE TABLE IF NOT EXISTS asn_flap_streaks (
+                     asn INTEGER PRIMARY KEY,
+                     flapping_since INTEGER NOT NULL,
+                     last_flap_ts INTEGER NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
                  CREATE INDEX IF NOT EXISTS idx_events_asn_ts ON events(asn, ts);
@@ -331,13 +343,47 @@ impl Db {
                 }
             }
 
-            if !events.is_empty()
-                && let Ok(mut event_stmt) = tx.prepare_cached(
+            if !events.is_empty() {
+                let mut flap_ts_by_asn: HashMap<u32, Vec<i64>> = HashMap::new();
+                if let Ok(mut event_stmt) = tx.prepare_cached(
                     "INSERT INTO events (prefix, asn, event_type, ts) VALUES (?1, ?2, ?3, ?4)",
-                )
-            {
-                for (prefix, asn, event_type, ts) in events {
-                    let _ = event_stmt.execute(params![prefix, asn, event_type, ts]);
+                ) {
+                    for (prefix, asn, event_type, ts) in events {
+                        if event_type == 6 && asn != 0 {
+                            flap_ts_by_asn.entry(asn).or_default().push(ts);
+                        }
+                        let _ = event_stmt.execute(params![prefix, asn, event_type, ts]);
+                    }
+                }
+
+                if !flap_ts_by_asn.is_empty()
+                    && let Ok(mut streak_stmt) = tx.prepare_cached(
+                        "INSERT INTO asn_flap_streaks (asn, flapping_since, last_flap_ts) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(asn) DO UPDATE SET
+                             flapping_since = CASE
+                                 WHEN (?2 - asn_flap_streaks.last_flap_ts) > ?4 THEN ?2
+                                 ELSE MIN(asn_flap_streaks.flapping_since, ?2)
+                             END,
+                             last_flap_ts = MAX(asn_flap_streaks.last_flap_ts, ?3)",
+                    )
+                {
+                    for (asn, mut timestamps) in flap_ts_by_asn {
+                        timestamps.sort_unstable();
+                        let mut streak_start = timestamps[0];
+                        let mut streak_end = timestamps[0];
+                        for &ts in &timestamps[1..] {
+                            if ts - streak_end > FLAP_STREAK_GAP_SECS {
+                                streak_start = ts;
+                            }
+                            streak_end = ts;
+                        }
+                        let _ = streak_stmt.execute(params![
+                            asn as i64,
+                            streak_start,
+                            streak_end,
+                            FLAP_STREAK_GAP_SECS
+                        ]);
+                    }
                 }
             }
 
@@ -513,11 +559,99 @@ impl Db {
         )
     }
 
+    fn resolve_flapping_since(
+        conn: &rusqlite::Connection,
+        asn: u32,
+        now: i64,
+        day_ago: i64,
+    ) -> i64 {
+        let existing: Option<(i64, i64)> = conn
+            .prepare_cached(
+                "SELECT flapping_since, last_flap_ts FROM asn_flap_streaks WHERE asn = ?1",
+            )
+            .ok()
+            .and_then(|mut s| {
+                s.query_row([asn as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .ok()
+            });
+
+        if let Some((flapping_since, last_flap_ts)) = existing {
+            return if now - last_flap_ts <= FLAP_STREAK_GAP_SECS {
+                flapping_since
+            } else {
+                0
+            };
+        }
+
+        // One-time backfill for ASNs whose flap events predate asn_flap_streaks
+        let fallback: Option<(Option<i64>, Option<i64>)> = conn
+            .prepare_cached(
+                "SELECT MIN(ts), MAX(ts) FROM events WHERE asn = ?1 AND event_type = 6 AND ts >= ?2",
+            )
+            .ok()
+            .and_then(|mut s| {
+                s.query_row(params![asn as i64, day_ago], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .ok()
+            });
+
+        if let Some((Some(min_ts), Some(max_ts))) = fallback {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO asn_flap_streaks (asn, flapping_since, last_flap_ts) VALUES (?1, ?2, ?3)",
+                params![asn as i64, min_ts, max_ts],
+            );
+            if now - max_ts <= FLAP_STREAK_GAP_SECS {
+                return min_ts;
+            }
+        }
+
+        0
+    }
+
+    fn read_flappiest_leader(conn: &rusqlite::Connection) -> Option<(u32, i64)> {
+        let asn = conn
+            .prepare_cached("SELECT value FROM metadata WHERE key = ?1")
+            .ok()
+            .and_then(|mut s| {
+                s.query_row([META_FLAPPIEST_LEADER_ASN], |r| r.get::<_, String>(0))
+                    .ok()
+            })
+            .and_then(|v| v.parse::<u32>().ok())?;
+        let since = conn
+            .prepare_cached("SELECT value FROM metadata WHERE key = ?1")
+            .ok()
+            .and_then(|mut s| {
+                s.query_row([META_FLAPPIEST_LEADER_SINCE], |r| r.get::<_, String>(0))
+                    .ok()
+            })
+            .and_then(|v| v.parse::<i64>().ok())?;
+        if since > 0 { Some((asn, since)) } else { None }
+    }
+
+    fn update_flappiest_leader(conn: &rusqlite::Connection, leader_asn: u32, now: i64) -> i64 {
+        if let Some((stored_asn, stored_since)) = Self::read_flappiest_leader(conn)
+            && stored_asn == leader_asn
+        {
+            return stored_since;
+        }
+        let _ = conn.execute(
+            "INSERT INTO metadata (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![META_FLAPPIEST_LEADER_ASN, leader_asn.to_string()],
+        );
+        let _ = conn.execute(
+            "INSERT INTO metadata (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![META_FLAPPIEST_LEADER_SINCE, now.to_string()],
+        );
+        now
+    }
+
     pub fn get_flappiest_asns(&self, limit: u32) -> Vec<FlappyNetwork> {
         let mut flappiest = Vec::new();
         if let Ok(conn) = self.pool.get() {
             let now = chrono::Utc::now().timestamp();
             let day_ago = now - 86400;
+            let stored_leader = Self::read_flappiest_leader(&conn);
 
             let query = "SELECT asn, count(*) as c FROM events WHERE event_type = 6 AND ts >= ?1 AND asn != 0 GROUP BY asn ORDER BY c DESC LIMIT ?2";
             if let Ok(mut stmt) = conn.prepare_cached(query) {
@@ -525,12 +659,23 @@ impl Db {
                     while let Ok(Some(row)) = rows.next() {
                         let asn: u32 = row.get(0).unwrap_or(0);
                         let flap_count: u32 = row.get(1).unwrap_or(0);
+                        let flapping_since = Self::resolve_flapping_since(&conn, asn, now, day_ago);
+                        let leader_since = if flappiest.is_empty() {
+                            match stored_leader {
+                                Some((leader_asn, since)) if leader_asn == asn => since,
+                                _ => 0,
+                            }
+                        } else {
+                            0
+                        };
 
                         flappiest.push(FlappyNetwork {
                             asn,
                             prefix: String::new(),
                             flap_count,
                             event_rate: 0.0,
+                            flapping_since,
+                            leader_since,
                         });
                     }
                 }
@@ -540,9 +685,12 @@ impl Db {
     }
 
     pub fn get_top_stats(&self) -> TopStats {
+        self.get_top_stats_at(chrono::Utc::now().timestamp())
+    }
+
+    pub fn get_top_stats_at(&self, now: i64) -> TopStats {
         let mut flappiest_networks = Vec::new();
         if let Ok(conn) = self.pool.get() {
-            let now = chrono::Utc::now().timestamp();
             let day_ago = now - 86400;
 
             // Step 1: Find top 5 origin ASNs with the most flap events in the last 24 hours
@@ -565,9 +713,14 @@ impl Db {
                 }
             }
 
-            // Step 2: Only resolve main_prefix and 5m rate for those top 5 ASNs
+            let leader_since_top = top_asns
+                .first()
+                .map(|(asn, _)| Self::update_flappiest_leader(&conn, *asn, now))
+                .unwrap_or(0);
+
+            // Step 2: Only resolve main_prefix, 5m rate, and streak timestamps for those top 5 ASNs
             let window_start = now - 300;
-            for (asn, flap_count) in top_asns {
+            for (idx, (asn, flap_count)) in top_asns.into_iter().enumerate() {
                 let prefix: String = conn
                     .prepare_cached(
                         "SELECT prefix FROM events WHERE asn = ?1 AND event_type = 6 AND ts >= ?2 GROUP BY prefix ORDER BY count(*) DESC LIMIT 1",
@@ -585,11 +738,16 @@ impl Db {
                     event_rate = (flaps_in_5m as f32) / 300.0;
                 }
 
+                let flapping_since = Self::resolve_flapping_since(&conn, asn, now, day_ago);
+                let leader_since = if idx == 0 { leader_since_top } else { 0 };
+
                 flappiest_networks.push(FlappyNetwork {
                     asn,
                     prefix,
                     flap_count,
                     event_rate,
+                    flapping_since,
+                    leader_since,
                 });
             }
         }
@@ -841,6 +999,10 @@ impl Db {
                 }
             }
             let _ = conn.execute("DELETE FROM recent_alerts WHERE timestamp < ?1", [day_ago]);
+            let _ = conn.execute(
+                "DELETE FROM asn_flap_streaks WHERE last_flap_ts < ?1",
+                [day_ago],
+            );
         }
         self.checkpoint_truncate();
     }
@@ -1057,5 +1219,86 @@ mod tests {
         assert_eq!(top.flappiest_networks[0].asn, 100);
         assert_eq!(top.flappiest_networks[0].flap_count, 60);
         assert!((top.flappiest_networks[0].event_rate - 0.2).abs() < 0.01);
+        assert_eq!(top.flappiest_networks[0].flapping_since, now - 59);
+        assert!(top.flappiest_networks[0].leader_since > 0);
+    }
+
+    #[tokio::test]
+    async fn test_flap_and_leader_streaks() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("streaks.db");
+        let db = Db::new(path.to_str().unwrap(), None);
+
+        let t0: i64 = 1_700_000_000;
+        // Batch 1: ASN 100 starts flapping at t0 (10 flaps), ASN 200 starts at t0 + 100 (6 flaps)
+        let mut batch1 = Vec::new();
+        for i in 0..10 {
+            batch1.push(DbWriteOp::RecordEvent {
+                prefix: "10.1.0.0/24".to_string(),
+                asn: 100,
+                event_type: 6,
+                ts: t0 + i * 60,
+            });
+        }
+        for i in 0..6 {
+            batch1.push(DbWriteOp::RecordEvent {
+                prefix: "10.2.0.0/24".to_string(),
+                asn: 200,
+                event_type: 6,
+                ts: t0 + 100 + i * 60,
+            });
+        }
+        Db::flush_buffer(&db.get_pool(), None, batch1);
+
+        let s1 = db.get_top_stats_at(t0 + 600);
+        assert_eq!(s1.flappiest_networks.len(), 2);
+        assert_eq!(s1.flappiest_networks[0].asn, 100);
+        assert_eq!(s1.flappiest_networks[0].flapping_since, t0);
+        assert_eq!(s1.flappiest_networks[0].leader_since, t0 + 600);
+        assert_eq!(s1.flappiest_networks[1].asn, 200);
+        assert_eq!(s1.flappiest_networks[1].flapping_since, t0 + 100);
+        assert_eq!(s1.flappiest_networks[1].leader_since, 0);
+
+        // Batch 2: 20 minutes later (within 30m gap), ASN 100 keeps flapping -> streak preserved
+        // ASN 200 stays quiet for > 30m -> flapping_since becomes 0 while quiet
+        let t1 = t0 + 1800;
+        Db::flush_buffer(
+            &db.get_pool(),
+            None,
+            vec![DbWriteOp::RecordEvent {
+                prefix: "10.1.0.0/24".to_string(),
+                asn: 100,
+                event_type: 6,
+                ts: t1,
+            }],
+        );
+
+        let s2 = db.get_top_stats_at(t0 + 2300);
+        assert_eq!(s2.flappiest_networks[0].asn, 100);
+        assert_eq!(s2.flappiest_networks[0].flapping_since, t0);
+        assert_eq!(s2.flappiest_networks[0].leader_since, t0 + 600);
+        assert_eq!(s2.flappiest_networks[1].asn, 200);
+        assert_eq!(s2.flappiest_networks[1].flapping_since, 0);
+
+        // Batch 3: ASN 200 resumes flapping after > 30m gap and overtakes #1
+        let t2 = t0 + 3600;
+        let mut batch3 = Vec::new();
+        for i in 0..20 {
+            batch3.push(DbWriteOp::RecordEvent {
+                prefix: "10.2.0.0/24".to_string(),
+                asn: 200,
+                event_type: 6,
+                ts: t2 + i * 10,
+            });
+        }
+        Db::flush_buffer(&db.get_pool(), None, batch3);
+
+        let s3 = db.get_top_stats_at(t2 + 250);
+        assert_eq!(s3.flappiest_networks[0].asn, 200);
+        assert_eq!(s3.flappiest_networks[0].flapping_since, t2);
+        assert_eq!(s3.flappiest_networks[0].leader_since, t2 + 250);
+        assert_eq!(s3.flappiest_networks[1].asn, 100);
+        assert_eq!(s3.flappiest_networks[1].leader_since, 0);
     }
 }

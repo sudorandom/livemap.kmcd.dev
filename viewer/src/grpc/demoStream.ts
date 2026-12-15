@@ -160,6 +160,8 @@ export class DemoStreamRunner {
   private summaryTicks = 0;
   private anomalyCursor = 3;
   private flapSwap = false;
+  private readonly startSec = Math.floor(Date.now() / 1000);
+  private leaderSinceSec = Math.floor(Date.now() / 1000) - (2 * 86400 + 6 * 3600 + 18 * 60);
 
   constructor(
     pulseBuffer: PulseSmoothingBuffer,
@@ -314,6 +316,7 @@ export class DemoStreamRunner {
     // Periodically swap #1 flappiest leader so the flappy animation triggers in demo mode
     if (this.summaryTicks > 0 && this.summaryTicks % 45 === 0) {
       this.flapSwap = !this.flapSwap;
+      this.leaderSinceSec = Math.floor(Date.now() / 1000);
     }
 
     const baseFlappiest = [
@@ -323,6 +326,8 @@ export class DemoStreamRunner {
         prefix: '116.224.0.0/16',
         flapCount: 18_420,
         eventRate: 14.6,
+        flappingSince: BigInt(this.startSec - (3 * 86400 + 14 * 3600 + 25 * 60)),
+        leaderSince: this.flapSwap ? 0n : BigInt(this.leaderSinceSec),
       }),
       create(FlappiestNetworkStatsSchema, {
         asn: 264575,
@@ -330,6 +335,8 @@ export class DemoStreamRunner {
         prefix: '177.84.128.0/20',
         flapCount: 12_910,
         eventRate: 9.8,
+        flappingSince: BigInt(this.startSec - (19 * 3600 + 42 * 60)),
+        leaderSince: this.flapSwap ? BigInt(this.leaderSinceSec) : 0n,
       }),
       create(FlappiestNetworkStatsSchema, {
         asn: 45899,
@@ -337,6 +344,8 @@ export class DemoStreamRunner {
         prefix: '14.160.0.0/18',
         flapCount: 9_840,
         eventRate: 7.4,
+        flappingSince: BigInt(this.startSec - (6 * 3600 + 15 * 60)),
+        leaderSince: 0n,
       }),
       create(FlappiestNetworkStatsSchema, {
         asn: 9829,
@@ -344,6 +353,8 @@ export class DemoStreamRunner {
         prefix: '59.88.0.0/16',
         flapCount: 7_412,
         eventRate: 5.9,
+        flappingSince: BigInt(this.startSec - 48 * 60),
+        leaderSince: 0n,
       }),
       create(FlappiestNetworkStatsSchema, {
         asn: 17974,
@@ -351,6 +362,8 @@ export class DemoStreamRunner {
         prefix: '36.64.0.0/17',
         flapCount: 5_980,
         eventRate: 4.1,
+        flappingSince: BigInt(this.startSec - (2 * 3600 + 10 * 60)),
+        leaderSince: 0n,
       }),
     ];
     const flappiestNetworks = this.flapSwap

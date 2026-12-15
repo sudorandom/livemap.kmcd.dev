@@ -224,6 +224,8 @@ impl LiveMapTrait for LiveMapServiceImpl {
                 event_rate: 0.0,
                 flap_count: f.flap_count,
                 prefix: String::new(),
+                flapping_since: f.flapping_since,
+                leader_since: f.leader_since,
                 ..Default::default()
             });
         }
@@ -1544,6 +1546,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         event_rate: f.event_rate,
                         flap_count: f.flap_count,
                         prefix: f.prefix,
+                        flapping_since: f.flapping_since,
+                        leader_since: f.leader_since,
                         ..Default::default()
                     });
                 }

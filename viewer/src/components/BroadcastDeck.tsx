@@ -181,6 +181,23 @@ function formatElapsed(isoDate: string, nowMs: number): string {
   return `${Math.floor(hrs / 24)}d`;
 }
 
+function formatDurationSinceUnix(unixSec: bigint, nowMs: number): string {
+  const startSec = Number(unixSec);
+  if (!Number.isFinite(startSec) || startSec <= 0) return '';
+  const diffSec = Math.max(0, Math.floor(nowMs / 1000) - startSec);
+  if (diffSec < 60) return '<1m';
+  const totalMin = Math.floor(diffSec / 60);
+  if (totalMin < 60) return `${totalMin}m`;
+  const totalHrs = Math.floor(totalMin / 60);
+  if (totalHrs < 24) {
+    const remMin = totalMin % 60;
+    return remMin > 0 ? `${totalHrs}h ${remMin}m` : `${totalHrs}h`;
+  }
+  const days = Math.floor(totalHrs / 24);
+  const remHrs = totalHrs % 24;
+  return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`;
+}
+
 function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
   const {
     connectionState,
@@ -1092,6 +1109,12 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
     flappiestChangedAtMs > 0 &&
     nowMs - flappiestChangedAtMs < 3000;
 
+  const flappiestLeader = flappiestNetworks[0];
+  const flappiestLeaderStreak =
+    flappiestLeader && flappiestLeader.leaderSince > 0n
+      ? formatDurationSinceUnix(flappiestLeader.leaderSince, nowMs)
+      : '';
+
   const maxRate = Math.max(1, ...rows.map((r) => r.rate));
   const leftStateRows = rows.filter((r) => LEFT_STATE_TYPES.has(r.type));
   const rightStateRows = rows.filter((r) => !LEFT_STATE_TYPES.has(r.type));
@@ -1277,29 +1300,107 @@ export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckPro
                   </span>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-x-[1.5rem] gap-y-[0.55rem]">
-                  {flappiestNetworks.slice(0, 4).map((net, idx) => (
-                    <div
-                      key={`${net.asn}-${net.prefix}-${idx}`}
-                      className="flex flex-col gap-[0.12rem] min-w-0"
-                    >
-                      <div className="flex items-baseline justify-between gap-[0.5rem]">
-                        <span className="font-mono-num text-[0.82rem] font-bold text-[#f4f8fd] truncate">
-                          <span className="text-[#8ea8c4] mr-[0.35rem]">{idx + 1}.</span>
-                          {net.prefix || `AS${net.asn}`}
-                        </span>
-                        <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0">
-                          {formatShortNumber(net.flapCount)} flaps
-                          {net.eventRate >= 0.05 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
-                        </span>
+                <div className="grid grid-cols-[1.08fr_1fr] gap-x-[1.45rem] items-center h-full">
+                  {flappiestLeader && (() => {
+                    const leaderFlappingFor = formatDurationSinceUnix(
+                      flappiestLeader.flappingSince,
+                      nowMs,
+                    );
+                    const hasRunnersUp = flappiestNetworks.length > 1;
+                    return (
+                      <div
+                        className={`flex flex-col justify-center gap-[0.26rem] min-w-0 ${
+                          hasRunnersUp ? 'border-r border-[#93c5fd]/14 pr-[1.45rem]' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-[0.6rem] min-w-0">
+                          <div className="flex items-center gap-[0.42rem] min-w-0">
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              aria-hidden="true"
+                              className="w-[1.08rem] h-[1.08rem] text-[#ffc56b] shrink-0 drop-shadow-[0_0_6px_rgba(255,197,107,0.45)]"
+                            >
+                              <path d="M3 18h18v2H3v-2zm0-2L1.5 6.5 7.5 11 12 4l4.5 7 6-4.5L21 16H3z" />
+                            </svg>
+                            <span className="font-mono-num text-[1.06rem] leading-[1.15] font-bold text-[#f4f8fd] truncate">
+                              {flappiestLeader.prefix || `AS${flappiestLeader.asn}`}
+                            </span>
+                          </div>
+                          <span className="font-mono-num text-[0.86rem] font-semibold text-[#ffc56b] shrink-0">
+                            {formatShortNumber(flappiestLeader.flapCount)} flaps
+                            {flappiestLeader.eventRate >= 0.05
+                              ? ` (${flappiestLeader.eventRate.toFixed(1)}/s)`
+                              : ''}
+                          </span>
+                        </div>
+                        <div className="text-[0.86rem] leading-[1.2] text-[#d5e5f5] truncate">
+                          {flappiestLeader.networkName &&
+                          flappiestLeader.networkName !== `AS${flappiestLeader.asn}`
+                            ? `${flappiestLeader.networkName} (AS${flappiestLeader.asn})`
+                            : `AS${flappiestLeader.asn}`}
+                        </div>
+                        {(flappiestLeaderStreak || leaderFlappingFor) && (
+                          <div className="flex items-baseline gap-[0.55rem] font-mono-num text-[0.74rem] text-[#8ea8c4] mt-[0.06rem] truncate">
+                            {flappiestLeaderStreak && (
+                              <span>
+                                Noisiest network for{' '}
+                                <span className="text-[#ffc56b] font-semibold">
+                                  {flappiestLeaderStreak}
+                                </span>
+                              </span>
+                            )}
+                            {flappiestLeaderStreak && leaderFlappingFor && (
+                              <span className="text-[#5e7a96]">·</span>
+                            )}
+                            {leaderFlappingFor && (
+                              <span>
+                                flapping{' '}
+                                <span className="text-[#d5e5f5] font-semibold">
+                                  {leaderFlappingFor}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[0.76rem] text-[#b4c9df] pl-[1.15rem] truncate">
-                        {net.networkName && net.networkName !== `AS${net.asn}`
-                          ? `${net.networkName} (AS${net.asn})`
-                          : `AS${net.asn}`}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })()}
+
+                  <div className="flex flex-col justify-center gap-[0.62rem] min-w-0">
+                    {flappiestNetworks.slice(1, 3).map((net, idx) => {
+                      const flappingFor = formatDurationSinceUnix(net.flappingSince, nowMs);
+                      return (
+                        <div
+                          key={`${net.asn}-${net.prefix}-${idx + 1}`}
+                          className="flex flex-col gap-[0.12rem] min-w-0"
+                        >
+                          <div className="flex items-baseline justify-between gap-[0.5rem]">
+                            <span className="font-mono-num text-[0.82rem] font-bold text-[#f4f8fd] truncate">
+                              <span className="text-[#8ea8c4] mr-[0.35rem]">{idx + 2}.</span>
+                              {net.prefix || `AS${net.asn}`}
+                            </span>
+                            <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0">
+                              {formatShortNumber(net.flapCount)} flaps
+                              {net.eventRate >= 0.05 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
+                            </span>
+                          </div>
+                          <div className="flex items-baseline justify-between gap-[0.5rem] pl-[1.15rem] min-w-0">
+                            <span className="text-[0.76rem] text-[#b4c9df] truncate">
+                              {net.networkName && net.networkName !== `AS${net.asn}`
+                                ? `${net.networkName} (AS${net.asn})`
+                                : `AS${net.asn}`}
+                            </span>
+                            {flappingFor && (
+                              <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] shrink-0">
+                                flapping {flappingFor}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               ))}
 

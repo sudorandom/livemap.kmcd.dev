@@ -127,6 +127,8 @@ message FlappiestNetworkStats {
     float event_rate = 3;
     uint32 flap_count = 4; // cumulative count in the last 24 hours
     string prefix = 5;
+    int64 flapping_since = 6; // unix timestamp (seconds) when current continuous flapping streak started
+    int64 leader_since = 7;   // unix timestamp (seconds) when #1 flappiest ASN took the top spot (0 if not #1)
 }
 
 // RPKIStatus defines the validation status of a prefix.
