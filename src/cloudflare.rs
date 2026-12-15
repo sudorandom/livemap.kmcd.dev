@@ -136,10 +136,9 @@ pub fn spawn_cloudflare_poller(token: Option<String>, cache: Arc<RwLock<Cloudfla
             interval.tick().await;
             match fetch_all_outages(&client, &token).await {
                 Ok(outages) => {
-                    let ongoing_count = outages.iter().filter(|o| o.ongoing).count();
+                    let ongoing_count = outages.len();
                     info!(
-                        "Refreshed Cloudflare Radar outages: {} total ({} ongoing)",
-                        outages.len(),
+                        "Refreshed Cloudflare Radar active outages: {}",
                         ongoing_count
                     );
                     let mut guard = cache.write();
@@ -174,6 +173,9 @@ async fn fetch_all_outages(
                 for a in res.annotations {
                     let end = a.end_date.unwrap_or_default();
                     let ongoing = end.trim().is_empty();
+                    if !ongoing {
+                        continue;
+                    }
                     let cause = a
                         .outage
                         .as_ref()
@@ -239,6 +241,9 @@ async fn fetch_all_outages(
         for a in res.traffic_anomalies {
             let end = a.end_date.unwrap_or_default();
             let ongoing = end.trim().is_empty();
+            if !ongoing {
+                continue;
+            }
             let mut locations = Vec::new();
             let mut scope = String::new();
             let mut asns = Vec::new();

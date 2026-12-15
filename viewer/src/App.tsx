@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BroadcastGlobalStats, BroadcastTitleBadge } from './components/BroadcastHeader';
+import { BroadcastDeck } from './components/BroadcastDeck';
+import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
-import { LeftFeedPanel } from './components/LeftFeedPanel';
 import { PacificCaption } from './components/PacificCaption';
-import { PipMinimap } from './components/PipMinimap';
-import { StateSummaryPanel } from './components/StateSummaryPanel';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import { DemoStreamRunner } from './grpc/demoStream';
 import {
@@ -12,7 +10,7 @@ import {
   createInitialTelemetry,
   type TelemetrySnapshot,
 } from './grpc/liveMapClient';
-import { TourCameraController, type CameraState } from './renderer/mollweide';
+import { GLOBAL_CAMERA } from './renderer/mollweide';
 import { WebGLMapRenderer } from './renderer/WebGLMapRenderer';
 
 interface ViewerConfig {
@@ -20,13 +18,10 @@ interface ViewerConfig {
   demo: boolean;
   hideUi: boolean;
   minimalUi: boolean;
-  autoTour: boolean;
-  smartTour: boolean;
   solar: boolean;
   smoothingSec: number;
   targetFps: number;
   hudBlur: boolean;
-  initialRegion: string | null;
 }
 
 function readConfigFromUrl(): ViewerConfig {
@@ -55,20 +50,15 @@ function readConfigFromUrl(): ViewerConfig {
   const targetFps =
     Number.isFinite(fpsRaw) && fpsRaw >= 15 && fpsRaw <= 120 ? fpsRaw : 30;
 
-  const tourParam = params.get('tour');
-
   return {
     endpoint: params.get('endpoint') || envEndpoint,
     demo: isDemo,
     hideUi: parseBool('hideUi', false),
     minimalUi: parseBool('minimalUi', false),
-    autoTour: tourParam === 'auto' || parseBool('autoTour', false),
-    smartTour: tourParam === 'smart' || parseBool('smartTour', false),
     solar: parseBool('solar', true),
     smoothingSec,
     targetFps,
     hudBlur: parseBool('blur', false),
-    initialRegion: params.get('region'),
   };
 }
 
@@ -77,7 +67,6 @@ export function App() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGLMapRenderer | null>(null);
-  const cameraRef = useRef<TourCameraController | null>(null);
   const bufferRef = useRef<PulseSmoothingBuffer>(
     new PulseSmoothingBuffer(initialConfig.smoothingSec),
   );
@@ -85,19 +74,13 @@ export function App() {
   const [demoMode, setDemoMode] = useState(initialConfig.demo);
   const [hideUi, setHideUi] = useState(initialConfig.hideUi);
   const [minimalUi, setMinimalUi] = useState(initialConfig.minimalUi);
+  const [panelAdvanceSignal, setPanelAdvanceSignal] = useState(0);
   const [contextEpoch, setContextEpoch] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [aspect, setAspect] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth / Math.max(1, window.innerHeight) : 16 / 9,
   );
-  const [cameraState, setCameraState] = useState<CameraState>({
-    cx: 0,
-    cy: 0,
-    zoom: 1,
-    activeRegionIndex: -1,
-    activeRegionName: null,
-  });
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
     createInitialTelemetry(initialConfig.endpoint, initialConfig.demo),
@@ -137,15 +120,9 @@ export function App() {
     }
 
     const buffer = bufferRef.current;
-    const camera = new TourCameraController(initialConfig.autoTour);
-    if (initialConfig.initialRegion) {
-      camera.focusRegionById(initialConfig.initialRegion);
-      setCameraState(camera.getState());
-    }
 
     rendererRef.current = renderer;
-    cameraRef.current = camera;
-
+    renderer.setCamera(GLOBAL_CAMERA.cx, GLOBAL_CAMERA.cy, GLOBAL_CAMERA.zoom);
     renderer.setSolarEnabled(initialConfig.solar);
 
     const solarTimer = window.setInterval(() => {
@@ -172,7 +149,6 @@ export function App() {
     let rafId = 0;
     const startOriginMs = performance.now();
     let lastRenderMs = startOriginMs;
-    let lastCamReportMs = 0;
     const minFrameMs = initialConfig.targetFps >= 60 ? 0 : 1000 / initialConfig.targetFps - 1.5;
 
     // Reset pulse buffer clock to match this renderer's startOriginMs (important after context restore)
@@ -195,18 +171,6 @@ export function App() {
         renderer.clearPulses();
       }
 
-      const dtSec = Math.min(Math.max(dtMs / 1000, 0.001), 0.1);
-      const camMoved = camera.update(nowMs, dtSec);
-      renderer.setCamera(camera.cx, camera.cy, camera.zoom);
-
-      if (camMoved && nowMs - lastCamReportMs > 40) {
-        lastCamReportMs = nowMs;
-        setCameraState(camera.getState());
-      } else if (!camMoved && camera.zoom === 1 && lastCamReportMs !== 0) {
-        lastCamReportMs = 0;
-        setCameraState(camera.getState());
-      }
-
       buffer.tick(nowSec, renderer);
       renderer.render(nowSec);
     };
@@ -221,34 +185,8 @@ export function App() {
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.dispose();
       rendererRef.current = null;
-      cameraRef.current = null;
     };
-  }, [
-    contextEpoch,
-    initialConfig.autoTour,
-    initialConfig.initialRegion,
-    initialConfig.solar,
-    initialConfig.targetFps,
-  ]);
-
-  // Event-driven smart camera glide when ?tour=smart is active and a fresh located BGP alert arrives
-  const lastFocusedAlertRef = useRef<number>(0);
-  useEffect(() => {
-    if (!initialConfig.smartTour) return;
-    if (telemetry.lastAnomalyAddedAtMs <= lastFocusedAlertRef.current) return;
-    const newest = telemetry.anomalies.find(
-      (a) => !a.resolved && a.lat !== undefined && a.lon !== undefined,
-    );
-    if (newest && newest.lat !== undefined && newest.lon !== undefined) {
-      lastFocusedAlertRef.current = telemetry.lastAnomalyAddedAtMs;
-      cameraRef.current?.focusEvent(
-        newest.lat,
-        newest.lon,
-        `${newest.typeLabel} · ${(newest.shortLabel || 'ALERT').toUpperCase()}`,
-        performance.now(),
-      );
-    }
-  }, [initialConfig.smartTour, telemetry.anomalies, telemetry.lastAnomalyAddedAtMs]);
+  }, [contextEpoch, initialConfig.solar, initialConfig.targetFps]);
 
   // Connect either to the Rust ConnectRPC backend or the offline demo generator
   useEffect(() => {
@@ -288,23 +226,8 @@ export function App() {
           if (!next) showToast('HUD VISIBLE');
           return next;
         });
-      } else if (key === 't') {
-        const cam = cameraRef.current;
-        if (cam) {
-          if (cam.activeRegionIndex >= 0) {
-            cam.stopTour();
-            showToast('TOUR: GLOBAL VIEW');
-          } else {
-            cam.startManualTour(performance.now());
-            showToast('TOUR: REGIONAL FLYOVER');
-          }
-        }
       } else if (key === 'n') {
-        const cam = cameraRef.current;
-        if (cam) {
-          cam.skipNext(performance.now());
-          showToast('TOUR: NEXT REGION');
-        }
+        setPanelAdvanceSignal((n) => n + 1);
       } else if (key === 'e') {
         const preset = rendererRef.current?.cycleReliefPreset();
         if (preset) showToast(preset.label);
@@ -350,7 +273,7 @@ export function App() {
         <CloudflareOutageOverlay
           outages={telemetry.cloudflareOutages}
           anomalies={telemetry.anomalies}
-          camera={cameraState}
+          camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
         />
@@ -359,7 +282,7 @@ export function App() {
       {/* Subtle rotating poetic explainer anchored in the open Eastern Pacific */}
       {!hideUi && !minimalUi && (
         <PacificCaption
-          camera={cameraState}
+          camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
         />
@@ -368,15 +291,10 @@ export function App() {
       {/* Broadcast HUD Layer */}
       {!hideUi && (
         <div className="absolute inset-0 p-[1.15rem] flex flex-col justify-between">
-          {/* Top Row: Compact Title (top-left void, open below for music) + Transient Hotkey Toast (top-right) */}
+          {/* Top Row: Compact Title + Alerts (top-left) + Transient Hotkey Toast (top-right) */}
           <div className="flex items-start justify-between gap-[1rem]">
             <div className="flex flex-col items-start gap-[0.75rem]">
               <BroadcastTitleBadge telemetry={telemetry} />
-              <PipMinimap
-                camera={cameraState}
-                mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-                aspect={aspect}
-              />
             </div>
 
             <div className="flex flex-col items-end gap-[0.55rem]">
@@ -403,24 +321,9 @@ export function App() {
             </div>
           )}
 
-          {/* Bottom Telemetry Row: Left Feed (incl. RPKI) | Center Status & Counts | Right State Summary */}
+          {/* Unified Low-Profile Broadcast Lower-Third Deck */}
           {!minimalUi && (
-            <div className="grid grid-cols-[29rem_1fr_35.5rem] items-end gap-[1.1rem]">
-              <div className="min-w-0">
-                <LeftFeedPanel telemetry={telemetry} />
-              </div>
-
-              <div className="justify-self-center">
-                <BroadcastGlobalStats telemetry={telemetry} />
-              </div>
-
-              <div className="min-w-0">
-                <StateSummaryPanel
-                  rows={telemetry.rows}
-                  loadingHistorical={telemetry.loadingHistorical}
-                />
-              </div>
-            </div>
+            <BroadcastDeck telemetry={telemetry} advanceSignal={panelAdvanceSignal} />
           )}
         </div>
       )}

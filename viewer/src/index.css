@@ -115,3 +115,18 @@ body,
 .animate-toast {
   animation: toast-fade 2.6s ease-out forwards;
 }
+
+@keyframes pill-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-pill-progress {
+  animation-name: pill-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}

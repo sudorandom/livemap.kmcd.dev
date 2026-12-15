@@ -604,31 +604,37 @@ export class ConnectLiveMapClient {
     client: ReturnType<typeof createClient<typeof LiveMapService>>,
     signal: AbortSignal,
   ): Promise<void> {
-    const fetchOnce = async () => {
+    const fetchOnce = async (): Promise<boolean> => {
       try {
         const resp = await client.getCloudflareOutages({}, { signal });
+        const activeOutages = resp.outages
+          .map(mapCloudflareOutage)
+          .filter((o) => o.ongoing);
         this.callbacks.onTelemetryUpdate((prev) => ({
           ...prev,
           cloudflareConfigured: resp.configured,
           cloudflareUpdatedAt: Number(resp.updatedAt),
           cloudflareLastErrorAt: Number(resp.lastErrorAt),
           cloudflareRpcError: false,
-          cloudflareOutages: resp.outages.map(mapCloudflareOutage),
+          cloudflareOutages: activeOutages,
         }));
+        // Keep polling briskly while collector is finishing its initial startup fetch
+        return resp.configured && resp.updatedAt === 0n && resp.lastErrorAt === 0n;
       } catch {
         // Non-fatal: collector may not have CLOUDFLARE_API_TOKEN configured or older binary
         this.callbacks.onTelemetryUpdate((prev) => ({
           ...prev,
           cloudflareRpcError: true,
         }));
+        return false;
       }
     };
 
-    await fetchOnce();
+    let syncing = await fetchOnce();
     while (!signal.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, 60_000));
+      await new Promise((resolve) => setTimeout(resolve, syncing ? 3_000 : 60_000));
       if (signal.aborted) return;
-      await fetchOnce();
+      syncing = await fetchOnce();
     }
   }
 

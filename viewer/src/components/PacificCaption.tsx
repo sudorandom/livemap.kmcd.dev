@@ -94,21 +94,6 @@ export function PacificCaption({ camera, mapScale, aspect }: PacificCaptionProps
           {phrase.body}
         </p>
       </div>
-
-      {/* Subtle cartographic phase ticks */}
-      <div className="mt-[0.55rem] flex items-center justify-center gap-[0.38rem]">
-        {PACIFIC_PHRASES.map((_, i) => (
-          <span
-            key={i}
-            className="h-[2px] rounded-full transition-all duration-700"
-            style={{
-              width: i === index ? '1.1rem' : '0.32rem',
-              backgroundColor:
-                i === index ? 'rgba(164, 206, 246, 0.55)' : 'rgba(128, 168, 212, 0.22)',
-            }}
-          />
-        ))}
-      </div>
     </div>
   );
 }

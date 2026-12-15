@@ -207,13 +207,12 @@ export function CloudflareOutageOverlay({
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
       {markers.map((m) => {
-        const isCf = m.kind === 'cf';
-        const dotBg = isCf ? '#ff622b' : '#ff334d';
-        const ringBorder = isCf ? 'rgba(255, 122, 41, 0.65)' : 'rgba(255, 51, 77, 0.68)';
-        const glow = isCf ? 'rgba(255, 98, 43, 0.95)' : 'rgba(255, 51, 77, 0.95)';
-        const pillBorder = isCf ? 'rgba(255, 133, 51, 0.55)' : 'rgba(255, 71, 92, 0.58)';
-        const badgeColor = isCf ? '#ffad70' : '#ff8090';
-        const subColor = isCf ? '#ffc99e' : '#ffb0ba';
+        const dotBg = '#ff334d';
+        const ringBorder = 'rgba(255, 51, 77, 0.68)';
+        const glow = 'rgba(255, 51, 77, 0.95)';
+        const pillBorder = 'rgba(255, 71, 92, 0.58)';
+        const badgeColor = '#ff8090';
+        const subColor = '#ffb0ba';
 
         const placementStyle: React.CSSProperties =
           m.placement === 'above'

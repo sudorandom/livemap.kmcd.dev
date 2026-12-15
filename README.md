@@ -49,14 +49,13 @@ Open `http://localhost:5173/` (or add as an OBS Browser Source at `1920x1080` or
 
 - `?endpoint=http://127.0.0.1:50051` - ConnectRPC backend URL
 - `?demo=1` - Offline simulation stream for layout tuning
-- `?tour=auto` - Periodic regional camera flyovers (`?tour=smart` glides to major new alerts)
-- `?region=eu` - Pin a regional zoom (`na`, `sa`, `eu`, `apac`)
+- `?slide=states` - Pin a lower-third panel (`disruptions`, `states`, `flappiest`, `countries`, `rpki`, `backbone`)
 - `?hideUi=1` / `?minimalUi=1` - Hide or simplify HUD overlays
-- `?solar=0` - Disable the live day/night solar terminator
+- `?solar=0` - Disable the live day/night solar shading
 
 ### Producer Hotkeys
 
-`M` Minimal HUD | `H` Hide HUD | `T` Toggle Regional Tour | `N` Next Region | `E` Cycle Elevation Preset | `C` Cycle Submarine Cables | `S` Toggle Solar Terminator | `D` Toggle Demo Simulation
+`M` Minimal HUD | `H` Hide HUD | `N` Next Panel | `E` Cycle Elevation Preset | `C` Cycle Submarine Cables | `S` Toggle Solar Shading | `D` Toggle Demo Simulation
 
 ## Development Checks
 

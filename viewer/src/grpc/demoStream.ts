@@ -358,7 +358,7 @@ export class DemoStreamRunner {
       : baseFlappiest;
 
     // Periodically inject a fresh located BGP alert (triggers smart-tour glide & pulse burst)
-    const shouldInjectFreshAlert = this.summaryTicks > 1 && this.summaryTicks % 32 === 0;
+    const shouldInjectFreshAlert = this.summaryTicks > 1 && this.summaryTicks % 72 === 0;
     let freshAlertTpl: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'> | null = null;
     if (shouldInjectFreshAlert) {
       freshAlertTpl = DEMO_ANOMALIES[this.anomalyCursor % DEMO_ANOMALIES.length];
@@ -529,20 +529,6 @@ export class DemoStreamRunner {
             startDate: new Date(nowMs - 1.4 * 3600 * 1000).toISOString(),
             endDate: '',
             ongoing: true,
-          },
-          {
-            id: 'demo-cf-4',
-            source: 'ANNOTATION',
-            outageCause: 'TECHNICAL_PROBLEM',
-            outageType: 'NETWORK',
-            scope: 'AS28573 Claro S.A.',
-            description: 'Regional routing disruption recovered',
-            locations: ['BR'],
-            asns: [28573],
-            asName: 'Claro S.A.',
-            startDate: new Date(nowMs - 11 * 3600 * 1000).toISOString(),
-            endDate: new Date(nowMs - 8.5 * 3600 * 1000).toISOString(),
-            ongoing: false,
           },
         ],
       };

@@ -1,0 +1,1453 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Classification } from '../gen/livemap/v1/livemap_pb';
+import { formatRate, formatShortNumber } from '../engine/classifications';
+import {
+  countryNameFromCode,
+  type ClassificationSummaryRow,
+  type CloudflareOutageItem,
+  type CriticalAnomalyItem,
+  type RpkiSnapshot,
+  type TelemetrySnapshot,
+} from '../grpc/liveMapClient';
+import { formatOutageCause } from './CloudflareOutageOverlay';
+import { ShapeGlyph } from './ShapeGlyph';
+
+interface BroadcastDeckProps {
+  telemetry: TelemetrySnapshot;
+  advanceSignal?: number;
+}
+
+export type SlideId = 'disruptions' | 'states' | 'flappiest' | 'countries' | 'rpki' | 'backbone';
+
+function readPinnedSlide(): SlideId | null {
+  if (typeof window === 'undefined') return null;
+  const raw = new URLSearchParams(window.location.search).get('slide');
+  if (
+    raw === 'disruptions' ||
+    raw === 'states' ||
+    raw === 'flappiest' ||
+    raw === 'countries' ||
+    raw === 'rpki' ||
+    raw === 'backbone'
+  ) {
+    return raw;
+  }
+  return null;
+}
+
+const WEIGHTED_PLAYLIST: SlideId[] = [
+  // Cycle 0: Live focus + RPKI
+  'states',
+  'disruptions',
+  'flappiest',
+  'countries',
+  'rpki',
+  // Cycle 1: Pure live focus
+  'states',
+  'disruptions',
+  'flappiest',
+  'countries',
+  // Cycle 2: Live focus + RPKI + rare structural interlude
+  'states',
+  'disruptions',
+  'flappiest',
+  'countries',
+  'rpki',
+  'backbone',
+];
+
+const SLIDE_META: Record<
+  SlideId,
+  {
+    title: string;
+    dot: string;
+    explainer: string;
+    cue: string;
+    liveDurationMs: number;
+  }
+> = {
+  disruptions: {
+    title: 'Active Disruptions',
+    dot: '#ff5252',
+    explainer:
+      'Networks are reporting active routing trouble right now. Red flares mark dropped or hijacked prefixes, and map pins flag verified outages from Cloudflare Radar.',
+    cue: 'Ongoing incidents only',
+    liveDurationMs: 26_000,
+  },
+  states: {
+    title: 'BGP State Breakdown',
+    dot: '#5fd4ff',
+    explainer:
+      'Every pulse on the map shows a routing behavior. Blue is normal chatter, purple probes backup paths, orange is a flapping link, and red marks a break.',
+    cue: 'Live rate · active ASNs · prefixes',
+    liveDurationMs: 28_000,
+  },
+  flappiest: {
+    title: 'Flappiest Networks',
+    dot: '#ffa033',
+    explainer:
+      'A flapping prefix bounces up and down repeatedly. Faulty fiber, overloaded routers, or bad configs force networks worldwide to keep recalculating.',
+    cue: '24-hour rolling flap count',
+    liveDurationMs: 24_000,
+  },
+  countries: {
+    title: 'Regional Volatility',
+    dot: '#ff6b4a',
+    explainer:
+      'Routing churn often spikes inside one region at a time. Power drops, subsea cable cuts, and local maintenance windows show up here as sudden waves.',
+    cue: 'Share of active routing events',
+    liveDurationMs: 22_000,
+  },
+  rpki: {
+    title: 'RPKI Route Security',
+    dot: '#00f5a0',
+    explainer:
+      'BGP runs on neighbor trust, so routers can accidentally announce another network\'s IPs. RPKI adds cryptographic signatures to verify prefix ownership.',
+    cue: 'Green valid · red invalid · gray unsigned',
+    liveDurationMs: 24_000,
+  },
+  backbone: {
+    title: 'Internet Backbone',
+    dot: '#c285ff',
+    explainer:
+      'A handful of Tier-1 carriers link the core internet through settlement-free peering. Operators also repeat their ASN in a path to steer traffic away.',
+    cue: 'Structural snapshot · changes slowly',
+    liveDurationMs: 24_000,
+  },
+};
+
+const DEFAULT_BGP_SOURCES = ['RIS Live', 'RouteViews'];
+
+const SOURCE_COLORS: Record<string, string> = {
+  'RIS Live': '#5fd4ff',
+  RouteViews: '#38e8b0',
+};
+
+const LEFT_STATE_TYPES = new Set<Classification>([
+  Classification.HIJACK,
+  Classification.ROUTE_LEAK,
+  Classification.OUTAGE,
+  Classification.FLAP,
+]);
+
+function colorForSource(source: string, index: number): string {
+  if (SOURCE_COLORS[source]) return SOURCE_COLORS[source];
+  return index % 2 === 0 ? '#5fd4ff' : '#38e8b0';
+}
+
+function getCloudflareStatus(telemetry: TelemetrySnapshot): {
+  label: string;
+  dot: string;
+  text: string;
+  active: boolean;
+} {
+  const {
+    connectionState,
+    cloudflareConfigured,
+    cloudflareUpdatedAt,
+    cloudflareLastErrorAt,
+    cloudflareRpcError,
+  } = telemetry;
+
+  if (connectionState === 'reconnecting' || cloudflareRpcError) {
+    return { label: 'ERR', dot: '#ff475c', text: '#ff8295', active: true };
+  }
+  if (connectionState === 'connecting') {
+    return { label: 'SYNC', dot: '#5fd4ff', text: '#b3ebff', active: true };
+  }
+  if (!cloudflareConfigured) {
+    return { label: 'OFF', dot: '#6b7f96', text: '#8ea8c4', active: false };
+  }
+  if (cloudflareLastErrorAt > cloudflareUpdatedAt) {
+    return { label: 'ERR', dot: '#ff475c', text: '#ff8295', active: true };
+  }
+  if (cloudflareUpdatedAt <= 0) {
+    return { label: 'SYNC', dot: '#ffa033', text: '#ffd08f', active: true };
+  }
+  const ageSec = Math.floor(Date.now() / 1000) - cloudflareUpdatedAt;
+  if (ageSec > 900) {
+    return { label: 'STALE', dot: '#ffa033', text: '#ffd08f', active: true };
+  }
+  return { label: 'OK', dot: '#00f5a0', text: '#59ffc4', active: true };
+}
+
+function formatElapsed(isoDate: string, nowMs: number): string {
+  const start = Date.parse(isoDate);
+  if (Number.isNaN(start)) return '';
+  const diffMin = Math.max(1, Math.floor((nowMs - start) / 60_000));
+  if (diffMin < 60) return `${diffMin}m`;
+  const hrs = Math.floor(diffMin / 60);
+  if (hrs < 48) return `${hrs}h ${diffMin % 60}m`;
+  return `${Math.floor(hrs / 24)}d`;
+}
+
+function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
+  const {
+    connectionState,
+    messagesPerSecond,
+    asnCount,
+    ipv4PrefixCount,
+    ipv6PrefixCount,
+    rateHistory,
+    sourceStats,
+  } = telemetry;
+
+  const cfStatus = getCloudflareStatus(telemetry);
+  const isDisconnected = connectionState === 'reconnecting';
+  const isConnecting = connectionState === 'connecting';
+
+  const displayedSources =
+    sourceStats.length > 0
+      ? sourceStats
+      : DEFAULT_BGP_SOURCES.map((source) => ({
+          source,
+          messagesPerSecond: 0,
+          totalCount: 0n,
+        }));
+
+  const sparkW = 140;
+  const sparkH = 18;
+  let totalPath = '';
+  let totalArea = '';
+  let huntingPath = '';
+
+  if (rateHistory.length >= 2) {
+    const maxVal = Math.max(1, ...rateHistory.map((p) => p.total));
+    const n = rateHistory.length;
+    const ptsTotal: string[] = [];
+    const ptsHunt: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * sparkW;
+      const yT = sparkH - 2 - (rateHistory[i].total / maxVal) * (sparkH - 4);
+      const yH = sparkH - 2 - (rateHistory[i].hunting / maxVal) * (sparkH - 4);
+      ptsTotal.push(`${x.toFixed(1)},${yT.toFixed(1)}`);
+      ptsHunt.push(`${x.toFixed(1)},${yH.toFixed(1)}`);
+    }
+    totalPath = `M ${ptsTotal.join(' L ')}`;
+    totalArea = `${totalPath} L ${sparkW},${sparkH} L 0,${sparkH} Z`;
+    huntingPath = `M ${ptsHunt.join(' L ')}`;
+  }
+
+  return (
+    <div className="px-[1rem] py-[0.58rem] border-r hud-divider flex flex-col justify-between font-mono-num leading-none">
+      {/* Row 1: Throughput + Live Sparkline */}
+      <div className="flex items-center gap-[0.65rem]">
+        <span className="text-[0.64rem] font-semibold uppercase tracking-[0.07em] text-[#a5bdd6] shrink-0">
+          Events
+        </span>
+
+        <div className="flex-1 min-w-0">
+          {totalPath && (
+            <svg
+              viewBox={`0 0 ${sparkW} ${sparkH}`}
+              className="w-full h-[1.1rem] overflow-visible"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="deck-spark-fill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#42d4ff" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#42d4ff" stopOpacity="0.02" />
+                </linearGradient>
+              </defs>
+              <path d={totalArea} fill="url(#deck-spark-fill)" />
+              <path
+                d={totalPath}
+                fill="none"
+                stroke="#5fd4ff"
+                strokeWidth="1.35"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+              <path
+                d={huntingPath}
+                fill="none"
+                stroke="#c285ff"
+                strokeWidth="1.15"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                opacity="0.9"
+              />
+            </svg>
+          )}
+        </div>
+
+        <div className="flex items-baseline gap-[0.22rem] shrink-0">
+          <span className="text-[#f7fafe] font-bold text-[0.9rem]">
+            {isDisconnected ? '0' : formatRate(messagesPerSecond)}
+          </span>
+          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">msg/s</span>
+        </div>
+      </div>
+
+      {/* Row 2: 3-Column Feed Health */}
+      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] pt-[0.42rem] border-t hud-divider">
+        {displayedSources.map((src, i) => {
+          const active = !isDisconnected && !isConnecting && src.messagesPerSecond > 0;
+          const dotColor = isDisconnected
+            ? '#ff475c'
+            : isConnecting
+              ? '#5fd4ff'
+              : active
+                ? colorForSource(src.source, i)
+                : '#ff475c';
+          return (
+            <div
+              key={src.source}
+              className="flex flex-col items-center gap-[0.24rem] px-[0.25rem]"
+            >
+              <div className="flex items-center gap-[0.3rem]">
+                <span
+                  className="inline-block w-[0.36rem] h-[0.36rem] rounded-full shrink-0"
+                  style={{
+                    backgroundColor: dotColor,
+                    boxShadow: `0 0 6px ${dotColor}`,
+                  }}
+                />
+                <span className="text-[0.6rem] font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
+                  {src.source}
+                </span>
+              </div>
+              {isDisconnected ? (
+                <span className="text-[0.76rem] font-bold tracking-[0.06em] text-[#ff8295]">
+                  ERR
+                </span>
+              ) : isConnecting ? (
+                <span className="text-[0.76rem] font-bold tracking-[0.06em] text-[#b3ebff]">
+                  SYNC
+                </span>
+              ) : (
+                <span
+                  className="text-[0.78rem] font-bold"
+                  style={{ color: active ? '#f4f8fd' : '#ff8295' }}
+                >
+                  {formatRate(src.messagesPerSecond)}
+                  <span className="text-[#8ea8c4] text-[0.6rem] font-medium">/s</span>
+                </span>
+              )}
+            </div>
+          );
+        })}
+
+        <div
+          className="flex flex-col items-center gap-[0.24rem] px-[0.25rem]"
+          style={{ opacity: cfStatus.active ? 1 : 0.5 }}
+        >
+          <div className="flex items-center gap-[0.3rem]">
+            <span
+              className="inline-block w-[0.36rem] h-[0.36rem] rounded-full shrink-0"
+              style={{
+                backgroundColor: cfStatus.dot,
+                boxShadow: cfStatus.active ? `0 0 6px ${cfStatus.dot}` : undefined,
+              }}
+            />
+            <span className="text-[0.6rem] font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
+              CF Radar
+            </span>
+          </div>
+          <span
+            className="text-[0.76rem] font-bold tracking-[0.06em]"
+            style={{ color: cfStatus.text }}
+          >
+            {cfStatus.label}
+          </span>
+        </div>
+      </div>
+
+      {/* Row 3: Global Table Scale */}
+      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] pt-[0.38rem] border-t hud-divider text-[0.76rem]">
+        <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
+          <span className="text-[#eef5fd] font-semibold">{formatShortNumber(asnCount)}</span>
+          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">ASNs</span>
+        </div>
+        <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
+          <span className="text-[#eef5fd] font-semibold">
+            {formatShortNumber(ipv4PrefixCount)}
+          </span>
+          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">IPv4</span>
+        </div>
+        <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
+          <span className="text-[#eef5fd] font-semibold">
+            {formatShortNumber(ipv6PrefixCount)}
+          </span>
+          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">IPv6</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StateBreakdownColumn({
+  rows,
+  maxRate,
+}: {
+  rows: ClassificationSummaryRow[];
+  maxRate: number;
+}) {
+  return (
+    <div className="flex flex-col leading-tight">
+      <div className="grid grid-cols-[1.1rem_1fr_3.8rem_3.4rem_3.8rem_3.6rem] items-baseline gap-x-[0.3rem] font-mono-num text-[0.64rem] font-semibold text-[#8ea8c4] uppercase pb-[0.14rem] mb-[0.1rem] border-b hud-divider">
+        <span />
+        <span>Type</span>
+        <span className="text-right">MSG/s</span>
+        <span className="text-right">ASNs</span>
+        <span className="text-right">IPv4</span>
+        <span className="text-right">IPv6</span>
+      </div>
+
+      <div className="flex flex-col gap-[0.06rem]">
+        {rows.map((row) => {
+          const active = row.rate > 0 || row.ipv4Count > 0n || row.ipv6PrefixCount > 0;
+          const barPct = active
+            ? Math.max(5, Math.min(100, (Math.log10(row.rate + 1) / Math.log10(maxRate + 1)) * 100))
+            : 0;
+          return (
+            <div
+              key={row.type}
+              className="relative grid grid-cols-[1.1rem_1fr_3.8rem_3.4rem_3.8rem_3.6rem] items-center gap-x-[0.3rem] py-[0.1rem] rounded-[0.18rem]"
+              style={{ opacity: active ? 1 : 0.42 }}
+            >
+              {barPct > 0 && (
+                <div
+                  className="absolute inset-y-0 left-0 rounded-[0.18rem] pointer-events-none transition-[width] duration-700"
+                  style={{
+                    width: `${barPct}%`,
+                    background: `linear-gradient(90deg, ${row.uiHex}22 0%, ${row.uiHex}06 100%)`,
+                  }}
+                />
+              )}
+              <div className="relative z-10 flex items-center justify-center">
+                <ShapeGlyph shape={row.shape} color={row.uiHex} active={active} />
+              </div>
+              <span
+                className="relative z-10 font-semibold text-[0.8rem] truncate"
+                style={{ color: active ? row.uiHex : '#9cb4cd' }}
+              >
+                {row.name}
+              </span>
+              <span
+                className="relative z-10 font-mono-num text-[0.78rem] text-right font-bold"
+                style={{ color: active ? '#f7fafe' : '#859db6' }}
+              >
+                {formatRate(row.rate)}
+              </span>
+              <span className="relative z-10 font-mono-num text-[0.76rem] text-right text-[#d0e1f2]">
+                {formatShortNumber(row.asnCount)}
+              </span>
+              <span className="relative z-10 font-mono-num text-[0.76rem] text-right text-[#eef5fd]">
+                {formatShortNumber(row.ipv4PrefixCount)}
+              </span>
+              <span className="relative z-10 font-mono-num text-[0.76rem] text-right text-[#d0e1f2]">
+                {formatShortNumber(row.ipv6PrefixCount)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RpkiColumnMeter({
+  protocol,
+  valid,
+  invalid,
+  notFound,
+}: {
+  protocol: string;
+  valid: bigint;
+  invalid: bigint;
+  notFound: bigint;
+}) {
+  const total = Number(valid + invalid + notFound);
+  if (total <= 0) return null;
+
+  const validPct = (Number(valid) / total) * 100;
+  const invalidPct = (Number(invalid) / total) * 100;
+  const unknownPct = (Number(notFound) / total) * 100;
+
+  return (
+    <div className="flex flex-col gap-[0.34rem] min-w-0">
+      <div className="flex items-baseline justify-between font-mono-num">
+        <span className="text-[0.8rem] font-bold tracking-[0.06em] text-[#e6f0fb]">
+          {protocol}
+        </span>
+        <span className="text-[0.68rem] text-[#8ea8c4]">
+          {formatShortNumber(valid + invalid + notFound)} prefixes
+        </span>
+      </div>
+
+      <div className="flex justify-between items-baseline text-[0.78rem] font-mono-num font-bold">
+        <span className="text-[#19f7a8]">
+          {validPct.toFixed(1)}%
+          <span className="text-[0.66rem] font-medium text-[#78f8c8]/75 ml-[0.22rem]">
+            {formatShortNumber(valid)}
+          </span>
+        </span>
+        <span className="text-[#ff4d80]">
+          {invalidPct.toFixed(1)}%
+          <span className="text-[0.66rem] font-medium text-[#ff7ca0]/75 ml-[0.22rem]">
+            {formatShortNumber(invalid)}
+          </span>
+        </span>
+        <span className="text-[#bfd2e6]">
+          {unknownPct.toFixed(1)}%
+          <span className="text-[0.66rem] font-medium text-[#9eb6cf]/75 ml-[0.22rem]">
+            {formatShortNumber(notFound)}
+          </span>
+        </span>
+      </div>
+
+      <div className="h-[0.7rem] w-full rounded-[0.24rem] bg-[#040810]/95 p-[0.12rem] border border-[rgba(136,184,234,0.22)] flex gap-[0.16rem] overflow-hidden">
+        {validPct > 0.2 && (
+          <div
+            className="h-full rounded-[0.14rem] transition-[width] duration-700"
+            style={{
+              width: `${validPct}%`,
+              background: 'linear-gradient(90deg, #00cc84 0%, #19f7a8 100%)',
+              boxShadow: '0 0 10px rgba(0, 245, 160, 0.4)',
+            }}
+          />
+        )}
+        {invalidPct > 0.1 && (
+          <div
+            className="h-full rounded-[0.14rem] transition-[width] duration-700"
+            style={{
+              width: `${Math.max(invalidPct, 1.2)}%`,
+              background: 'linear-gradient(90deg, #ff2463 0%, #ff5488 100%)',
+              boxShadow: '0 0 10px rgba(255, 56, 112, 0.5)',
+            }}
+          />
+        )}
+        {unknownPct > 0.2 && (
+          <div
+            className="h-full rounded-[0.14rem] transition-[width] duration-700"
+            style={{
+              width: `${unknownPct}%`,
+              background: 'linear-gradient(90deg, #4b5e76 0%, #6c829b 100%)',
+            }}
+          />
+        )}
+      </div>
+
+      <div className="flex justify-between text-[0.64rem] font-mono-num uppercase tracking-[0.04em] text-[#8ea8c4]">
+        <span className="text-[#78f8c8]/85">Valid</span>
+        <span className="text-[#ff7ca0]/85">Invalid</span>
+        <span>Not Found</span>
+      </div>
+    </div>
+  );
+}
+
+type DisruptionEntry =
+  | { kind: 'cf'; item: CloudflareOutageItem }
+  | { kind: 'bgp'; item: CriticalAnomalyItem };
+
+const ALERTS_PER_PAGE = 3;
+
+function ActiveDisruptionColumns({
+  entries,
+  nowMs,
+}: {
+  entries: DisruptionEntry[];
+  nowMs: number;
+}) {
+  return (
+    <div className="grid grid-cols-3 items-start">
+      {entries.map((entry, idx) => {
+        const dividerClass =
+          idx < entries.length - 1 ? 'border-r border-[rgba(140,188,236,0.16)]' : '';
+        if (entry.kind === 'cf') {
+          const item = entry.item;
+          const locText =
+            item.locations.length > 0
+              ? item.locations.map(countryNameFromCode).slice(0, 2).join(', ')
+              : item.scope || 'Global';
+          const asnText =
+            item.asns.length > 0
+              ? item.asName
+                ? `AS${item.asns[0]} ${item.asName}`
+                : `AS${item.asns[0]}`
+              : '';
+          const elapsed = formatElapsed(item.startDate, nowMs);
+
+          return (
+            <div
+              key={item.id}
+              className={`px-[0.7rem] first:pl-0 last:pr-0 flex flex-col gap-[0.22rem] min-w-0 ${dividerClass}`}
+            >
+              <div className="flex items-center justify-between gap-[0.4rem]">
+                <div className="flex items-center gap-[0.36rem] shrink-0">
+                  <span
+                    className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
+                    style={{ backgroundColor: '#ff5252', boxShadow: '0 0 8px #ff5252' }}
+                  />
+                  <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#ff7a82] whitespace-nowrap">
+                    CF · {formatOutageCause(item.outageCause)}
+                  </span>
+                </div>
+                {elapsed && (
+                  <span className="font-mono-num text-[0.68rem] text-[#9eb6cf] shrink-0">
+                    {elapsed}
+                  </span>
+                )}
+              </div>
+
+              <div className="text-[0.84rem] font-semibold text-[#f4f8fd] truncate">
+                {locText}
+                {item.scope && item.scope.toLowerCase() !== locText.toLowerCase() ? (
+                  <span className="text-[#b6cae0] font-normal"> · {item.scope}</span>
+                ) : null}
+              </div>
+
+              {asnText && (
+                <div className="font-mono-num text-[0.72rem] font-medium text-[#c2d5e8] truncate">
+                  {asnText}
+                </div>
+              )}
+
+              {item.description && (
+                <div className="text-[0.72rem] text-[#9eb6cf] line-clamp-2 leading-[1.3]">
+                  {item.description}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        const item = entry.item;
+        const hasCompactImpact = !item.impactLine.includes('·') && item.impactLine.length <= 16;
+
+        return (
+          <div
+            key={item.id}
+            className={`px-[0.7rem] first:pl-0 last:pr-0 flex flex-col gap-[0.2rem] min-w-0 ${dividerClass}`}
+          >
+            <div className="flex items-center justify-between gap-[0.4rem] min-w-0">
+              <div className="flex items-center gap-[0.36rem] shrink-0">
+                <span
+                  className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
+                  style={{
+                    backgroundColor: item.uiHex,
+                    boxShadow: `0 0 8px ${item.uiHex}`,
+                  }}
+                />
+                <span
+                  className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] whitespace-nowrap"
+                  style={{ color: item.uiHex }}
+                >
+                  {item.typeLabel}
+                </span>
+              </div>
+              {hasCompactImpact && (
+                <span className="font-mono-num text-[0.68rem] font-medium text-[#c2d5e8] whitespace-nowrap shrink-0">
+                  {item.impactLine}
+                </span>
+              )}
+            </div>
+
+            <div className="text-[0.84rem] font-semibold text-[#f4f8fd] truncate">
+              {item.detailValue}
+            </div>
+
+            {!hasCompactImpact && (
+              <div className="font-mono-num text-[0.72rem] font-medium text-[#c2d5e8] leading-[1.3]">
+                {item.impactLine}
+              </div>
+            )}
+
+            {item.secondaryValue && (
+              <div className="text-[0.74rem] text-[#b4c9df] truncate">
+                <span className="text-[#86a0bc]">{item.secondaryLabel}: </span>
+                {item.secondaryValue}
+              </div>
+            )}
+
+            {item.prefixesSummary && (
+              <div className="font-mono-num text-[0.7rem] text-[#8ea8c4] truncate">
+                {item.prefixesSummary}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+interface QueueItem {
+  uid: number;
+  slide: SlideId;
+  page?: number;
+}
+
+type TransitionPhase = 'idle' | 'morphing' | 'shifting';
+
+const QUEUE_VISIBLE_COUNT = 6; // 1 active pill + 5 upcoming dots
+
+function pullNextSlide(
+  cursorRef: { current: number },
+  pendingAlertPagesRef: { current: number[] },
+  available: Set<SlideId>,
+  alertPageCount: number,
+  avoidImmediate?: { slide: SlideId; page?: number },
+): { slide: SlideId; page?: number } {
+  // Drain any remaining alert pages from a multi-page disruptions block first
+  while (pendingAlertPagesRef.current.length > 0) {
+    const nextPage = pendingAlertPagesRef.current.shift()!;
+    if (available.has('disruptions') && nextPage < alertPageCount) {
+      return { slide: 'disruptions', page: nextPage };
+    }
+  }
+
+  if (available.size <= 1) {
+    return { slide: 'states' };
+  }
+
+  for (let tries = 0; tries < WEIGHTED_PLAYLIST.length * 2; tries++) {
+    const candidate = WEIGHTED_PLAYLIST[cursorRef.current % WEIGHTED_PLAYLIST.length];
+    cursorRef.current = (cursorRef.current + 1) % WEIGHTED_PLAYLIST.length;
+    if (!available.has(candidate)) continue;
+    if (candidate === avoidImmediate?.slide) continue;
+    if (candidate === 'disruptions' && alertPageCount > 0) {
+      for (let p = 1; p < alertPageCount; p++) {
+        pendingAlertPagesRef.current.push(p);
+      }
+      return { slide: 'disruptions', page: 0 };
+    }
+    return { slide: candidate };
+  }
+
+  for (const id of available) {
+    if (id !== avoidImmediate?.slide) {
+      return id === 'disruptions' ? { slide: id, page: 0 } : { slide: id };
+    }
+  }
+  return { slide: 'states' };
+}
+
+function hasRpkiData(rpki: RpkiSnapshot): boolean {
+  return (
+    rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n ||
+    rpki.validIpv6 + rpki.invalidIpv6 + rpki.notFoundIpv6 > 0n
+  );
+}
+
+export function BroadcastDeck({ telemetry, advanceSignal = 0 }: BroadcastDeckProps) {
+  const {
+    connectionState,
+    rows,
+    loadingHistorical,
+    anomalies,
+    cloudflareOutages,
+    flappiestNetworks,
+    volatileCountries,
+    upstreamTransits,
+    maxPrependedPath,
+    largestOrgName,
+    largestOrgIpv4Count,
+    rpki,
+    lastAnomalyAddedAtMs,
+    flappiestChangedAtMs,
+  } = telemetry;
+
+  const activeCloudflare = useMemo(
+    () => cloudflareOutages.filter((o) => o.ongoing),
+    [cloudflareOutages],
+  );
+  const activeBgpAnomalies = useMemo(
+    () => anomalies.filter((a) => !a.resolved),
+    [anomalies],
+  );
+
+  const allActiveDisruptions = useMemo<DisruptionEntry[]>(() => {
+    return [
+      ...activeCloudflare.map((item) => ({ kind: 'cf' as const, item })),
+      ...activeBgpAnomalies.map((item) => ({ kind: 'bgp' as const, item })),
+    ];
+  }, [activeCloudflare, activeBgpAnomalies]);
+
+  const alertPageCount = Math.ceil(allActiveDisruptions.length / ALERTS_PER_PAGE);
+  const hasDisruptions = alertPageCount > 0;
+  const hasFlappiest = flappiestNetworks.length > 0;
+  const hasCountries = volatileCountries.length > 0;
+  const hasRpki = hasRpkiData(rpki);
+  const hasBackbone =
+    upstreamTransits.length > 0 ||
+    maxPrependedPath !== null ||
+    (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
+
+  const availableSet = useMemo(() => {
+    const s = new Set<SlideId>(['states']);
+    if (hasDisruptions) s.add('disruptions');
+    if (hasFlappiest) s.add('flappiest');
+    if (hasCountries) s.add('countries');
+    if (hasRpki) s.add('rpki');
+    if (hasBackbone) s.add('backbone');
+    return s;
+  }, [hasDisruptions, hasFlappiest, hasCountries, hasRpki, hasBackbone]);
+
+  const availableSetRef = useRef(availableSet);
+  availableSetRef.current = availableSet;
+  const alertPageCountRef = useRef(alertPageCount);
+  alertPageCountRef.current = alertPageCount;
+
+  const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
+  const uidCounterRef = useRef(1);
+  const scheduleCursorRef = useRef(1);
+  const pendingAlertPagesRef = useRef<number[]>([]);
+  const lastHandledAlertRef = useRef(0);
+  const phaseTimersRef = useRef<number[]>([]);
+
+  const makeItem = useCallback((slide: SlideId, page?: number): QueueItem => {
+    const uid = uidCounterRef.current++;
+    return page !== undefined ? { uid, slide, page } : { uid, slide };
+  }, []);
+
+  const [queue, setQueue] = useState<QueueItem[]>(() => {
+    const firstSlide = pinnedSlide ?? (hasDisruptions ? 'disruptions' : 'states');
+    const firstItem: QueueItem =
+      firstSlide === 'disruptions'
+        ? { uid: uidCounterRef.current++, slide: firstSlide, page: 0 }
+        : { uid: uidCounterRef.current++, slide: firstSlide };
+    const items: QueueItem[] = [firstItem];
+    if (firstSlide === 'disruptions' && alertPageCount > 1) {
+      for (let p = 1; p < alertPageCount; p++) {
+        pendingAlertPagesRef.current.push(p);
+      }
+    }
+    if (availableSet.size > 1 || alertPageCount > 1) {
+      let prev: { slide: SlideId; page?: number } = firstItem;
+      for (let i = 1; i < QUEUE_VISIBLE_COUNT; i++) {
+        const next = pullNextSlide(
+          scheduleCursorRef,
+          pendingAlertPagesRef,
+          availableSet,
+          alertPageCount,
+          prev,
+        );
+        items.push(
+          next.page !== undefined
+            ? { uid: uidCounterRef.current++, slide: next.slide, page: next.page }
+            : { uid: uidCounterRef.current++, slide: next.slide },
+        );
+        prev = next;
+      }
+    }
+    return items;
+  });
+
+  const [phase, setPhase] = useState<TransitionPhase>('idle');
+  const phaseRef = useRef<TransitionPhase>('idle');
+  phaseRef.current = phase;
+  const [contentFading, setContentFading] = useState(false);
+  const [slideEpoch, setSlideEpoch] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const lastAdvanceSignalRef = useRef(advanceSignal);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Clear transition timers on unmount
+  useEffect(() => {
+    return () => {
+      for (const id of phaseTimersRef.current) window.clearTimeout(id);
+      phaseTimersRef.current = [];
+    };
+  }, []);
+
+  // Keep upcoming schedule queue dynamically synced when alerts/pages change or data warms up
+  useEffect(() => {
+    if (phase !== 'idle') return;
+    setQueue((prev) => {
+      const current = prev[0];
+      const currentValid =
+        current &&
+        availableSet.has(current.slide) &&
+        (current.slide !== 'disruptions' || (current.page ?? 0) < alertPageCount);
+      const head: QueueItem =
+        pinnedSlide && availableSet.has(pinnedSlide)
+          ? current?.slide === pinnedSlide
+            ? current
+            : makeItem(pinnedSlide, pinnedSlide === 'disruptions' ? 0 : undefined)
+          : currentValid
+            ? current
+            : makeItem(
+                hasDisruptions ? 'disruptions' : 'states',
+                hasDisruptions ? 0 : undefined,
+              );
+
+      if (availableSet.size <= 1 && alertPageCount <= 1) {
+        return prev.length === 1 && prev[0].uid === head.uid ? prev : [head];
+      }
+
+      // Prune stale slides and out-of-range disruption pages
+      const existingUpcoming = prev.slice(1).filter((item) => {
+        if (!availableSet.has(item.slide)) return false;
+        if (item.slide === 'disruptions' && (item.page ?? 0) >= alertPageCount) return false;
+        return true;
+      });
+
+      // Check if an existing disruption block is missing newly added pages or if alerts just appeared
+      const hasAnyDisruption =
+        head.slide === 'disruptions' ||
+        existingUpcoming.some((item) => item.slide === 'disruptions');
+      const existingDisruptionPages = new Set(
+        [head, ...existingUpcoming]
+          .filter((item) => item.slide === 'disruptions')
+          .map((item) => item.page ?? 0),
+      );
+      const missingAlertPages =
+        hasDisruptions &&
+        (!hasAnyDisruption || existingDisruptionPages.size < Math.min(alertPageCount, QUEUE_VISIBLE_COUNT));
+
+      const nextQueue: QueueItem[] = [head];
+      let prevEntry: { slide: SlideId; page?: number } = head;
+
+      if (!missingAlertPages) {
+        for (const item of existingUpcoming) {
+          if (nextQueue.length >= QUEUE_VISIBLE_COUNT) break;
+          if (item.slide === prevEntry.slide && item.slide !== 'disruptions') continue;
+          if (
+            item.slide === 'disruptions' &&
+            prevEntry.slide === 'disruptions' &&
+            (item.page ?? 0) === (prevEntry.page ?? 0)
+          ) {
+            continue;
+          }
+          nextQueue.push(item);
+          prevEntry = item;
+        }
+      } else {
+        // Rebuild upcoming slots cleanly so all active alert pages appear consecutively
+        pendingAlertPagesRef.current = [];
+        if (head.slide === 'disruptions') {
+          const startPage = (head.page ?? 0) + 1;
+          for (let p = startPage; p < alertPageCount; p++) {
+            pendingAlertPagesRef.current.push(p);
+          }
+        } else {
+          // Ensure the next disruption block starts at page 0 right away
+          scheduleCursorRef.current = 1;
+        }
+      }
+
+      while (nextQueue.length < QUEUE_VISIBLE_COUNT) {
+        const next = pullNextSlide(
+          scheduleCursorRef,
+          pendingAlertPagesRef,
+          availableSet,
+          alertPageCount,
+          prevEntry,
+        );
+        nextQueue.push(makeItem(next.slide, next.page));
+        prevEntry = next;
+      }
+
+      if (
+        nextQueue.length === prev.length &&
+        nextQueue.every(
+          (item, idx) => item.uid === prev[idx]?.uid && item.page === prev[idx]?.page,
+        )
+      ) {
+        return prev;
+      }
+      return nextQueue;
+    });
+  }, [availableSet, hasDisruptions, alertPageCount, phase, pinnedSlide, makeItem]);
+
+  const startTransition = useCallback(
+    (forceNextSlide?: SlideId) => {
+      if (availableSetRef.current.size <= 1 && alertPageCountRef.current <= 1) return;
+      for (const id of phaseTimersRef.current) window.clearTimeout(id);
+      phaseTimersRef.current = [];
+
+      // Phase A (morphing): old pill shrinks to circle, next dot grows to pill, entering dot queued on right at width 0
+      const wasMidTransition = phaseRef.current !== 'idle';
+      setQueue((prev) => {
+        const base = wasMidTransition && prev.length > 1 ? prev.slice(1) : prev;
+        if (base.length < 2) return base;
+        const nextQueue = [...base];
+        if (forceNextSlide === 'disruptions' && alertPageCountRef.current > 0) {
+          if (nextQueue[1].slide !== 'disruptions') {
+            const pagesToInsert: QueueItem[] = [];
+            for (let p = 0; p < alertPageCountRef.current; p++) {
+              pagesToInsert.push(makeItem('disruptions', p));
+            }
+            nextQueue.splice(1, 0, ...pagesToInsert);
+            return nextQueue.slice(0, QUEUE_VISIBLE_COUNT + 1);
+          }
+        } else if (forceNextSlide && nextQueue[1].slide !== forceNextSlide) {
+          nextQueue.splice(1, 0, makeItem(forceNextSlide));
+          return nextQueue.slice(0, QUEUE_VISIBLE_COUNT + 1);
+        }
+        const tail = nextQueue[nextQueue.length - 1];
+        const incoming = pullNextSlide(
+          scheduleCursorRef,
+          pendingAlertPagesRef,
+          availableSetRef.current,
+          alertPageCountRef.current,
+          tail,
+        );
+        return [...nextQueue, makeItem(incoming.slide, incoming.page)];
+      });
+      phaseRef.current = 'morphing';
+      setPhase('morphing');
+      setContentFading(true);
+
+      // Phase B (shifting): swap content + fade back in, collapse old circle on left & expand new dot on right
+      const tShift = window.setTimeout(() => {
+        phaseRef.current = 'shifting';
+        setPhase('shifting');
+        setContentFading(false);
+      }, 320);
+
+      // Phase C (commit): drop exited item from front and begin filling the new active pill
+      const tCommit = window.setTimeout(() => {
+        setQueue((prev) => (prev.length > 1 ? prev.slice(1) : prev));
+        phaseRef.current = 'idle';
+        setPhase('idle');
+        setSlideEpoch((n) => n + 1);
+      }, 640);
+
+      phaseTimersRef.current = [tShift, tCommit];
+    },
+    [makeItem],
+  );
+
+  // Active slide + page for content display: swaps to queue[1] at the start of Phase B ('shifting')
+  const displayedItem: QueueItem | undefined =
+    phase === 'shifting' && queue[1] ? queue[1] : queue[0];
+  const displayedSlide: SlideId =
+    pinnedSlide && availableSet.has(pinnedSlide)
+      ? pinnedSlide
+      : (displayedItem?.slide ?? 'states');
+  const displayedAlertPage =
+    displayedSlide === 'disruptions'
+      ? Math.min(displayedItem?.page ?? 0, Math.max(0, alertPageCount - 1))
+      : 0;
+  const displayedDisruptionSlice = allActiveDisruptions.slice(
+    displayedAlertPage * ALERTS_PER_PAGE,
+    (displayedAlertPage + 1) * ALERTS_PER_PAGE,
+  );
+
+  const isDemo = connectionState === 'demo';
+  const activeDurationMs = isDemo
+    ? Math.max(15_000, Math.round(SLIDE_META[displayedSlide].liveDurationMs * 0.7))
+    : SLIDE_META[displayedSlide].liveDurationMs;
+
+  // Manual immediate panel switch via the 'n' hotkey
+  useEffect(() => {
+    if (advanceSignal === lastAdvanceSignalRef.current) return;
+    lastAdvanceSignalRef.current = advanceSignal;
+    setPinnedSlide(null);
+    startTransition();
+  }, [advanceSignal, startTransition]);
+
+  // Smoothly transition to Disruptions when a brand-new live BGP alert arrives
+  useEffect(() => {
+    if (pinnedSlide || !hasDisruptions || phase !== 'idle') return;
+    if (lastAnomalyAddedAtMs <= 0 || lastAnomalyAddedAtMs <= lastHandledAlertRef.current) return;
+    lastHandledAlertRef.current = lastAnomalyAddedAtMs;
+    if (queue[0]?.slide !== 'disruptions') {
+      startTransition('disruptions');
+    }
+  }, [pinnedSlide, hasDisruptions, lastAnomalyAddedAtMs, phase, queue, startTransition]);
+
+  // Steady-state slide timer: fires right as the active pill's progress fill reaches the end
+  useEffect(() => {
+    if (pinnedSlide || phase !== 'idle' || queue.length <= 1) return;
+
+    const priorityHoldMs = isDemo ? 12_000 : 20_000;
+    const timer = window.setTimeout(() => {
+      if (
+        hasDisruptions &&
+        queue[0]?.slide === 'disruptions' &&
+        lastAnomalyAddedAtMs > 0 &&
+        Date.now() - lastAnomalyAddedAtMs < priorityHoldMs
+      ) {
+        setSlideEpoch((n) => n + 1);
+        return;
+      }
+      startTransition();
+    }, activeDurationMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    pinnedSlide,
+    phase,
+    queue.length,
+    activeDurationMs,
+    slideEpoch,
+    hasDisruptions,
+    lastAnomalyAddedAtMs,
+    isDemo,
+    startTransition,
+  ]);
+
+  const meta = SLIDE_META[displayedSlide];
+  const isFlappyAnimating =
+    displayedSlide === 'flappiest' &&
+    flappiestChangedAtMs > 0 &&
+    nowMs - flappiestChangedAtMs < 3000;
+
+  const maxRate = Math.max(1, ...rows.map((r) => r.rate));
+  const leftStateRows = rows.filter((r) => LEFT_STATE_TYPES.has(r.type));
+  const rightStateRows = rows.filter((r) => !LEFT_STATE_TYPES.has(r.type));
+
+  const topCountries = volatileCountries.slice(0, 4);
+  const maxCountryPct = Math.max(0.05, ...topCountries.map((c) => c.percentage));
+
+  const hasV4Rpki = rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n;
+  const hasV6Rpki = rpki.validIpv6 + rpki.invalidIpv6 + rpki.notFoundIpv6 > 0n;
+
+  return (
+    <section className="hud-panel rounded-[0.55rem] h-[8.1rem] w-full grid grid-cols-[23.5rem_1fr] overflow-hidden">
+      {/* Left Fixed Rail: Live Feed Status & Scale */}
+      <FeedStatusRail telemetry={telemetry} />
+
+      {/* Right Rotating Stage: Plain-English Context + Wide Live Data */}
+      <div className="relative min-w-0 h-full overflow-hidden">
+        <div className="grid grid-cols-[21.5rem_1fr] h-full px-[1.15rem] py-[0.62rem] gap-[1.15rem]">
+          {/* Context Column */}
+          <div className="border-r hud-divider pr-[1.1rem] flex flex-col justify-between min-w-0">
+            <div className="flex items-center justify-between gap-[0.5rem]">
+              {/* Title fades cleanly on slide swap while dots stay persistently visible */}
+              <div
+                className="flex items-center gap-[0.48rem] min-w-0 transition-opacity duration-250"
+                style={{ opacity: contentFading ? 0 : 1 }}
+              >
+                <span
+                  className="inline-block w-[0.48rem] h-[0.48rem] rounded-full shrink-0"
+                  style={{
+                    backgroundColor: meta.dot,
+                    boxShadow: `0 0 8px ${meta.dot}`,
+                  }}
+                />
+                <h2 className="font-display font-bold tracking-[0.06em] text-[1.06rem] uppercase text-[#f4f8fd] leading-none truncate">
+                  {meta.title}
+                </h2>
+                {displayedSlide === 'states' && loadingHistorical && (
+                  <span className="font-mono-num text-[0.62rem] font-semibold tracking-[0.06em] text-[#d6b3ff] shrink-0">
+                    SYNCING
+                  </span>
+                )}
+              </div>
+
+              {/* Persistent Schedule & Progress Dots (morph old->dot, dot->pill, then shift left) */}
+              {queue.length > 1 && (
+                <div className="flex items-center shrink-0 h-[0.55rem]" aria-hidden="true">
+                  {queue.map((item, idx) => {
+                    const color = SLIDE_META[item.slide].dot;
+                    const isExiting = phase === 'shifting' && idx === 0;
+                    const isEnteringHidden = phase === 'morphing' && idx === queue.length - 1;
+                    const isPill =
+                      (phase === 'idle' && idx === 0) ||
+                      ((phase === 'morphing' || phase === 'shifting') && idx === 1);
+                    const isLastVisible =
+                      phase === 'morphing' ? idx === queue.length - 2 : idx === queue.length - 1;
+
+                    const visualOffset =
+                      phase === 'idle' ? idx : Math.max(0, idx - 1);
+                    const dotOpacity =
+                      isExiting || isEnteringHidden
+                        ? 0
+                        : isPill
+                          ? 1
+                          : Math.max(0.4, 0.92 - Math.max(0, visualOffset - 1) * 0.12);
+
+                    const width =
+                      isExiting || isEnteringHidden
+                        ? '0rem'
+                        : isPill
+                          ? '2.3rem'
+                          : '0.34rem';
+                    const marginRight =
+                      isExiting || isEnteringHidden || isLastVisible
+                        ? '0rem'
+                        : isPill
+                          ? '0.32rem'
+                          : '0.28rem';
+                    const scale = isExiting || isEnteringHidden ? 0.35 : 1;
+
+                    // Inner progress fill behavior:
+                    // - idle active pill: smooth left-to-right sweep over activeDurationMs
+                    // - old shrinking pill (idx 0 during morphing/shifting): solid full color
+                    // - new growing pill (idx 1 during morphing/shifting): empty tinted track ready to fill
+                    // - upcoming dots: solid full color
+                    const isIdleFillingPill = phase === 'idle' && idx === 0 && !pinnedSlide;
+                    const isGrowingEmptyPill =
+                      (phase === 'morphing' || phase === 'shifting') && idx === 1;
+
+                    return (
+                      <span
+                        key={item.uid}
+                        className="relative block h-[0.34rem] rounded-full overflow-hidden shrink-0"
+                        style={{
+                          width,
+                          marginRight,
+                          opacity: dotOpacity,
+                          transform: `scale(${scale})`,
+                          backgroundColor: isPill ? `${color}30` : color,
+                          transition:
+                            'width 300ms cubic-bezier(0.22, 1, 0.36, 1), margin-right 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease, transform 300ms cubic-bezier(0.22, 1, 0.36, 1), background-color 260ms ease',
+                        }}
+                      >
+                        {isIdleFillingPill ? (
+                          <span
+                            key={`fill-${item.uid}-${slideEpoch}`}
+                            className="block h-full w-full origin-left rounded-full animate-pill-progress"
+                            style={{
+                              backgroundColor: color,
+                              boxShadow: `0 0 6px ${color}`,
+                              animationDuration: `${activeDurationMs}ms`,
+                            }}
+                          />
+                        ) : isGrowingEmptyPill ? (
+                          <span
+                            className="block h-full w-full origin-left rounded-full"
+                            style={{
+                              backgroundColor: color,
+                              transform: 'scaleX(0)',
+                            }}
+                          />
+                        ) : (
+                          <span
+                            className="block h-full w-full rounded-full"
+                            style={{
+                              backgroundColor: color,
+                              boxShadow: isPill ? `0 0 6px ${color}` : undefined,
+                            }}
+                          />
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <p
+              className="text-[0.78rem] leading-[1.32] text-[#c2d6ea] transition-opacity duration-250"
+              style={{ opacity: contentFading ? 0 : 1 }}
+            >
+              {meta.explainer}
+            </p>
+
+            <div
+              className="font-mono-num text-[0.64rem] font-semibold tracking-[0.05em] uppercase text-[#8ba6c4] truncate transition-opacity duration-250"
+              style={{ opacity: contentFading ? 0 : 1 }}
+            >
+              {displayedSlide === 'disruptions' && alertPageCount > 1
+                ? `Ongoing incidents · ${displayedAlertPage * ALERTS_PER_PAGE + 1}-${Math.min((displayedAlertPage + 1) * ALERTS_PER_PAGE, allActiveDisruptions.length)} of ${allActiveDisruptions.length}`
+                : meta.cue}
+            </div>
+          </div>
+
+          {/* Wide Data Column */}
+          <div
+            className="min-w-0 flex flex-col justify-center overflow-hidden transition-opacity duration-250"
+            style={{ opacity: contentFading ? 0 : 1 }}
+          >
+            {displayedSlide === 'disruptions' && (
+              <ActiveDisruptionColumns
+                entries={displayedDisruptionSlice}
+                nowMs={nowMs}
+              />
+            )}
+
+            {displayedSlide === 'states' && (
+              <div className="grid grid-cols-2 gap-x-[1.35rem] items-start">
+                <StateBreakdownColumn rows={leftStateRows} maxRate={maxRate} />
+                <StateBreakdownColumn rows={rightStateRows} maxRate={maxRate} />
+              </div>
+            )}
+
+            {displayedSlide === 'flappiest' &&
+              (isFlappyAnimating ? (
+                <div className="h-full flex items-center justify-center gap-[0.85rem]">
+                  <img
+                    src="/assets/flappy.png"
+                    alt="New flappiest network leader"
+                    className="w-[3.2rem] h-auto animate-flappy-hop drop-shadow-[0_0_12px_rgba(255,160,51,0.5)]"
+                  />
+                  <span className="font-mono-num text-[0.88rem] font-bold text-[#ffca7a] tracking-[0.06em]">
+                    NEW #1 FLAPPIEST NETWORK · AS{flappiestNetworks[0]?.asn}
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-x-[1.5rem] gap-y-[0.55rem]">
+                  {flappiestNetworks.slice(0, 4).map((net, idx) => (
+                    <div
+                      key={`${net.asn}-${net.prefix}-${idx}`}
+                      className="flex flex-col gap-[0.12rem] min-w-0"
+                    >
+                      <div className="flex items-baseline justify-between gap-[0.5rem]">
+                        <span className="font-mono-num text-[0.82rem] font-bold text-[#f4f8fd] truncate">
+                          <span className="text-[#8ea8c4] mr-[0.35rem]">{idx + 1}.</span>
+                          {net.prefix || `AS${net.asn}`}
+                        </span>
+                        <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0">
+                          {formatShortNumber(net.flapCount)} flaps
+                          {net.eventRate >= 0.05 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
+                        </span>
+                      </div>
+                      <div className="text-[0.76rem] text-[#b4c9df] pl-[1.15rem] truncate">
+                        {net.networkName && net.networkName !== `AS${net.asn}`
+                          ? `${net.networkName} (AS${net.asn})`
+                          : `AS${net.asn}`}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+
+            {displayedSlide === 'countries' && (
+              <div className="grid grid-cols-2 gap-x-[1.6rem] gap-y-[0.7rem]">
+                {topCountries.map((c) => {
+                  const pct = Math.max(0, Math.min(100, c.percentage));
+                  const barWidth = Math.max(8, Math.min(100, (pct / maxCountryPct) * 100));
+                  const barGradient =
+                    pct >= 50
+                      ? 'linear-gradient(90deg, #d91e3a 0%, #ff5c6c 100%)'
+                      : pct >= 20
+                        ? 'linear-gradient(90deg, #e05a14 0%, #ff9933 100%)'
+                        : 'linear-gradient(90deg, #c98218 0%, #ffca57 100%)';
+                  const valueColor =
+                    pct >= 50 ? '#ff7a88' : pct >= 20 ? '#ffad5c' : '#ffd57a';
+                  return (
+                    <div key={c.countryCode} className="space-y-[0.24rem] min-w-0">
+                      <div className="flex items-baseline justify-between gap-[0.5rem] text-[0.82rem]">
+                        <span className="text-[#f4f8fd] font-semibold truncate">
+                          {countryNameFromCode(c.countryCode)}
+                          <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] ml-[0.35rem]">
+                            {c.countryCode}
+                          </span>
+                        </span>
+                        <span
+                          className="font-mono-num text-[0.78rem] font-semibold shrink-0"
+                          style={{ color: valueColor }}
+                        >
+                          {formatShortNumber(c.eventCount)} · {pct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="h-[0.36rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-[width] duration-700"
+                          style={{ width: `${barWidth}%`, background: barGradient }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {displayedSlide === 'rpki' && (
+              <div
+                className={`grid ${hasV4Rpki && hasV6Rpki ? 'grid-cols-2' : 'grid-cols-1'} gap-x-[1.75rem] items-center`}
+              >
+                {hasV4Rpki && (
+                  <RpkiColumnMeter
+                    protocol="IPv4"
+                    valid={rpki.validIpv4}
+                    invalid={rpki.invalidIpv4}
+                    notFound={rpki.notFoundIpv4}
+                  />
+                )}
+                {hasV6Rpki && (
+                  <RpkiColumnMeter
+                    protocol="IPv6"
+                    valid={rpki.validIpv6}
+                    invalid={rpki.invalidIpv6}
+                    notFound={rpki.notFoundIpv6}
+                  />
+                )}
+              </div>
+            )}
+
+            {displayedSlide === 'backbone' && (
+              <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center">
+                <div className="pr-[1.2rem] flex flex-col gap-[0.32rem] min-w-0">
+                  <div className="font-mono-num text-[0.64rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase">
+                    Top Upstream Transits
+                  </div>
+                  {upstreamTransits.slice(0, 3).map((t) => {
+                    const maxTransitPct = Math.max(1, upstreamTransits[0]?.percentage ?? 1);
+                    const barWidth = Math.max(
+                      10,
+                      Math.min(100, (t.percentage / maxTransitPct) * 100),
+                    );
+                    return (
+                      <div key={t.asn} className="space-y-[0.12rem] min-w-0">
+                        <div className="flex items-baseline justify-between gap-[0.45rem] text-[0.78rem]">
+                          <span className="text-[#f4f8fd] font-semibold truncate">
+                            {t.asName || `AS${t.asn}`}
+                            <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem]">
+                              AS{t.asn}
+                            </span>
+                          </span>
+                          <span className="font-mono-num text-[0.74rem] font-semibold text-[#d4a6ff] shrink-0">
+                            {t.percentage.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="h-[0.24rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-[width] duration-700"
+                            style={{
+                              width: `${barWidth}%`,
+                              background: 'linear-gradient(90deg, #8b4dff 0%, #cfa0ff 100%)',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="pl-[1.2rem] flex flex-col justify-center gap-[0.55rem] min-w-0">
+                  {maxPrependedPath && (
+                    <div className="min-w-0">
+                      <div className="flex items-baseline justify-between gap-[0.45rem]">
+                        <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                          Longest AS-Path Prepend
+                        </span>
+                        <span className="font-mono-num text-[0.72rem] font-bold text-[#ffda85] shrink-0">
+                          {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
+                        </span>
+                      </div>
+                      <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.1rem]">
+                        AS{maxPrependedPath.asn}
+                        {maxPrependedPath.asName ? ` ${maxPrependedPath.asName}` : ''} ·{' '}
+                        <span className="font-mono-num text-[#9edfff]">
+                          {maxPrependedPath.prefix}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {largestOrgName && largestOrgIpv4Count > 0n && (
+                    <div className="min-w-0">
+                      <div className="flex items-baseline justify-between gap-[0.45rem]">
+                        <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                          Largest IPv4 Holder
+                        </span>
+                        <span className="font-mono-num text-[0.72rem] font-bold text-[#6ce0ff] shrink-0">
+                          {formatShortNumber(largestOrgIpv4Count)} IPs
+                        </span>
+                      </div>
+                      <div className="text-[0.78rem] text-[#eef5fd] font-medium truncate mt-[0.1rem]">
+                        {largestOrgName}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
