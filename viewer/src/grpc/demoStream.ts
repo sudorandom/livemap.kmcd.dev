@@ -10,6 +10,7 @@ import {
   mergeAnomaly,
   type CountryNetworkStatItem,
   type CriticalAnomalyItem,
+  type PeeringHubItem,
   type TelemetrySnapshot,
 } from './liveMapClient';
 
@@ -266,6 +267,22 @@ const DEMO_COUNTRY_NETWORK_STATS: CountryNetworkStatItem[] = DEMO_COUNTRY_SPECS.
  * Offline simulation generator for visually tuning the 4K broadcast display
  * without requiring a live RIS Live / RouteViews collector.
  */
+const DEMO_PEERING_HUBS: PeeringHubItem[] = [
+  { city: 'New York', country: 'US', region: 'North America', lat: 40.6943, lon: -73.9249, capacityTbps: 49.8, memberCount: 279, facilityCount: 109 },
+  { city: 'Cupertino', country: 'US', region: 'North America', lat: 37.3168, lon: -122.0466, capacityTbps: 42.8, memberCount: 83, facilityCount: 71 },
+  { city: 'São Paulo', country: 'BR', region: 'South America', lat: -23.55, lon: -46.6333, capacityTbps: 203.1, memberCount: 77, facilityCount: 82 },
+  { city: 'Fortaleza', country: 'BR', region: 'South America', lat: -3.7275, lon: -38.5275, capacityTbps: 42.4, memberCount: 23, facilityCount: 16 },
+  { city: 'Amsterdam', country: 'NL', region: 'Europe', lat: 52.3728, lon: 4.8936, capacityTbps: 367.3, memberCount: 191, facilityCount: 95 },
+  { city: 'Moscow', country: 'RU', region: 'Europe', lat: 55.7558, lon: 37.6172, capacityTbps: 35.7, memberCount: 105, facilityCount: 48 },
+  { city: 'Johannesburg', country: 'ZA', region: 'Africa', lat: -26.0936, lon: 28.0064, capacityTbps: 39.7, memberCount: 43, facilityCount: 12 },
+  { city: 'Lagos', country: 'NG', region: 'Africa', lat: 6.455, lon: 3.3841, capacityTbps: 9.2, memberCount: 40, facilityCount: 12 },
+  { city: 'Tokyo', country: 'JP', region: 'Asia', lat: 35.6581, lon: 139.7514, capacityTbps: 109.2, memberCount: 117, facilityCount: 59 },
+  { city: 'Singapore', country: 'SG', region: 'Asia', lat: 1.3, lon: 103.8, capacityTbps: 119.2, memberCount: 50, facilityCount: 51 },
+  { city: 'Hong Kong', country: 'HK', region: 'Asia', lat: 22.3, lon: 114.2, capacityTbps: 76.5, memberCount: 180, facilityCount: 55 },
+  { city: 'New Delhi', country: 'IN', region: 'Asia', lat: 28.6139, lon: 77.2089, capacityTbps: 16.5, memberCount: 142, facilityCount: 16 },
+  { city: 'Sydney', country: 'AU', region: 'Oceania', lat: -33.8678, lon: 151.21, capacityTbps: 35.2, memberCount: 18, facilityCount: 15 },
+];
+
 export class DemoStreamRunner {
   private readonly pulseBuffer: PulseSmoothingBuffer;
   private readonly onUpdate: (updater: (prev: TelemetrySnapshot) => TelemetrySnapshot) => void;
@@ -610,6 +627,7 @@ export class DemoStreamRunner {
           { countryCode: 'JP', eventCount: 92, percentage: 0.5 },
         ],
         countryNetworkStats: DEMO_COUNTRY_NETWORK_STATS,
+        peeringHubs: DEMO_PEERING_HUBS,
         upstreamTransits: [
           { asn: 3356, asName: 'LEVEL3 / LUMEN', routeCount: 412_000, percentage: 18.4 },
           { asn: 174, asName: 'COGENT-174', routeCount: 368_000, percentage: 14.9 },

@@ -4,7 +4,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use log::{info, warn};
 use parking_lot::RwLock;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +19,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const CACHE_FILENAME: &str = "city-ips.png";
 const PEERING_CACHE_FILENAME: &str = "peering-cities.png";
+const PEERING_HUBS_FILENAME: &str = "peering-hubs.json";
 
 const TILE_BANDS: [&str; 4] = ["S2", "S1", "N1", "N2"];
 const TILE_COLS: [&str; 4] = ["W2", "W1", "E0", "E1"];
@@ -27,6 +28,7 @@ const TILE_COLS: [&str; 4] = ["W2", "W1", "E0", "E1"];
 pub struct CityIpsCache {
     png: Arc<RwLock<Option<Bytes>>>,
     peering_png: Arc<RwLock<Option<Bytes>>>,
+    peering_hubs: Arc<RwLock<Vec<PeeringHubLabel>>>,
 }
 
 impl CityIpsCache {
@@ -49,6 +51,14 @@ impl CityIpsCache {
     pub fn set_peering_png(&self, data: Bytes) {
         *self.peering_png.write() = Some(data);
     }
+
+    pub fn get_peering_hubs(&self) -> Vec<PeeringHubLabel> {
+        self.peering_hubs.read().clone()
+    }
+
+    pub fn set_peering_hubs(&self, hubs: Vec<PeeringHubLabel>) {
+        *self.peering_hubs.write() = hubs;
+    }
 }
 
 #[derive(Deserialize)]
@@ -67,6 +77,12 @@ struct RawCityRecord {
 
 #[derive(Deserialize)]
 struct RawPeeringCityRecord {
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    region: String,
     coordinates: Option<[f64; 2]>,
     #[serde(default)]
     member_count: f64,
@@ -74,6 +90,19 @@ struct RawPeeringCityRecord {
     physical_capacity_tbps: f64,
     #[serde(default)]
     facility_count: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeeringHubLabel {
+    pub city: String,
+    pub country: String,
+    pub region: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub capacity_tbps: f64,
+    pub member_count: u32,
+    pub facility_count: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -103,11 +132,29 @@ fn load_cached_png(path: &Path) -> Option<(Bytes, Duration)> {
     Some((Bytes::from(data), age))
 }
 
-fn save_cached_png(path: &Path, data: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("png.tmp");
-    std::fs::write(&tmp, data).with_context(|| format!("write temp city PNG {:?}", tmp))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("rename city PNG {:?}", path))?;
+fn load_cached_hubs(path: &Path) -> Option<(Vec<PeeringHubLabel>, Duration)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let age = SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or(Duration::ZERO);
+    let data = std::fs::read(path).ok()?;
+    let hubs: Vec<PeeringHubLabel> = serde_json::from_slice(&data).ok()?;
+    if hubs.is_empty() {
+        return None;
+    }
+    Some((hubs, age))
+}
+
+fn save_cached_file(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data).with_context(|| format!("write temp cache file {:?}", tmp))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("rename cache file {:?}", path))?;
     Ok(())
+}
+
+fn save_cached_png(path: &Path, data: &[u8]) -> Result<()> {
+    save_cached_file(path, data)
 }
 
 async fn fetch_all_cities(client: &reqwest::Client) -> Result<(Vec<CityIpPoint>, u64, u32)> {
@@ -290,10 +337,89 @@ pub fn rasterize_cities_png(cities: &[CityIpPoint], max_ips: u64) -> Result<Vec<
     encode_rgb_png(w, h, &core_buf, &hub_buf)
 }
 
+fn display_hub_city(city: &str, country: &str) -> String {
+    match (city, country) {
+        ("Minato", "JP") => "Tokyo".to_string(),
+        ("Randburg", "ZA") => "Johannesburg".to_string(),
+        _ => city.to_string(),
+    }
+}
+
+fn select_regional_peering_hubs(records: &[RawPeeringCityRecord]) -> Vec<PeeringHubLabel> {
+    const REGION_QUOTAS: [(&str, usize); 6] = [
+        ("North America", 2),
+        ("South America", 2),
+        ("Europe", 2),
+        ("Africa", 2),
+        ("Asia", 4),
+        ("Oceania", 1),
+    ];
+
+    let mut picked: Vec<(PeeringHubLabel, f64)> = Vec::new();
+    for (region_name, quota) in REGION_QUOTAS {
+        let mut candidates: Vec<(PeeringHubLabel, f64)> = records
+            .iter()
+            .filter(|r| r.region == region_name && !r.city.is_empty())
+            .filter_map(|r| {
+                let [lon, lat] = r.coordinates?;
+                if !lon.is_finite()
+                    || !lat.is_finite()
+                    || !(-180.0..=180.0).contains(&lon)
+                    || !(-85.0..=85.0).contains(&lat)
+                {
+                    return None;
+                }
+                let cap = r.physical_capacity_tbps.max(0.0);
+                let members = r.member_count.max(0.0);
+                let fac = r.facility_count.max(0.0);
+                let score = members + cap * 3.5 + fac * 1.5;
+                if score <= 0.0 {
+                    return None;
+                }
+                Some((
+                    PeeringHubLabel {
+                        city: display_hub_city(&r.city, &r.country),
+                        country: r.country.clone(),
+                        region: r.region.clone(),
+                        lat,
+                        lon,
+                        capacity_tbps: (cap * 10.0).round() / 10.0,
+                        member_count: members.round() as u32,
+                        facility_count: fac.round() as u32,
+                    },
+                    score,
+                ))
+            })
+            .collect();
+
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut region_count = 0usize;
+        for (cand, score) in candidates {
+            if region_count >= quota {
+                break;
+            }
+            let cos_lat = cand.lat.to_radians().cos().abs().max(0.25);
+            let too_close = picked.iter().any(|(existing, _)| {
+                let dx = (existing.lon - cand.lon) * cos_lat;
+                let dy = existing.lat - cand.lat;
+                dx.hypot(dy) < 16.0
+            });
+            if too_close {
+                continue;
+            }
+            picked.push((cand, score));
+            region_count += 1;
+        }
+    }
+
+    picked.into_iter().map(|(hub, _)| hub).collect()
+}
+
 async fn fetch_peering_cities(
     client: &reqwest::Client,
     year: u32,
-) -> Result<(Vec<PeeringCityPoint>, f64)> {
+) -> Result<(Vec<PeeringCityPoint>, f64, Vec<PeeringHubLabel>)> {
     let url = format!("{TILE_BASE_URL}/{year}.json");
     let resp = client
         .get(&url)
@@ -305,6 +431,8 @@ async fn fetch_peering_cities(
     let bytes = resp.bytes().await.with_context(|| format!("read {url}"))?;
     let records: Vec<RawPeeringCityRecord> =
         serde_json::from_slice(&bytes).with_context(|| format!("parse {url}"))?;
+
+    let hubs = select_regional_peering_hubs(&records);
 
     let mut points = Vec::with_capacity(records.len());
     let mut max_score = 100.0_f64;
@@ -330,7 +458,7 @@ async fn fetch_peering_cities(
         }
         points.push(PeeringCityPoint { lon, lat, score });
     }
-    Ok((points, max_score))
+    Ok((points, max_score, hubs))
 }
 
 /// Rasterize map.kmcd.dev peering cities onto a 4096x2048 equirectangular RGB PNG.
@@ -481,6 +609,7 @@ fn encode_rgb_png(w: usize, h: usize, r_buf: &[f32], g_buf: &[f32]) -> Result<Ve
 pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
     let cache_path: PathBuf = Path::new(&db_dir).join(CACHE_FILENAME);
     let peering_cache_path: PathBuf = Path::new(&db_dir).join(PEERING_CACHE_FILENAME);
+    let hubs_cache_path: PathBuf = Path::new(&db_dir).join(PEERING_HUBS_FILENAME);
 
     let mut min_remaining: Option<Duration> = None;
     if let Some((png_bytes, age)) = load_cached_png(&cache_path) {
@@ -501,6 +630,16 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
             peering_cache_path
         );
         cache.set_peering_png(png_bytes);
+        let rem = REFRESH_INTERVAL.saturating_sub(age);
+        min_remaining = Some(match min_remaining {
+            Some(prev) => prev.min(rem),
+            None => rem,
+        });
+    } else {
+        min_remaining = None;
+    }
+    if let Some((hubs, age)) = load_cached_hubs(&hubs_cache_path) {
+        cache.set_peering_hubs(hubs);
         let rem = REFRESH_INTERVAL.saturating_sub(age);
         min_remaining = Some(match min_remaining {
             Some(prev) => prev.min(rem),
@@ -537,20 +676,24 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
 
                     let raster_res = tokio::task::spawn_blocking(move || {
                         let city_png = rasterize_cities_png(&cities, max_ips)?;
-                        let peering_png = match peering_res {
-                            Ok((peering_pts, max_score)) => Some((
-                                peering_pts.len(),
-                                rasterize_peering_cities_png(&peering_pts, max_score)?,
-                            )),
+                        let peering_bundle = match peering_res {
+                            Ok((peering_pts, max_score, hubs)) => {
+                                let png = rasterize_peering_cities_png(&peering_pts, max_score)?;
+                                let hubs_json = serde_json::to_vec(&hubs)?;
+                                Some((peering_pts.len(), png, hubs, hubs_json))
+                            }
                             Err(e) => {
                                 warn!("Failed to fetch peering cities JSON: {}", e);
                                 None
                             }
                         };
-                        Ok::<(Vec<u8>, Option<(usize, Vec<u8>)>), anyhow::Error>((
-                            city_png,
-                            peering_png,
-                        ))
+                        Ok::<
+                            (
+                                Vec<u8>,
+                                Option<(usize, Vec<u8>, Vec<PeeringHubLabel>, Vec<u8>)>,
+                            ),
+                            anyhow::Error,
+                        >((city_png, peering_bundle))
                     })
                     .await;
 
@@ -562,18 +705,26 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
                             let kb = png_vec.len() / 1024;
                             cache.set_png(Bytes::from(png_vec));
 
-                            if let Some((p_count, p_vec)) = peering_opt {
+                            if let Some((p_count, p_vec, hubs, hubs_vec)) = peering_opt {
                                 if let Err(e) = save_cached_png(&peering_cache_path, &p_vec) {
                                     warn!(
                                         "Failed to persist peering cities PNG to {:?}: {}",
                                         peering_cache_path, e
                                     );
                                 }
+                                if let Err(e) = save_cached_file(&hubs_cache_path, &hubs_vec) {
+                                    warn!(
+                                        "Failed to persist peering hubs cache to {:?}: {}",
+                                        hubs_cache_path, e
+                                    );
+                                }
                                 let p_kb = p_vec.len() / 1024;
+                                let hub_count = hubs.len();
                                 cache.set_peering_png(Bytes::from(p_vec));
+                                cache.set_peering_hubs(hubs);
                                 info!(
-                                    "Refreshed map.kmcd.dev rasters (year {}: {} IP cities {} KB, {} peering cities {} KB)",
-                                    year, count, kb, p_count, p_kb
+                                    "Refreshed map.kmcd.dev rasters (year {}: {} IP cities {} KB, {} peering cities {} KB, {} hubs)",
+                                    year, count, kb, p_count, p_kb, hub_count
                                 );
                             } else {
                                 info!(

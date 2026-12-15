@@ -3,6 +3,7 @@ import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { PacificCaption } from './components/PacificCaption';
+import { PeeringHubsOverlay } from './components/PeeringHubsOverlay';
 import { buildChoroplethPalette, type MapLens } from './engine/choropleth';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import { DemoStreamRunner } from './grpc/demoStream';
@@ -93,6 +94,7 @@ export function App() {
   const [hideUi, setHideUi] = useState(initialConfig.hideUi);
   const [minimalUi, setMinimalUi] = useState(initialConfig.minimalUi);
   const [panelAdvanceSignal, setPanelAdvanceSignal] = useState(0);
+  const [panelResumeSignal, setPanelResumeSignal] = useState(0);
   const [activeSlide, setActiveSlide] = useState<SlideId>('states');
   const [lensOverride, setLensOverride] = useState<MapLens | 'auto'>(
     initialConfig.initialLensOverride,
@@ -286,6 +288,9 @@ export function App() {
         });
       } else if (key === 'n') {
         setPanelAdvanceSignal((n) => n + 1);
+      } else if (key === 'r') {
+        setPanelResumeSignal((n) => n + 1);
+        showToast('AUTO ROTATION RESUMED');
       } else if (key === 'e') {
         const preset = rendererRef.current?.cycleReliefPreset();
         if (preset) showToast(preset.label);
@@ -390,6 +395,17 @@ export function App() {
         />
       )}
 
+      {/* Top Regional Peering Hub Callouts (Internet Backbone lens) */}
+      {!hideUi && (
+        <PeeringHubsOverlay
+          hubs={telemetry.peeringHubs}
+          visible={isBackboneLens}
+          camera={GLOBAL_CAMERA}
+          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+          aspect={aspect}
+        />
+      )}
+
       {/* Subtle rotating poetic explainer anchored in the open Eastern Pacific */}
       {!hideUi && !minimalUi && (
         <PacificCaption
@@ -438,6 +454,7 @@ export function App() {
             <BroadcastDeck
               telemetry={telemetry}
               advanceSignal={panelAdvanceSignal}
+              resumeSignal={panelResumeSignal}
               activeMapLens={effectiveMapLens}
               onActiveSlideChange={setActiveSlide}
             />

@@ -26,8 +26,8 @@ const PACIFIC_PHRASES: CaptionPhrase[] = [
     body: 'Networks peer to swap traffic freely as equals, or buy paid transit to cross the gaps.',
   },
   {
-    lead: 'Cables and exchanges carry every hop.',
-    body: 'Explore the interactive map at ',
+    lead: 'See the cables and IXPs up close.',
+    body: 'Try the interactive map at ',
     linkLabel: 'map.kmcd.dev',
   },
   {
@@ -51,8 +51,8 @@ const PACIFIC_PHRASES: CaptionPhrase[] = [
     body: 'A single bad announcement can ripple worldwide in seconds until neighboring networks filter it out.',
   },
   {
-    lead: 'BGP began on neighbor trust.',
-    body: 'Today, cryptographic RPKI records help networks prove who actually owns an IP block.',
+    lead: 'BGP runs on the honor system.',
+    body: 'RPKI adds cryptographic signatures so routers can verify who actually owns an IP block.',
   },
   {
     lead: 'Core routers forward block by block.',

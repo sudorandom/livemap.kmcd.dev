@@ -16,6 +16,7 @@ import { ShapeGlyph } from './ShapeGlyph';
 interface BroadcastDeckProps {
   telemetry: TelemetrySnapshot;
   advanceSignal?: number;
+  resumeSignal?: number;
   activeMapLens?: MapLens;
   onActiveSlideChange?: (slide: SlideId) => void;
 }
@@ -48,28 +49,42 @@ function readPinnedSlide(): SlideId | null {
   return null;
 }
 
-const WEIGHTED_PLAYLIST: SlideId[] = [
-  // Cycle 0: Live focus + RPKI choropleth
+const UNIQUE_SLIDE_ORDER: SlideId[] = [
   'states',
   'disruptions',
   'warnings',
   'flappiest',
   'countries',
   'rpki',
-  // Cycle 1: Live focus + IPv6 choropleth
-  'states',
-  'disruptions',
-  'warnings',
-  'flappiest',
-  'countries',
   'ipv6',
-  // Cycle 2: Live focus + RPKI + rare structural interlude
+  'backbone',
+];
+
+const CORE_CYCLE: SlideId[] = [
   'states',
   'disruptions',
   'warnings',
   'flappiest',
   'countries',
+];
+
+// Keep live BGP states, disruptions, alerts, flappiest, and volatility front and center.
+// Slow-changing structural lenses (RPKI, IPv6, Backbone) appear at most once every ~5+ minutes.
+const WEIGHTED_PLAYLIST: SlideId[] = [
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
   'rpki',
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
+  'ipv6',
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
+  ...CORE_CYCLE,
   'backbone',
 ];
 
@@ -107,7 +122,7 @@ const SLIDE_META: Record<
     title: 'Flappiest Networks',
     dot: '#ffa033',
     explainer:
-      'A flapping prefix bounces up and down repeatedly. Faulty fiber, overloaded routers, or bad configs force networks worldwide to keep recalculating.',
+      'A wall of shame for network engineers. Flapping prefixes bounce up and down from bad configs or flaky links, forcing routers worldwide to recalculate.',
     liveDurationMs: 24_000,
   },
   countries: {
@@ -121,7 +136,7 @@ const SLIDE_META: Record<
     title: 'RPKI Route Security',
     dot: '#00f5a0',
     explainer:
-      'BGP runs on neighbor trust, so routers can accidentally announce another network\'s IPs. RPKI adds cryptographic signatures to verify prefix ownership.',
+      'BGP runs on the honor system, so routers can accidentally announce another network\'s IPs. RPKI adds cryptographic signatures to verify prefix ownership.',
     liveDurationMs: 24_000,
   },
   ipv6: {
@@ -901,6 +916,7 @@ function hasRpkiData(rpki: RpkiSnapshot): boolean {
 export function BroadcastDeck({
   telemetry,
   advanceSignal = 0,
+  resumeSignal = 0,
   activeMapLens = 'live',
   onActiveSlideChange,
 }: BroadcastDeckProps) {
@@ -1012,8 +1028,10 @@ export function BroadcastDeck({
   warningPageCountRef.current = warningPageCount;
 
   const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
+  const [manualMode, setManualMode] = useState(false);
   const lastHandledWarningRef = useRef(0);
   const lastManualAdvanceAtRef = useRef(0);
+  const lastResumeSignalRef = useRef(resumeSignal);
   const phaseTimersRef = useRef<number[]>([]);
 
   const [queueState, setQueueState] = useState<QueueState>(() => {
@@ -1110,6 +1128,35 @@ export function BroadcastDeck({
                 const nextDefault = pickDefaultSlide(availableSet);
                 return alloc(nextDefault, isPaginatedSlide(nextDefault) ? 0 : undefined);
               })();
+
+      if (manualMode) {
+        const uniqueAvail = UNIQUE_SLIDE_ORDER.filter((id) => availableSet.has(id));
+        const activeId = availableSet.has(head.slide) ? head.slide : (uniqueAvail[0] ?? 'states');
+        const startIdx = Math.max(0, uniqueAvail.indexOf(activeId));
+        const ordered: QueueItem[] = [];
+        for (let i = 0; i < uniqueAvail.length; i++) {
+          const slide = uniqueAvail[(startIdx + i) % uniqueAvail.length];
+          const existing = prev.items.find((it) => it.slide === slide);
+          ordered.push(existing ?? alloc(slide, isPaginatedSlide(slide) ? 0 : undefined));
+        }
+        const same =
+          ordered.length === prev.items.length &&
+          ordered.every((it, idx) => it.uid === prev.items[idx]?.uid);
+        if (
+          same &&
+          prev.prevDisruptionPages === disruptionPageCount &&
+          prev.prevWarningPages === warningPageCount
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          items: ordered,
+          nextUid,
+          prevDisruptionPages: disruptionPageCount,
+          prevWarningPages: warningPageCount,
+        };
+      }
 
       if (availableSet.size <= 1 && disruptionPageCount <= 1 && warningPageCount <= 1) {
         if (
@@ -1214,7 +1261,7 @@ export function BroadcastDeck({
         prevWarningPages: warningPageCount,
       };
     });
-  }, [availableSet, disruptionPageCount, warningPageCount, phase, pinnedSlide]);
+  }, [availableSet, disruptionPageCount, warningPageCount, phase, pinnedSlide, manualMode]);
 
   const startTransition = useCallback((forceNextSlide?: SlideId) => {
     if (
@@ -1342,29 +1389,69 @@ export function BroadcastDeck({
     ? Math.max(15_000, Math.round(SLIDE_META[displayedSlide].liveDurationMs * 0.7))
     : SLIDE_META[displayedSlide].liveDurationMs;
 
-  // Manual immediate panel switch via the 'n' hotkey
+  // Manual unique-panel cycling via 'n': disables auto-timer and steps cleanly through every unique slide
   useEffect(() => {
     if (advanceSignal === lastAdvanceSignalRef.current) return;
     lastAdvanceSignalRef.current = advanceSignal;
     lastManualAdvanceAtRef.current = Date.now();
+    for (const id of phaseTimersRef.current) window.clearTimeout(id);
+    phaseTimersRef.current = [];
+    phaseRef.current = 'idle';
+    setPhase('idle');
+    setContentFading(false);
     setPinnedSlide(null);
-    startTransition();
-  }, [advanceSignal, startTransition]);
+    setManualMode(true);
 
-  // Smoothly transition to BGP Alerts when a brand-new live BGP anomaly arrives (skip in demo or right after manual 'n')
+    setQueueState((prev) => {
+      const uniqueAvail = UNIQUE_SLIDE_ORDER.filter((id) => availableSetRef.current.has(id));
+      if (uniqueAvail.length === 0) return prev;
+      const curSlide = prev.items[0]?.slide;
+      const curIdx = curSlide ? uniqueAvail.indexOf(curSlide) : -1;
+      const nextIdx = (curIdx + 1) % uniqueAvail.length;
+
+      let nextUid = prev.nextUid;
+      const alloc = (slide: SlideId, page?: number): QueueItem =>
+        page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
+
+      const ordered: QueueItem[] = [];
+      for (let i = 0; i < uniqueAvail.length; i++) {
+        const slide = uniqueAvail[(nextIdx + i) % uniqueAvail.length];
+        ordered.push(alloc(slide, isPaginatedSlide(slide) ? 0 : undefined));
+      }
+      return {
+        ...prev,
+        items: ordered,
+        nextUid,
+      };
+    });
+  }, [advanceSignal]);
+
+  // Optional 'r' hotkey resumes normal automatic rotation
   useEffect(() => {
-    if (pinnedSlide || isDemo || !hasWarnings || phase !== 'idle') return;
+    if (resumeSignal === lastResumeSignalRef.current) return;
+    lastResumeSignalRef.current = resumeSignal;
+    setManualMode(false);
+    setPinnedSlide(null);
+    setQueueState((prev) =>
+      prev.items.length > 0 ? { ...prev, items: [prev.items[0]], pendingPages: [] } : prev,
+    );
+    setSlideEpoch((n) => n + 1);
+  }, [resumeSignal]);
+
+  // Smoothly transition to BGP Alerts when a brand-new live BGP anomaly arrives (skip in demo, manual mode, or right after 'n')
+  useEffect(() => {
+    if (pinnedSlide || manualMode || isDemo || !hasWarnings || phase !== 'idle') return;
     if (lastAnomalyAddedAtMs <= 0 || lastAnomalyAddedAtMs <= lastHandledWarningRef.current) return;
     lastHandledWarningRef.current = lastAnomalyAddedAtMs;
     if (Date.now() - lastManualAdvanceAtRef.current < 30_000) return;
     if (queue[0]?.slide !== 'warnings' && queue[0]?.slide !== 'disruptions') {
       startTransition('warnings');
     }
-  }, [pinnedSlide, isDemo, hasWarnings, lastAnomalyAddedAtMs, phase, queue, startTransition]);
+  }, [pinnedSlide, manualMode, isDemo, hasWarnings, lastAnomalyAddedAtMs, phase, queue, startTransition]);
 
   // Steady-state slide timer: fires right as the active pill's progress fill reaches the end
   useEffect(() => {
-    if (pinnedSlide || phase !== 'idle' || queue.length <= 1) return;
+    if (pinnedSlide || manualMode || phase !== 'idle' || queue.length <= 1) return;
 
     const priorityHoldMs = isDemo ? 12_000 : 20_000;
     const timer = window.setTimeout(() => {
@@ -1383,6 +1470,7 @@ export function BroadcastDeck({
     return () => window.clearTimeout(timer);
   }, [
     pinnedSlide,
+    manualMode,
     phase,
     queue.length,
     activeDurationMs,
@@ -1497,7 +1585,8 @@ export function BroadcastDeck({
                     // - old shrinking pill (idx 0 during morphing/shifting): solid full color
                     // - new growing pill (idx 1 during morphing/shifting): empty tinted track ready to fill
                     // - upcoming dots: solid full color
-                    const isIdleFillingPill = phase === 'idle' && idx === 0 && !pinnedSlide;
+                    const isIdleFillingPill =
+                      phase === 'idle' && idx === 0 && !pinnedSlide && !manualMode;
                     const isGrowingEmptyPill =
                       (phase === 'morphing' || phase === 'shifting') && idx === 1;
 

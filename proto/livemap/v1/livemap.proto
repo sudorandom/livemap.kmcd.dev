@@ -92,6 +92,7 @@ message GetSummaryResponse {
     repeated UpstreamTransitStats top_upstream_transits = 29;
     repeated SourceStats source_stats = 30;
     repeated CountryNetworkStats country_network_stats = 31;
+    repeated PeeringHubStats peering_hubs = 32;
 }
 
 message SourceStats {
@@ -114,6 +115,17 @@ message CountryNetworkStats {
     uint32 rpki_not_found = 4;
     uint32 ipv4_prefixes = 5;
     uint32 ipv6_prefixes = 6;
+}
+
+message PeeringHubStats {
+    string city = 1;
+    string country = 2;
+    string region = 3;
+    float lat = 4;
+    float lon = 5;
+    float capacity_tbps = 6;
+    uint32 member_count = 7;
+    uint32 facility_count = 8;
 }
 
 message PrependingStats {

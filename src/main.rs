@@ -395,6 +395,23 @@ impl LiveMapTrait for LiveMapServiceImpl {
                 },
             ],
             country_network_stats: self.state.country_network_stats.read().clone(),
+            peering_hubs: self
+                .state
+                .city_ips
+                .get_peering_hubs()
+                .into_iter()
+                .map(|h| livemap_proto::PeeringHubStats {
+                    city: h.city,
+                    country: h.country,
+                    region: h.region,
+                    lat: h.lat as f32,
+                    lon: h.lon as f32,
+                    capacity_tbps: h.capacity_tbps as f32,
+                    member_count: h.member_count,
+                    facility_count: h.facility_count,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         }))
     }
@@ -1054,6 +1071,26 @@ fn aggregate_alert_ipv4(unique_prefixes: &HashSet<&str>) -> u64 {
         .sum()
 }
 
+fn meets_alert_volume_threshold(
+    alert_type: AlertType,
+    class: ClassificationType,
+    ipv4_count: u64,
+    ipv6_prefixes: u32,
+) -> bool {
+    match alert_type {
+        AlertType::ByLocation | AlertType::ByAsn => {
+            if class == ClassificationType::Hijack {
+                ipv4_count >= 256 || ipv6_prefixes >= 1
+            } else {
+                ipv4_count >= 1024 || ipv6_prefixes >= 4
+            }
+        }
+        AlertType::ByOrganization => ipv4_count >= 4096 || ipv6_prefixes >= 16,
+        AlertType::ByCountry => ipv4_count >= 10_000 || ipv6_prefixes >= 32,
+        AlertType::Unspecified => false,
+    }
+}
+
 struct AlertCandidate {
     alert_key: String,
     alert: Alert,
@@ -1133,6 +1170,11 @@ fn deduplicate_alerts_by_scope(
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .then_with(|| b.alert.impacted_ipv4_ips.cmp(&a.alert.impacted_ipv4_ips))
+            .then_with(|| {
+                b.alert
+                    .impacted_ipv6_prefixes
+                    .cmp(&a.alert.impacted_ipv6_prefixes)
+            })
     });
 
     let mut accepted: Vec<AlertCandidate> = Vec::new();
@@ -2368,9 +2410,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let alert_key =
                         format!("loc:{}:{}:{}:{}", lat_q, lon_q, top_country, class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    if (ipv4_count >= 5000 || ipv6_prefixes >= 500)
-                        && percentage_increase > 10.0
-                        && anomaly_score >= 2.0
+                    if count_recent >= 1
+                        && meets_alert_volume_threshold(
+                            AlertType::ByLocation,
+                            class,
+                            ipv4_count,
+                            ipv6_prefixes,
+                        )
                         && now_tick - last_emitted >= 300
                     {
                         let (unique_asns_n, unique_orgs_n, unique_cities_n) =
@@ -2450,9 +2496,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     let alert_key = format!("asn:{}:{}", asn, class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    if (ipv4_count >= 5000 || ipv6_prefixes >= 500)
-                        && percentage_increase > 0.0
-                        && anomaly_score >= 2.0
+                    if count_recent >= 1
+                        && meets_alert_volume_threshold(
+                            AlertType::ByAsn,
+                            class,
+                            ipv4_count,
+                            ipv6_prefixes,
+                        )
                         && now_tick - last_emitted >= 300
                     {
                         let (unique_asns_n, unique_orgs_n, unique_cities_n) =
@@ -2523,9 +2573,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     let alert_key = format!("country:{}:{}", country, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    if (ipv4_count >= 50000 || ipv6_prefixes >= 500)
-                        && percentage_increase > 10.0
-                        && anomaly_score >= 2.0
+                    if count_recent >= 1
+                        && meets_alert_volume_threshold(
+                            AlertType::ByCountry,
+                            *class,
+                            ipv4_count,
+                            ipv6_prefixes,
+                        )
                         && now_tick - last_emitted >= 300
                     {
                         let (unique_asns_n, unique_orgs_n, unique_cities_n) =
@@ -2599,9 +2653,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     let alert_key = format!("org:{}:{}", org, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    if (ipv4_count >= 20000 || ipv6_prefixes >= 500)
-                        && percentage_increase > 0.0
-                        && anomaly_score >= 2.0
+                    if count_recent >= 1
+                        && meets_alert_volume_threshold(
+                            AlertType::ByOrganization,
+                            *class,
+                            ipv4_count,
+                            ipv6_prefixes,
+                        )
                         && now_tick - last_emitted >= 300
                     {
                         let (unique_asns_n, unique_orgs_n, unique_cities_n) =
@@ -2658,6 +2716,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     b.anomaly_score
                         .partial_cmp(&a.anomaly_score)
                         .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| b.impacted_ipv4_ips.cmp(&a.impacted_ipv4_ips))
+                        .then_with(|| b.impacted_ipv6_prefixes.cmp(&a.impacted_ipv6_prefixes))
                 });
 
                 let mut loc_count = 0;
@@ -3498,5 +3558,86 @@ mod connect_rpc_tests {
         assert_eq!(out4.len(), 2);
         assert_eq!(out4[0].alert_type.as_known(), Some(AlertType::ByCountry));
         assert_eq!(out4[1].alert_type.as_known(), Some(AlertType::ByAsn));
+    }
+
+    #[test]
+    fn test_meets_alert_volume_threshold() {
+        // Hijacks fire for a single /24 or single IPv6 prefix at ASN/Location scope
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Hijack,
+            256,
+            0
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByLocation,
+            ClassificationType::Hijack,
+            0,
+            1
+        ));
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Hijack,
+            128,
+            0
+        ));
+
+        // Outages & Route Leaks require >= 1024 IPv4 IPs (/22) or >= 4 IPv6 prefixes at ASN/Location
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Outage,
+            512,
+            3
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Outage,
+            1024,
+            0
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByLocation,
+            ClassificationType::RouteLeak,
+            0,
+            4
+        ));
+
+        // Organization & Country scopes scale higher
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByOrganization,
+            ClassificationType::Outage,
+            2048,
+            15
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByOrganization,
+            ClassificationType::Outage,
+            4096,
+            0
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByOrganization,
+            ClassificationType::Outage,
+            0,
+            16
+        ));
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByCountry,
+            ClassificationType::Outage,
+            8192,
+            31
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByCountry,
+            ClassificationType::Outage,
+            10_000,
+            0
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByCountry,
+            ClassificationType::Outage,
+            0,
+            32
+        ));
     }
 }

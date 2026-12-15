@@ -104,6 +104,17 @@ export interface CountryNetworkStatItem {
   ipv6Prefixes: number;
 }
 
+export interface PeeringHubItem {
+  city: string;
+  country: string;
+  region: string;
+  lat: number;
+  lon: number;
+  capacityTbps: number;
+  memberCount: number;
+  facilityCount: number;
+}
+
 export interface UpstreamTransitItem {
   asn: number;
   asName: string;
@@ -145,6 +156,7 @@ export interface TelemetrySnapshot {
   lastAnomalyAddedAtMs: number;
   volatileCountries: VolatileCountryItem[];
   countryNetworkStats: CountryNetworkStatItem[];
+  peeringHubs: PeeringHubItem[];
   upstreamTransits: UpstreamTransitItem[];
   maxPrependedPath: MaxPrependInfo | null;
   largestOrgName: string;
@@ -200,6 +212,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     lastAnomalyAddedAtMs: 0,
     volatileCountries: [],
     countryNetworkStats: [],
+    peeringHubs: [],
     upstreamTransits: [],
     maxPrependedPath: null,
     largestOrgName: '',
@@ -384,6 +397,19 @@ export function mapSummaryResponse(
             ipv6Prefixes: c.ipv6Prefixes,
           }))
         : prev.countryNetworkStats,
+    peeringHubs:
+      resp.peeringHubs.length > 0
+        ? resp.peeringHubs.map((h) => ({
+            city: h.city,
+            country: h.country,
+            region: h.region,
+            lat: h.lat,
+            lon: h.lon,
+            capacityTbps: h.capacityTbps,
+            memberCount: h.memberCount,
+            facilityCount: h.facilityCount,
+          }))
+        : prev.peeringHubs,
     upstreamTransits: resp.topUpstreamTransits.slice(0, 5).map((u) => ({
       asn: u.asn,
       asName: u.asName,
@@ -394,8 +420,13 @@ export function mapSummaryResponse(
 }
 
 export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
-  if (alert.percentageIncrease <= 0) return null;
-  if (alert.impactedIpv4Ips < 5000n && alert.impactedIpv6Prefixes < 500) return null;
+  if (
+    alert.impactedIpv4Ips <= 0n &&
+    alert.impactedIpv6Prefixes <= 0 &&
+    alert.eventsCount <= 0
+  ) {
+    return null;
+  }
 
   let ct = normalizeClassification(alert.classification);
   if (ct === Classification.MINOR_ROUTE_LEAK) {
@@ -500,12 +531,18 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
 
   const countryCode = (alert.country || alert.location?.country || '').toUpperCase();
 
+  const pctIncrease = Math.round(alert.percentageIncrease);
+  const impactLine =
+    pctIncrease > 0
+      ? `${impactParts.join(' · ')} (+${pctIncrease}%)`
+      : impactParts.join(' · ');
+
   return {
     id: `alert-${alert.alertType}-${ct}-${targetKey}`,
     timestampMs: tsMs,
     classification: ct,
     typeLabel: meta.shortName,
-    impactLine: `${impactParts.join(' · ')} (+${Math.round(alert.percentageIncrease)}%)`,
+    impactLine,
     detailLabel,
     detailValue,
     locationSummary,
