@@ -12,6 +12,7 @@ pub struct CloudflareCache {
     pub outages: Vec<CloudflareOutage>,
     pub configured: bool,
     pub updated_at: i64,
+    pub last_error_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +149,7 @@ pub fn spawn_cloudflare_poller(token: Option<String>, cache: Arc<RwLock<Cloudfla
                 }
                 Err(e) => {
                     warn!("Failed to fetch Cloudflare Radar outages: {}", e);
+                    cache.write().last_error_at = Utc::now().timestamp();
                 }
             }
         }

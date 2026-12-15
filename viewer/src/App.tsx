@@ -4,7 +4,6 @@ import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { LeftFeedPanel } from './components/LeftFeedPanel';
 import { PacificCaption } from './components/PacificCaption';
 import { PipMinimap } from './components/PipMinimap';
-import { RpkiStatusBar } from './components/RpkiStatusBar';
 import { StateSummaryPanel } from './components/StateSummaryPanel';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import { DemoStreamRunner } from './grpc/demoStream';
@@ -316,11 +315,7 @@ export function App() {
         const enabled = rendererRef.current?.toggleSolar();
         if (enabled !== undefined) showToast(enabled ? 'SOLAR TERMINATOR: ON' : 'SOLAR TERMINATOR: OFF');
       } else if (key === 'd') {
-        setDemoMode((prev) => {
-          const next = !prev;
-          showToast(next ? 'MODE: SIMULATION' : 'MODE: LIVE CONNECT');
-          return next;
-        });
+        setDemoMode((prev) => !prev);
       }
     };
 
@@ -373,7 +368,7 @@ export function App() {
       {/* Broadcast HUD Layer */}
       {!hideUi && (
         <div className="absolute inset-0 p-[1.15rem] flex flex-col justify-between">
-          {/* Top Row: Compact Title (top-left void) + Global Counters (top-right void) */}
+          {/* Top Row: Compact Title (top-left void, open below for music) + Transient Hotkey Toast (top-right) */}
           <div className="flex items-start justify-between gap-[1rem]">
             <div className="flex flex-col items-start gap-[0.75rem]">
               <BroadcastTitleBadge telemetry={telemetry} />
@@ -385,7 +380,6 @@ export function App() {
             </div>
 
             <div className="flex flex-col items-end gap-[0.55rem]">
-              {!minimalUi && <BroadcastGlobalStats telemetry={telemetry} />}
               {toast && (
                 <div
                   key={toast.id}
@@ -409,18 +403,18 @@ export function App() {
             </div>
           )}
 
-          {/* Bottom Telemetry Row: Left Feed | Center RPKI | Right State Summary */}
+          {/* Bottom Telemetry Row: Left Feed (incl. RPKI) | Center Status & Counts | Right State Summary */}
           {!minimalUi && (
-            <div className="flex items-end justify-between gap-[1.1rem]">
-              <div className="flex-shrink-0">
+            <div className="grid grid-cols-[29rem_1fr_35.5rem] items-end gap-[1.1rem]">
+              <div className="min-w-0">
                 <LeftFeedPanel telemetry={telemetry} />
               </div>
 
-              <div className="flex-shrink-0">
-                <RpkiStatusBar rpki={telemetry.rpki} />
+              <div className="justify-self-center">
+                <BroadcastGlobalStats telemetry={telemetry} />
               </div>
 
-              <div className="flex-shrink-0">
+              <div className="min-w-0">
                 <StateSummaryPanel
                   rows={telemetry.rows}
                   loadingHistorical={telemetry.loadingHistorical}

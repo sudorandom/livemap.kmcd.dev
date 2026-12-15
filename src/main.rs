@@ -244,6 +244,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
             outages: guard.outages.clone(),
             configured: guard.configured,
             updated_at: guard.updated_at,
+            last_error_at: guard.last_error_at,
             ..Default::default()
         }))
     }
@@ -357,6 +358,27 @@ impl LiveMapTrait for LiveMapServiceImpl {
                 }),
             ),
             top_upstream_transits: self.state.top_upstream_transits.read().clone(),
+            source_stats: vec![
+                livemap_proto::SourceStats {
+                    source: "RIS Live".to_string(),
+                    messages_per_second: self.state.ris_live_stats.get_current_rate(now, start_ts),
+                    total_count: self.state.ris_live_stats.msg_count.load(Ordering::Relaxed),
+                    ..Default::default()
+                },
+                livemap_proto::SourceStats {
+                    source: "RouteViews".to_string(),
+                    messages_per_second: self
+                        .state
+                        .routeviews_stats
+                        .get_current_rate(now, start_ts),
+                    total_count: self
+                        .state
+                        .routeviews_stats
+                        .msg_count
+                        .load(Ordering::Relaxed),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         }))
     }
@@ -2811,6 +2833,7 @@ mod connect_rpc_tests {
                 outages: Vec::new(),
                 configured: true,
                 updated_at: 1_700_000_000,
+                last_error_at: 0,
             })),
         });
         let classifier = Arc::new(Classifier::new(16, None, None));
@@ -2820,6 +2843,10 @@ mod connect_rpc_tests {
     #[tokio::test]
     async fn test_connect_unary_streaming_and_cors() {
         let (state, classifier) = make_test_state();
+        let now = Utc::now().timestamp();
+        state.ris_live_stats.add_event(now);
+        state.ris_live_stats.add_event(now);
+        state.routeviews_stats.add_event(now);
         let app = build_rpc_app(
             Arc::new(LiveMapServiceImpl {
                 state: state.clone(),
@@ -2865,6 +2892,13 @@ mod connect_rpc_tests {
             .expect("Outage classification row");
         assert_eq!(outage_row.ipv4_prefix_count, 0);
         assert_eq!(outage_row.ipv4_count, 0);
+        assert_eq!(summary.source_stats.len(), 2);
+        assert_eq!(summary.source_stats[0].source, "RIS Live");
+        assert_eq!(summary.source_stats[0].total_count, 2);
+        assert!(summary.source_stats[0].messages_per_second > 0.0);
+        assert_eq!(summary.source_stats[1].source, "RouteViews");
+        assert_eq!(summary.source_stats[1].total_count, 1);
+        assert!(summary.source_stats[1].messages_per_second > 0.0);
 
         let outages = client
             .get_cloudflare_outages(GetCloudflareOutagesRequest::default())
@@ -2873,6 +2907,7 @@ mod connect_rpc_tests {
             .into_owned();
         assert!(outages.configured);
         assert_eq!(outages.updated_at, 1_700_000_000);
+        assert_eq!(outages.last_error_at, 0);
 
         // 2. Connect protocol server streaming RPC
         let mut stream = client

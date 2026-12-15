@@ -411,6 +411,9 @@ export class DemoStreamRunner {
           : prev.flappiestChangedAtMs;
 
       const totalRate = Object.values(rates).reduce((a, b) => a + b, 0);
+      const risShare = 0.58 + Math.sin(this.summaryTicks * 0.21) * 0.04;
+      const risRate = totalRate * risShare;
+      const rvRate = Math.max(0, totalRate - risRate);
       const huntingRate = rates[Classification.PATH_HUNTING];
       const seededHistory =
         prev.rateHistory.length === 0
@@ -428,6 +431,18 @@ export class DemoStreamRunner {
         connectionState: 'demo',
         messagesPerSecond: totalRate,
         rateHistory: seededHistory,
+        sourceStats: [
+          {
+            source: 'RIS Live',
+            messagesPerSecond: risRate,
+            totalCount: BigInt(Math.round(this.summaryTicks * risRate * 1.4)),
+          },
+          {
+            source: 'RouteViews',
+            messagesPerSecond: rvRate,
+            totalCount: BigInt(Math.round(this.summaryTicks * rvRate * 1.4)),
+          },
+        ],
         maxPrependedPath: {
           asn: 262589,
           asName: 'INTERNEXA BRASIL',
@@ -438,6 +453,7 @@ export class DemoStreamRunner {
         asnCount: 86_520,
         ipv4PrefixCount: 1_086_400,
         ipv6PrefixCount: 298_600,
+        ipv4Count: 2_913_972_728n,
         loadingHistorical: false,
         rows,
         rpki: {
@@ -468,6 +484,9 @@ export class DemoStreamRunner {
         largestOrgName: 'DoD Network Information Center',
         largestOrgIpv4Count: 214_820_000n,
         cloudflareConfigured: true,
+        cloudflareUpdatedAt: Math.floor(nowMs / 1000),
+        cloudflareLastErrorAt: 0,
+        cloudflareRpcError: false,
         cloudflareOutages: [
           {
             id: 'demo-cf-1',

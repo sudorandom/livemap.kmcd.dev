@@ -70,6 +70,12 @@ export interface RateHistoryPoint {
   hunting: number;
 }
 
+export interface EventSourceStat {
+  source: string;
+  messagesPerSecond: number;
+  totalCount: bigint;
+}
+
 export interface MaxPrependInfo {
   asn: number;
   asName: string;
@@ -113,6 +119,7 @@ export interface TelemetrySnapshot {
   asnCount: number;
   ipv4PrefixCount: number;
   ipv6PrefixCount: number;
+  ipv4Count: bigint;
   loadingHistorical: boolean;
   maxLagSeconds: number;
   rows: ClassificationSummaryRow[];
@@ -128,8 +135,12 @@ export interface TelemetrySnapshot {
   largestOrgName: string;
   largestOrgIpv4Count: bigint;
   rateHistory: RateHistoryPoint[];
+  sourceStats: EventSourceStat[];
   cloudflareOutages: CloudflareOutageItem[];
   cloudflareConfigured: boolean;
+  cloudflareUpdatedAt: number;
+  cloudflareLastErrorAt: number;
+  cloudflareRpcError: boolean;
 }
 
 export function createInitialTelemetry(endpoint: string, isDemo: boolean): TelemetrySnapshot {
@@ -140,6 +151,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     asnCount: 0,
     ipv4PrefixCount: 0,
     ipv6PrefixCount: 0,
+    ipv4Count: 0n,
     loadingHistorical: false,
     maxLagSeconds: 0,
     rows: SUMMARY_DISPLAY_ORDER.map((type) => {
@@ -177,8 +189,12 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     largestOrgName: '',
     largestOrgIpv4Count: 0n,
     rateHistory: [],
+    sourceStats: [],
     cloudflareOutages: [],
     cloudflareConfigured: false,
+    cloudflareUpdatedAt: 0,
+    cloudflareLastErrorAt: 0,
+    cloudflareRpcError: false,
   };
 }
 
@@ -295,10 +311,16 @@ export function mapSummaryResponse(
     largestOrgIpv4Count:
       resp.largestOrgIpv4Count > 0n ? resp.largestOrgIpv4Count : prev.largestOrgIpv4Count,
     rateHistory: nextHistory,
+    sourceStats: resp.sourceStats.map((s) => ({
+      source: s.source,
+      messagesPerSecond: s.messagesPerSecond,
+      totalCount: s.totalCount,
+    })),
     messagesPerSecond: resp.messagesPerSecond,
     asnCount: resp.asnCount,
     ipv4PrefixCount: resp.ipv4PrefixCount,
     ipv6PrefixCount: resp.ipv6PrefixCount,
+    ipv4Count: resp.ipv4Count,
     loadingHistorical: resp.loadingHistorical,
     maxLagSeconds: resp.maxLagSeconds,
     rows,
@@ -588,10 +610,17 @@ export class ConnectLiveMapClient {
         this.callbacks.onTelemetryUpdate((prev) => ({
           ...prev,
           cloudflareConfigured: resp.configured,
+          cloudflareUpdatedAt: Number(resp.updatedAt),
+          cloudflareLastErrorAt: Number(resp.lastErrorAt),
+          cloudflareRpcError: false,
           cloudflareOutages: resp.outages.map(mapCloudflareOutage),
         }));
       } catch {
         // Non-fatal: collector may not have CLOUDFLARE_API_TOKEN configured or older binary
+        this.callbacks.onTelemetryUpdate((prev) => ({
+          ...prev,
+          cloudflareRpcError: true,
+        }));
       }
     };
 

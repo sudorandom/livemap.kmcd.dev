@@ -1,3 +1,4 @@
+import { formatShortNumber } from '../engine/classifications';
 import type { RpkiSnapshot } from '../grpc/liveMapClient';
 
 interface RpkiStatusBarProps {
@@ -35,13 +36,28 @@ function ProtocolMeter({ protocol, valid, invalid, notFound, showLegend }: Meter
           </div>
         )}
 
-        <div className="flex justify-between items-baseline text-[0.86rem] font-mono-num font-bold mb-[0.24rem]">
-          <span className="text-[#19f7a8]">{validPct.toFixed(1)}%</span>
-          <span className="text-[#ff4d80]">{invalidPct.toFixed(1)}%</span>
-          <span className="text-[#bfd2e6]">{unknownPct.toFixed(1)}%</span>
+        <div className="flex justify-between items-baseline text-[0.84rem] font-mono-num font-bold mb-[0.24rem]">
+          <span className="text-[#19f7a8]">
+            {validPct.toFixed(1)}%
+            <span className="text-[0.7rem] font-medium text-[#78f8c8]/75 ml-[0.28rem]">
+              {formatShortNumber(valid)}
+            </span>
+          </span>
+          <span className="text-[#ff4d80]">
+            {invalidPct.toFixed(1)}%
+            <span className="text-[0.7rem] font-medium text-[#ff7ca0]/75 ml-[0.28rem]">
+              {formatShortNumber(invalid)}
+            </span>
+          </span>
+          <span className="text-[#bfd2e6]">
+            {unknownPct.toFixed(1)}%
+            <span className="text-[0.7rem] font-medium text-[#9eb6cf]/75 ml-[0.28rem]">
+              {formatShortNumber(notFound)}
+            </span>
+          </span>
         </div>
 
-        <div className="h-[0.78rem] w-full rounded-[0.26rem] bg-[#040810]/95 p-[0.12rem] border border-[rgba(136,184,234,0.22)] flex gap-[0.18rem] overflow-hidden">
+        <div className="h-[0.72rem] w-full rounded-[0.26rem] bg-[#040810]/95 p-[0.12rem] border border-[rgba(136,184,234,0.22)] flex gap-[0.18rem] overflow-hidden">
           {validPct > 0.2 && (
             <div
               className="h-full rounded-[0.16rem] transition-[width] duration-700"
@@ -77,14 +93,14 @@ function ProtocolMeter({ protocol, valid, invalid, notFound, showLegend }: Meter
   );
 }
 
-export function RpkiStatusBar({ rpki }: RpkiStatusBarProps) {
+export function RpkiMeters({ rpki }: RpkiStatusBarProps) {
   const hasV4 = rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n;
   const hasV6 = rpki.validIpv6 + rpki.invalidIpv6 + rpki.notFoundIpv6 > 0n;
 
   if (!hasV4 && !hasV6) return null;
 
   return (
-    <section className="hud-panel rounded-[0.5rem] px-[1.1rem] py-[0.85rem] w-[26.5rem] flex flex-col gap-[0.75rem]">
+    <div className="flex flex-col gap-[0.78rem] py-[0.35rem]">
       {hasV4 && (
         <ProtocolMeter
           protocol="IPv4"
@@ -103,6 +119,6 @@ export function RpkiStatusBar({ rpki }: RpkiStatusBarProps) {
           showLegend={!hasV4}
         />
       )}
-    </section>
+    </div>
   );
 }

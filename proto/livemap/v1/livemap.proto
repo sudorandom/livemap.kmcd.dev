@@ -90,6 +90,13 @@ message GetSummaryResponse {
     repeated CountryInstabilityStats top_volatile_countries = 27;
     PrependingStats max_prepended_path = 28;
     repeated UpstreamTransitStats top_upstream_transits = 29;
+    repeated SourceStats source_stats = 30;
+}
+
+message SourceStats {
+    string source = 1;
+    float messages_per_second = 2;
+    uint64 total_count = 3;
 }
 
 message CountryInstabilityStats {
@@ -252,6 +259,7 @@ message GetCloudflareOutagesResponse {
     repeated CloudflareOutage outages = 1;
     bool configured = 2;
     int64 updated_at = 3;
+    int64 last_error_at = 4;
 }
 
 message GetFlappiestNetworksRequest {

@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file livemap/v1/livemap.proto.
  */
 export const file_livemap_v1_livemap: GenFile = /*@__PURE__*/
-  fileDesc("ChhsaXZlbWFwL3YxL2xpdmVtYXAucHJvdG8SCmxpdmVtYXAudjEiIwoHR2VvRGF0YRILCgNsYXQYASABKAISCwoDbG9uGAIgASgCInYKD0FnZ3JlZ2F0ZWRFdmVudBIgCgNnZW8YASABKAsyEy5saXZlbWFwLnYxLkdlb0RhdGESMgoOY2xhc3NpZmljYXRpb24YAiABKA4yGi5saXZlbWFwLnYxLkNsYXNzaWZpY2F0aW9uEg0KBWNvdW50GAMgASgNIkYKF1N1YnNjcmliZUV2ZW50c1Jlc3BvbnNlEisKBmV2ZW50cxgBIAMoCzIbLmxpdmVtYXAudjEuQWdncmVnYXRlZEV2ZW50IhgKFlN1YnNjcmliZUV2ZW50c1JlcXVlc3QiEwoRR2V0U3VtbWFyeVJlcXVlc3Qi/QEKE0NsYXNzaWZpY2F0aW9uQ291bnQSMgoOY2xhc3NpZmljYXRpb24YASABKA4yGi5saXZlbWFwLnYxLkNsYXNzaWZpY2F0aW9uEg0KBWNvdW50GAIgASgNEhsKE21lc3NhZ2VzX3Blcl9zZWNvbmQYAyABKAISEQoJYXNuX2NvdW50GAQgASgNEhQKDHByZWZpeF9jb3VudBgFIAEoDRIZChFpcHY0X3ByZWZpeF9jb3VudBgHIAEoDRIZChFpcHY2X3ByZWZpeF9jb3VudBgIIAEoDRISCgppcHY0X2NvdW50GAkgASgEEhMKC3RvdGFsX2NvdW50GAogASgEIjQKEENvbXBvc2l0aW9uRW50cnkSDAoEdHlwZRgBIAEoCRISCgpwZXJjZW50YWdlGAIgASgCIp4HChJHZXRTdW1tYXJ5UmVzcG9uc2USGwoTbWVzc2FnZXNfcGVyX3NlY29uZBgBIAEoAhIRCglhc25fY291bnQYAiABKA0SFAoMcHJlZml4X2NvdW50GAMgASgNEj4KFWNsYXNzaWZpY2F0aW9uX2NvdW50cxgFIAMoCzIfLmxpdmVtYXAudjEuQ2xhc3NpZmljYXRpb25Db3VudBIZChFpcHY0X3ByZWZpeF9jb3VudBgGIAEoDRIZChFpcHY2X3ByZWZpeF9jb3VudBgHIAEoDRISCgppcHY0X2NvdW50GAggASgEEhkKEWlucHV0X2NoYW5uZWxfbGVuGAkgASgNEh4KFmlucHV0X2NoYW5uZWxfY2FwYWNpdHkYCiABKA0SFwoPbWF4X2xhZ19zZWNvbmRzGAsgASgNEhoKEmxvYWRpbmdfaGlzdG9yaWNhbBgMIAEoCBI3ChFldmVudF9jb21wb3NpdGlvbhgNIAMoCzIcLmxpdmVtYXAudjEuQ29tcG9zaXRpb25FbnRyeRIwChBsYXN0X3Jwa2lfc3RhdHVzGA4gASgOMhYubGl2ZW1hcC52MS5SUEtJU3RhdHVzEkIKF2ZsYXBwaWVzdF9uZXR3b3JrX3N0YXRzGBcgAygLMiEubGl2ZW1hcC52MS5GbGFwcGllc3ROZXR3b3JrU3RhdHMSGAoQbGFyZ2VzdF9vcmdfbmFtZRgSIAEoCRIeChZsYXJnZXN0X29yZ19pcHY0X2NvdW50GBMgASgEEhcKD3Jwa2lfdmFsaWRfaXB2NBgUIAEoBBIZChFycGtpX2ludmFsaWRfaXB2NBgVIAEoBBIbChNycGtpX25vdF9mb3VuZF9pcHY0GBYgASgEEhcKD3Jwa2lfdmFsaWRfaXB2NhgYIAEoBBIZChFycGtpX2ludmFsaWRfaXB2NhgZIAEoBBIbChNycGtpX25vdF9mb3VuZF9pcHY2GBogASgEEkMKFnRvcF92b2xhdGlsZV9jb3VudHJpZXMYGyADKAsyIy5saXZlbWFwLnYxLkNvdW50cnlJbnN0YWJpbGl0eVN0YXRzEjcKEm1heF9wcmVwZW5kZWRfcGF0aBgcIAEoCzIbLmxpdmVtYXAudjEuUHJlcGVuZGluZ1N0YXRzEj8KFXRvcF91cHN0cmVhbV90cmFuc2l0cxgdIAMoCzIgLmxpdmVtYXAudjEuVXBzdHJlYW1UcmFuc2l0U3RhdHMibQoXQ291bnRyeUluc3RhYmlsaXR5U3RhdHMSFAoMY291bnRyeV9jb2RlGAEgASgJEhMKC2V2ZW50X2NvdW50GAIgASgNEhIKCnBlcmNlbnRhZ2UYAyABKAISEwoLdG90YWxfY291bnQYBCABKA0iawoPUHJlcGVuZGluZ1N0YXRzEgsKA2FzbhgBIAEoDRIPCgdhc19uYW1lGAIgASgJEg4KBnByZWZpeBgDIAEoCRITCgtwYXRoX2xlbmd0aBgEIAEoDRIVCg1wcmVwZW5kX2NvdW50GAUgASgNIl0KFFVwc3RyZWFtVHJhbnNpdFN0YXRzEgsKA2FzbhgBIAEoDRIPCgdhc19uYW1lGAIgASgJEhMKC3JvdXRlX2NvdW50GAMgASgNEhIKCnBlcmNlbnRhZ2UYBCABKAIicgoVRmxhcHBpZXN0TmV0d29ya1N0YXRzEgsKA2FzbhgBIAEoDRIUCgxuZXR3b3JrX25hbWUYAiABKAkSEgoKZXZlbnRfcmF0ZRgDIAEoAhISCgpmbGFwX2NvdW50GAQgASgNEg4KBnByZWZpeBgFIAEoCSLfAQoKTGVha0RldGFpbBIRCglsZWFrX3R5cGUYASABKA0SEgoKbGVha2VyX2FzbhgCIAEoDRISCgp2aWN0aW1fYXNuGAMgASgNEhYKDmxlYWtlcl9hc19uYW1lGAQgASgJEhYKDnZpY3RpbV9hc19uYW1lGAUgASgJEjIKEmxlYWtlcl9ycGtpX3N0YXR1cxgGIAEoDjIWLmxpdmVtYXAudjEuUlBLSVN0YXR1cxIyChJ2aWN0aW1fcnBraV9zdGF0dXMYByABKA4yFi5saXZlbWFwLnYxLlJQS0lTdGF0dXMiogMKD1N0YXRlVHJhbnNpdGlvbhITCgtpbmNpZGVudF9pZBgBIAEoCRIOCgZwcmVmaXgYAiABKAkSCwoDYXNuGAMgASgNEg8KB2FzX25hbWUYBCABKAkSIAoDZ2VvGAUgASgLMhMubGl2ZW1hcC52MS5HZW9EYXRhEgwKBGNpdHkYBiABKAkSDwoHY291bnRyeRgHIAEoCRItCgluZXdfc3RhdGUYCCABKA4yGi5saXZlbWFwLnYxLkNsYXNzaWZpY2F0aW9uEi0KCW9sZF9zdGF0ZRgJIAEoDjIaLmxpdmVtYXAudjEuQ2xhc3NpZmljYXRpb24SEgoKc3RhcnRfdGltZRgKIAEoAxIQCghlbmRfdGltZRgLIAEoAxIrCgtsZWFrX2RldGFpbBgMIAEoCzIWLmxpdmVtYXAudjEuTGVha0RldGFpbBIUCgxvcmdhbml6YXRpb24YDSABKAkSFwoPYW5vbWFseV9kZXRhaWxzGA4gASgJEisKC3Jwa2lfc3RhdHVzGA8gASgOMhYubGl2ZW1hcC52MS5SUEtJU3RhdHVzIlsKDUFsZXJ0TG9jYXRpb24SDAoEY2l0eRgBIAEoCRIPCgdjb3VudHJ5GAIgASgJEgsKA2xhdBgDIAEoAhILCgNsb24YBCABKAISEQoJcmFkaXVzX2ttGAUgASgCIsYDCgVBbGVydBIpCgphbGVydF90eXBlGAEgASgOMhUubGl2ZW1hcC52MS5BbGVydFR5cGUSKwoIbG9jYXRpb24YAiABKAsyGS5saXZlbWFwLnYxLkFsZXJ0TG9jYXRpb24SCwoDYXNuGAMgASgNEg8KB2NvdW50cnkYBCABKAkSMgoOY2xhc3NpZmljYXRpb24YBSABKA4yGi5saXZlbWFwLnYxLkNsYXNzaWZpY2F0aW9uEhQKDGV2ZW50c19jb3VudBgGIAEoDRINCgVkZWx0YRgHIAEoBRIRCgl0aW1lc3RhbXAYCCABKAMSGQoRaW1wYWN0ZWRfaXB2NF9pcHMYCSABKAQSHgoWaW1wYWN0ZWRfaXB2Nl9wcmVmaXhlcxgKIAEoDRIbChNwZXJjZW50YWdlX2luY3JlYXNlGAsgASgCEg8KB2FzX25hbWUYDCABKAkSFAoMb3JnYW5pemF0aW9uGA0gASgJEhEKCWFzbl9jb3VudBgOIAEoDRIVCg1hbm9tYWx5X3Njb3JlGA8gASgCEjIKDXNhbXBsZV9ldmVudHMYECADKAsyGy5saXZlbWFwLnYxLlN0YXRlVHJhbnNpdGlvbiIVChNTdHJlYW1BbGVydHNSZXF1ZXN0IjgKFFN0cmVhbUFsZXJ0c1Jlc3BvbnNlEiAKBWFsZXJ0GAEgASgLMhEubGl2ZW1hcC52MS5BbGVydCIYChZHZXRSZWNlbnRBbGVydHNSZXF1ZXN0IjwKF0dldFJlY2VudEFsZXJ0c1Jlc3BvbnNlEiEKBmFsZXJ0cxgBIAMoCzIRLmxpdmVtYXAudjEuQWxlcnQiUgodU3RyZWFtU3RhdGVUcmFuc2l0aW9uc1JlcXVlc3QSMQoNdGFyZ2V0X3N0YXRlcxgBIAMoDjIaLmxpdmVtYXAudjEuQ2xhc3NpZmljYXRpb24iUQoeU3RyZWFtU3RhdGVUcmFuc2l0aW9uc1Jlc3BvbnNlEi8KCnRyYW5zaXRpb24YASABKAsyGy5saXZlbWFwLnYxLlN0YXRlVHJhbnNpdGlvbiL6AQoQQ2xvdWRmbGFyZU91dGFnZRIKCgJpZBgBIAEoCRIOCgZzb3VyY2UYAiABKAkSFAoMb3V0YWdlX2NhdXNlGAMgASgJEhMKC291dGFnZV90eXBlGAQgASgJEg0KBXNjb3BlGAUgASgJEhMKC2Rlc2NyaXB0aW9uGAYgASgJEhEKCWxvY2F0aW9ucxgHIAMoCRIMCgRhc25zGAggAygNEg8KB2FzX25hbWUYCSABKAkSEgoKc3RhcnRfZGF0ZRgKIAEoCRIQCghlbmRfZGF0ZRgLIAEoCRIPCgdvbmdvaW5nGAwgASgIEhIKCmxpbmtlZF91cmwYDSABKAkiHQobR2V0Q2xvdWRmbGFyZU91dGFnZXNSZXF1ZXN0InUKHEdldENsb3VkZmxhcmVPdXRhZ2VzUmVzcG9uc2USLQoHb3V0YWdlcxgBIAMoCzIcLmxpdmVtYXAudjEuQ2xvdWRmbGFyZU91dGFnZRISCgpjb25maWd1cmVkGAIgASgIEhIKCnVwZGF0ZWRfYXQYAyABKAMiLAobR2V0RmxhcHBpZXN0TmV0d29ya3NSZXF1ZXN0Eg0KBWxpbWl0GAEgASgNIl0KHEdldEZsYXBwaWVzdE5ldHdvcmtzUmVzcG9uc2USPQoSZmxhcHBpZXN0X25ldHdvcmtzGAEgAygLMiEubGl2ZW1hcC52MS5GbGFwcGllc3ROZXR3b3JrU3RhdHMqwAIKDkNsYXNzaWZpY2F0aW9uEh4KGkNMQVNTSUZJQ0FUSU9OX1VOU1BFQ0lGSUVEEAASGAoUQ0xBU1NJRklDQVRJT05fQk9HT04QARIZChVDTEFTU0lGSUNBVElPTl9ISUpBQ0sQAhIdChlDTEFTU0lGSUNBVElPTl9ST1VURV9MRUFLEAMSGQoVQ0xBU1NJRklDQVRJT05fT1VUQUdFEAQSIgoeQ0xBU1NJRklDQVRJT05fRERPU19NSVRJR0FUSU9OEAUSFwoTQ0xBU1NJRklDQVRJT05fRkxBUBAGEh8KG0NMQVNTSUZJQ0FUSU9OX1BBVEhfSFVOVElORxAIEhwKGENMQVNTSUZJQ0FUSU9OX0RJU0NPVkVSWRAJEiMKH0NMQVNTSUZJQ0FUSU9OX01JTk9SX1JPVVRFX0xFQUsQCip0CgpSUEtJU3RhdHVzEhsKF1JQS0lfU1RBVFVTX1VOU1BFQ0lGSUVEEAASFQoRUlBLSV9TVEFUVVNfVkFMSUQQARIXChNSUEtJX1NUQVRVU19JTlZBTElEEAISGQoVUlBLSV9TVEFUVVNfTk9UX0ZPVU5EEAMqlQEKCUFsZXJ0VHlwZRIaChZBTEVSVF9UWVBFX1VOU1BFQ0lGSUVEEAASGgoWQUxFUlRfVFlQRV9CWV9MT0NBVElPThABEhUKEUFMRVJUX1RZUEVfQllfQVNOEAISGQoVQUxFUlRfVFlQRV9CWV9DT1VOVFJZEAMSHgoaQUxFUlRfVFlQRV9CWV9PUkdBTklaQVRJT04QBDK1BQoOTGl2ZU1hcFNlcnZpY2USXAoPU3Vic2NyaWJlRXZlbnRzEiIubGl2ZW1hcC52MS5TdWJzY3JpYmVFdmVudHNSZXF1ZXN0GiMubGl2ZW1hcC52MS5TdWJzY3JpYmVFdmVudHNSZXNwb25zZTABEksKCkdldFN1bW1hcnkSHS5saXZlbWFwLnYxLkdldFN1bW1hcnlSZXF1ZXN0Gh4ubGl2ZW1hcC52MS5HZXRTdW1tYXJ5UmVzcG9uc2UScQoWU3RyZWFtU3RhdGVUcmFuc2l0aW9ucxIpLmxpdmVtYXAudjEuU3RyZWFtU3RhdGVUcmFuc2l0aW9uc1JlcXVlc3QaKi5saXZlbWFwLnYxLlN0cmVhbVN0YXRlVHJhbnNpdGlvbnNSZXNwb25zZTABElMKDFN0cmVhbUFsZXJ0cxIfLmxpdmVtYXAudjEuU3RyZWFtQWxlcnRzUmVxdWVzdBogLmxpdmVtYXAudjEuU3RyZWFtQWxlcnRzUmVzcG9uc2UwARJaCg9HZXRSZWNlbnRBbGVydHMSIi5saXZlbWFwLnYxLkdldFJlY2VudEFsZXJ0c1JlcXVlc3QaIy5saXZlbWFwLnYxLkdldFJlY2VudEFsZXJ0c1Jlc3BvbnNlEmkKFEdldEZsYXBwaWVzdE5ldHdvcmtzEicubGl2ZW1hcC52MS5HZXRGbGFwcGllc3ROZXR3b3Jrc1JlcXVlc3QaKC5saXZlbWFwLnYxLkdldEZsYXBwaWVzdE5ldHdvcmtzUmVzcG9uc2USaQoUR2V0Q2xvdWRmbGFyZU91dGFnZXMSJy5saXZlbWFwLnYxLkdldENsb3VkZmxhcmVPdXRhZ2VzUmVxdWVzdBooLmxpdmVtYXAudjEuR2V0Q2xvdWRmbGFyZU91dGFnZXNSZXNwb25zZUKYAQoOY29tLmxpdmVtYXAudjFCDExpdmVtYXBQcm90b1ABWi9naXRodWIuY29tL3N1ZG9yYW5kb20vYmdwLXN0cmVhbS9wa2cvbGl2ZW1hcC92MaICA0xYWKoCCkxpdmVtYXAuVjHKAgpMaXZlbWFwXFYx4gIWTGl2ZW1hcFxWMVxHUEJNZXRhZGF0YeoCC0xpdmVtYXA6OlYxYgZwcm90bzM");
+  fileDesc("ChhsaXZlbWFwL3YxL2xpdmVtYXAucHJvdG8SCmxpdmVtYXAudjEiIwoHR2VvRGF0YRILCgNsYXQYASABKAISCwoDbG9uGAIgASgCInYKD0FnZ3JlZ2F0ZWRFdmVudBIgCgNnZW8YASABKAsyEy5saXZlbWFwLnYxLkdlb0RhdGESMgoOY2xhc3NpZmljYXRpb24YAiABKA4yGi5saXZlbWFwLnYxLkNsYXNzaWZpY2F0aW9uEg0KBWNvdW50GAMgASgNIkYKF1N1YnNjcmliZUV2ZW50c1Jlc3BvbnNlEisKBmV2ZW50cxgBIAMoCzIbLmxpdmVtYXAudjEuQWdncmVnYXRlZEV2ZW50IhgKFlN1YnNjcmliZUV2ZW50c1JlcXVlc3QiEwoRR2V0U3VtbWFyeVJlcXVlc3Qi/QEKE0NsYXNzaWZpY2F0aW9uQ291bnQSMgoOY2xhc3NpZmljYXRpb24YASABKA4yGi5saXZlbWFwLnYxLkNsYXNzaWZpY2F0aW9uEg0KBWNvdW50GAIgASgNEhsKE21lc3NhZ2VzX3Blcl9zZWNvbmQYAyABKAISEQoJYXNuX2NvdW50GAQgASgNEhQKDHByZWZpeF9jb3VudBgFIAEoDRIZChFpcHY0X3ByZWZpeF9jb3VudBgHIAEoDRIZChFpcHY2X3ByZWZpeF9jb3VudBgIIAEoDRISCgppcHY0X2NvdW50GAkgASgEEhMKC3RvdGFsX2NvdW50GAogASgEIjQKEENvbXBvc2l0aW9uRW50cnkSDAoEdHlwZRgBIAEoCRISCgpwZXJjZW50YWdlGAIgASgCIs0HChJHZXRTdW1tYXJ5UmVzcG9uc2USGwoTbWVzc2FnZXNfcGVyX3NlY29uZBgBIAEoAhIRCglhc25fY291bnQYAiABKA0SFAoMcHJlZml4X2NvdW50GAMgASgNEj4KFWNsYXNzaWZpY2F0aW9uX2NvdW50cxgFIAMoCzIfLmxpdmVtYXAudjEuQ2xhc3NpZmljYXRpb25Db3VudBIZChFpcHY0X3ByZWZpeF9jb3VudBgGIAEoDRIZChFpcHY2X3ByZWZpeF9jb3VudBgHIAEoDRISCgppcHY0X2NvdW50GAggASgEEhkKEWlucHV0X2NoYW5uZWxfbGVuGAkgASgNEh4KFmlucHV0X2NoYW5uZWxfY2FwYWNpdHkYCiABKA0SFwoPbWF4X2xhZ19zZWNvbmRzGAsgASgNEhoKEmxvYWRpbmdfaGlzdG9yaWNhbBgMIAEoCBI3ChFldmVudF9jb21wb3NpdGlvbhgNIAMoCzIcLmxpdmVtYXAudjEuQ29tcG9zaXRpb25FbnRyeRIwChBsYXN0X3Jwa2lfc3RhdHVzGA4gASgOMhYubGl2ZW1hcC52MS5SUEtJU3RhdHVzEkIKF2ZsYXBwaWVzdF9uZXR3b3JrX3N0YXRzGBcgAygLMiEubGl2ZW1hcC52MS5GbGFwcGllc3ROZXR3b3JrU3RhdHMSGAoQbGFyZ2VzdF9vcmdfbmFtZRgSIAEoCRIeChZsYXJnZXN0X29yZ19pcHY0X2NvdW50GBMgASgEEhcKD3Jwa2lfdmFsaWRfaXB2NBgUIAEoBBIZChFycGtpX2ludmFsaWRfaXB2NBgVIAEoBBIbChNycGtpX25vdF9mb3VuZF9pcHY0GBYgASgEEhcKD3Jwa2lfdmFsaWRfaXB2NhgYIAEoBBIZChFycGtpX2ludmFsaWRfaXB2NhgZIAEoBBIbChNycGtpX25vdF9mb3VuZF9pcHY2GBogASgEEkMKFnRvcF92b2xhdGlsZV9jb3VudHJpZXMYGyADKAsyIy5saXZlbWFwLnYxLkNvdW50cnlJbnN0YWJpbGl0eVN0YXRzEjcKEm1heF9wcmVwZW5kZWRfcGF0aBgcIAEoCzIbLmxpdmVtYXAudjEuUHJlcGVuZGluZ1N0YXRzEj8KFXRvcF91cHN0cmVhbV90cmFuc2l0cxgdIAMoCzIgLmxpdmVtYXAudjEuVXBzdHJlYW1UcmFuc2l0U3RhdHMSLQoMc291cmNlX3N0YXRzGB4gAygLMhcubGl2ZW1hcC52MS5Tb3VyY2VTdGF0cyJPCgtTb3VyY2VTdGF0cxIOCgZzb3VyY2UYASABKAkSGwoTbWVzc2FnZXNfcGVyX3NlY29uZBgCIAEoAhITCgt0b3RhbF9jb3VudBgDIAEoBCJtChdDb3VudHJ5SW5zdGFiaWxpdHlTdGF0cxIUCgxjb3VudHJ5X2NvZGUYASABKAkSEwoLZXZlbnRfY291bnQYAiABKA0SEgoKcGVyY2VudGFnZRgDIAEoAhITCgt0b3RhbF9jb3VudBgEIAEoDSJrCg9QcmVwZW5kaW5nU3RhdHMSCwoDYXNuGAEgASgNEg8KB2FzX25hbWUYAiABKAkSDgoGcHJlZml4GAMgASgJEhMKC3BhdGhfbGVuZ3RoGAQgASgNEhUKDXByZXBlbmRfY291bnQYBSABKA0iXQoUVXBzdHJlYW1UcmFuc2l0U3RhdHMSCwoDYXNuGAEgASgNEg8KB2FzX25hbWUYAiABKAkSEwoLcm91dGVfY291bnQYAyABKA0SEgoKcGVyY2VudGFnZRgEIAEoAiJyChVGbGFwcGllc3ROZXR3b3JrU3RhdHMSCwoDYXNuGAEgASgNEhQKDG5ldHdvcmtfbmFtZRgCIAEoCRISCgpldmVudF9yYXRlGAMgASgCEhIKCmZsYXBfY291bnQYBCABKA0SDgoGcHJlZml4GAUgASgJIt8BCgpMZWFrRGV0YWlsEhEKCWxlYWtfdHlwZRgBIAEoDRISCgpsZWFrZXJfYXNuGAIgASgNEhIKCnZpY3RpbV9hc24YAyABKA0SFgoObGVha2VyX2FzX25hbWUYBCABKAkSFgoOdmljdGltX2FzX25hbWUYBSABKAkSMgoSbGVha2VyX3Jwa2lfc3RhdHVzGAYgASgOMhYubGl2ZW1hcC52MS5SUEtJU3RhdHVzEjIKEnZpY3RpbV9ycGtpX3N0YXR1cxgHIAEoDjIWLmxpdmVtYXAudjEuUlBLSVN0YXR1cyKiAwoPU3RhdGVUcmFuc2l0aW9uEhMKC2luY2lkZW50X2lkGAEgASgJEg4KBnByZWZpeBgCIAEoCRILCgNhc24YAyABKA0SDwoHYXNfbmFtZRgEIAEoCRIgCgNnZW8YBSABKAsyEy5saXZlbWFwLnYxLkdlb0RhdGESDAoEY2l0eRgGIAEoCRIPCgdjb3VudHJ5GAcgASgJEi0KCW5ld19zdGF0ZRgIIAEoDjIaLmxpdmVtYXAudjEuQ2xhc3NpZmljYXRpb24SLQoJb2xkX3N0YXRlGAkgASgOMhoubGl2ZW1hcC52MS5DbGFzc2lmaWNhdGlvbhISCgpzdGFydF90aW1lGAogASgDEhAKCGVuZF90aW1lGAsgASgDEisKC2xlYWtfZGV0YWlsGAwgASgLMhYubGl2ZW1hcC52MS5MZWFrRGV0YWlsEhQKDG9yZ2FuaXphdGlvbhgNIAEoCRIXCg9hbm9tYWx5X2RldGFpbHMYDiABKAkSKwoLcnBraV9zdGF0dXMYDyABKA4yFi5saXZlbWFwLnYxLlJQS0lTdGF0dXMiWwoNQWxlcnRMb2NhdGlvbhIMCgRjaXR5GAEgASgJEg8KB2NvdW50cnkYAiABKAkSCwoDbGF0GAMgASgCEgsKA2xvbhgEIAEoAhIRCglyYWRpdXNfa20YBSABKAIixgMKBUFsZXJ0EikKCmFsZXJ0X3R5cGUYASABKA4yFS5saXZlbWFwLnYxLkFsZXJ0VHlwZRIrCghsb2NhdGlvbhgCIAEoCzIZLmxpdmVtYXAudjEuQWxlcnRMb2NhdGlvbhILCgNhc24YAyABKA0SDwoHY291bnRyeRgEIAEoCRIyCg5jbGFzc2lmaWNhdGlvbhgFIAEoDjIaLmxpdmVtYXAudjEuQ2xhc3NpZmljYXRpb24SFAoMZXZlbnRzX2NvdW50GAYgASgNEg0KBWRlbHRhGAcgASgFEhEKCXRpbWVzdGFtcBgIIAEoAxIZChFpbXBhY3RlZF9pcHY0X2lwcxgJIAEoBBIeChZpbXBhY3RlZF9pcHY2X3ByZWZpeGVzGAogASgNEhsKE3BlcmNlbnRhZ2VfaW5jcmVhc2UYCyABKAISDwoHYXNfbmFtZRgMIAEoCRIUCgxvcmdhbml6YXRpb24YDSABKAkSEQoJYXNuX2NvdW50GA4gASgNEhUKDWFub21hbHlfc2NvcmUYDyABKAISMgoNc2FtcGxlX2V2ZW50cxgQIAMoCzIbLmxpdmVtYXAudjEuU3RhdGVUcmFuc2l0aW9uIhUKE1N0cmVhbUFsZXJ0c1JlcXVlc3QiOAoUU3RyZWFtQWxlcnRzUmVzcG9uc2USIAoFYWxlcnQYASABKAsyES5saXZlbWFwLnYxLkFsZXJ0IhgKFkdldFJlY2VudEFsZXJ0c1JlcXVlc3QiPAoXR2V0UmVjZW50QWxlcnRzUmVzcG9uc2USIQoGYWxlcnRzGAEgAygLMhEubGl2ZW1hcC52MS5BbGVydCJSCh1TdHJlYW1TdGF0ZVRyYW5zaXRpb25zUmVxdWVzdBIxCg10YXJnZXRfc3RhdGVzGAEgAygOMhoubGl2ZW1hcC52MS5DbGFzc2lmaWNhdGlvbiJRCh5TdHJlYW1TdGF0ZVRyYW5zaXRpb25zUmVzcG9uc2USLwoKdHJhbnNpdGlvbhgBIAEoCzIbLmxpdmVtYXAudjEuU3RhdGVUcmFuc2l0aW9uIvoBChBDbG91ZGZsYXJlT3V0YWdlEgoKAmlkGAEgASgJEg4KBnNvdXJjZRgCIAEoCRIUCgxvdXRhZ2VfY2F1c2UYAyABKAkSEwoLb3V0YWdlX3R5cGUYBCABKAkSDQoFc2NvcGUYBSABKAkSEwoLZGVzY3JpcHRpb24YBiABKAkSEQoJbG9jYXRpb25zGAcgAygJEgwKBGFzbnMYCCADKA0SDwoHYXNfbmFtZRgJIAEoCRISCgpzdGFydF9kYXRlGAogASgJEhAKCGVuZF9kYXRlGAsgASgJEg8KB29uZ29pbmcYDCABKAgSEgoKbGlua2VkX3VybBgNIAEoCSIdChtHZXRDbG91ZGZsYXJlT3V0YWdlc1JlcXVlc3QijAEKHEdldENsb3VkZmxhcmVPdXRhZ2VzUmVzcG9uc2USLQoHb3V0YWdlcxgBIAMoCzIcLmxpdmVtYXAudjEuQ2xvdWRmbGFyZU91dGFnZRISCgpjb25maWd1cmVkGAIgASgIEhIKCnVwZGF0ZWRfYXQYAyABKAMSFQoNbGFzdF9lcnJvcl9hdBgEIAEoAyIsChtHZXRGbGFwcGllc3ROZXR3b3Jrc1JlcXVlc3QSDQoFbGltaXQYASABKA0iXQocR2V0RmxhcHBpZXN0TmV0d29ya3NSZXNwb25zZRI9ChJmbGFwcGllc3RfbmV0d29ya3MYASADKAsyIS5saXZlbWFwLnYxLkZsYXBwaWVzdE5ldHdvcmtTdGF0cyrAAgoOQ2xhc3NpZmljYXRpb24SHgoaQ0xBU1NJRklDQVRJT05fVU5TUEVDSUZJRUQQABIYChRDTEFTU0lGSUNBVElPTl9CT0dPThABEhkKFUNMQVNTSUZJQ0FUSU9OX0hJSkFDSxACEh0KGUNMQVNTSUZJQ0FUSU9OX1JPVVRFX0xFQUsQAxIZChVDTEFTU0lGSUNBVElPTl9PVVRBR0UQBBIiCh5DTEFTU0lGSUNBVElPTl9ERE9TX01JVElHQVRJT04QBRIXChNDTEFTU0lGSUNBVElPTl9GTEFQEAYSHwobQ0xBU1NJRklDQVRJT05fUEFUSF9IVU5USU5HEAgSHAoYQ0xBU1NJRklDQVRJT05fRElTQ09WRVJZEAkSIwofQ0xBU1NJRklDQVRJT05fTUlOT1JfUk9VVEVfTEVBSxAKKnQKClJQS0lTdGF0dXMSGwoXUlBLSV9TVEFUVVNfVU5TUEVDSUZJRUQQABIVChFSUEtJX1NUQVRVU19WQUxJRBABEhcKE1JQS0lfU1RBVFVTX0lOVkFMSUQQAhIZChVSUEtJX1NUQVRVU19OT1RfRk9VTkQQAyqVAQoJQWxlcnRUeXBlEhoKFkFMRVJUX1RZUEVfVU5TUEVDSUZJRUQQABIaChZBTEVSVF9UWVBFX0JZX0xPQ0FUSU9OEAESFQoRQUxFUlRfVFlQRV9CWV9BU04QAhIZChVBTEVSVF9UWVBFX0JZX0NPVU5UUlkQAxIeChpBTEVSVF9UWVBFX0JZX09SR0FOSVpBVElPThAEMrUFCg5MaXZlTWFwU2VydmljZRJcCg9TdWJzY3JpYmVFdmVudHMSIi5saXZlbWFwLnYxLlN1YnNjcmliZUV2ZW50c1JlcXVlc3QaIy5saXZlbWFwLnYxLlN1YnNjcmliZUV2ZW50c1Jlc3BvbnNlMAESSwoKR2V0U3VtbWFyeRIdLmxpdmVtYXAudjEuR2V0U3VtbWFyeVJlcXVlc3QaHi5saXZlbWFwLnYxLkdldFN1bW1hcnlSZXNwb25zZRJxChZTdHJlYW1TdGF0ZVRyYW5zaXRpb25zEikubGl2ZW1hcC52MS5TdHJlYW1TdGF0ZVRyYW5zaXRpb25zUmVxdWVzdBoqLmxpdmVtYXAudjEuU3RyZWFtU3RhdGVUcmFuc2l0aW9uc1Jlc3BvbnNlMAESUwoMU3RyZWFtQWxlcnRzEh8ubGl2ZW1hcC52MS5TdHJlYW1BbGVydHNSZXF1ZXN0GiAubGl2ZW1hcC52MS5TdHJlYW1BbGVydHNSZXNwb25zZTABEloKD0dldFJlY2VudEFsZXJ0cxIiLmxpdmVtYXAudjEuR2V0UmVjZW50QWxlcnRzUmVxdWVzdBojLmxpdmVtYXAudjEuR2V0UmVjZW50QWxlcnRzUmVzcG9uc2USaQoUR2V0RmxhcHBpZXN0TmV0d29ya3MSJy5saXZlbWFwLnYxLkdldEZsYXBwaWVzdE5ldHdvcmtzUmVxdWVzdBooLmxpdmVtYXAudjEuR2V0RmxhcHBpZXN0TmV0d29ya3NSZXNwb25zZRJpChRHZXRDbG91ZGZsYXJlT3V0YWdlcxInLmxpdmVtYXAudjEuR2V0Q2xvdWRmbGFyZU91dGFnZXNSZXF1ZXN0GigubGl2ZW1hcC52MS5HZXRDbG91ZGZsYXJlT3V0YWdlc1Jlc3BvbnNlQjFaL2dpdGh1Yi5jb20vc3Vkb3JhbmRvbS9iZ3Atc3RyZWFtL3BrZy9saXZlbWFwL3YxYgZwcm90bzM");
 
 /**
  * GeoData represents geographic coordinates.
@@ -333,6 +333,11 @@ export type GetSummaryResponse = Message<"livemap.v1.GetSummaryResponse"> & {
    * @generated from field: repeated livemap.v1.UpstreamTransitStats top_upstream_transits = 29;
    */
   topUpstreamTransits: UpstreamTransitStats[];
+
+  /**
+   * @generated from field: repeated livemap.v1.SourceStats source_stats = 30;
+   */
+  sourceStats: SourceStats[];
 };
 
 /**
@@ -341,6 +346,33 @@ export type GetSummaryResponse = Message<"livemap.v1.GetSummaryResponse"> & {
  */
 export const GetSummaryResponseSchema: GenMessage<GetSummaryResponse> = /*@__PURE__*/
   messageDesc(file_livemap_v1_livemap, 7);
+
+/**
+ * @generated from message livemap.v1.SourceStats
+ */
+export type SourceStats = Message<"livemap.v1.SourceStats"> & {
+  /**
+   * @generated from field: string source = 1;
+   */
+  source: string;
+
+  /**
+   * @generated from field: float messages_per_second = 2;
+   */
+  messagesPerSecond: number;
+
+  /**
+   * @generated from field: uint64 total_count = 3;
+   */
+  totalCount: bigint;
+};
+
+/**
+ * Describes the message livemap.v1.SourceStats.
+ * Use `create(SourceStatsSchema)` to create a new message.
+ */
+export const SourceStatsSchema: GenMessage<SourceStats> = /*@__PURE__*/
+  messageDesc(file_livemap_v1_livemap, 8);
 
 /**
  * @generated from message livemap.v1.CountryInstabilityStats
@@ -372,7 +404,7 @@ export type CountryInstabilityStats = Message<"livemap.v1.CountryInstabilityStat
  * Use `create(CountryInstabilityStatsSchema)` to create a new message.
  */
 export const CountryInstabilityStatsSchema: GenMessage<CountryInstabilityStats> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 8);
+  messageDesc(file_livemap_v1_livemap, 9);
 
 /**
  * @generated from message livemap.v1.PrependingStats
@@ -409,7 +441,7 @@ export type PrependingStats = Message<"livemap.v1.PrependingStats"> & {
  * Use `create(PrependingStatsSchema)` to create a new message.
  */
 export const PrependingStatsSchema: GenMessage<PrependingStats> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 9);
+  messageDesc(file_livemap_v1_livemap, 10);
 
 /**
  * @generated from message livemap.v1.UpstreamTransitStats
@@ -441,7 +473,7 @@ export type UpstreamTransitStats = Message<"livemap.v1.UpstreamTransitStats"> & 
  * Use `create(UpstreamTransitStatsSchema)` to create a new message.
  */
 export const UpstreamTransitStatsSchema: GenMessage<UpstreamTransitStats> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 10);
+  messageDesc(file_livemap_v1_livemap, 11);
 
 /**
  * @generated from message livemap.v1.FlappiestNetworkStats
@@ -480,7 +512,7 @@ export type FlappiestNetworkStats = Message<"livemap.v1.FlappiestNetworkStats"> 
  * Use `create(FlappiestNetworkStatsSchema)` to create a new message.
  */
 export const FlappiestNetworkStatsSchema: GenMessage<FlappiestNetworkStats> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 11);
+  messageDesc(file_livemap_v1_livemap, 12);
 
 /**
  * LeakDetail contains information specific to route leaks.
@@ -529,7 +561,7 @@ export type LeakDetail = Message<"livemap.v1.LeakDetail"> & {
  * Use `create(LeakDetailSchema)` to create a new message.
  */
 export const LeakDetailSchema: GenMessage<LeakDetail> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 12);
+  messageDesc(file_livemap_v1_livemap, 13);
 
 /**
  * StateTransition represents a change in classification for a prefix.
@@ -618,7 +650,7 @@ export type StateTransition = Message<"livemap.v1.StateTransition"> & {
  * Use `create(StateTransitionSchema)` to create a new message.
  */
 export const StateTransitionSchema: GenMessage<StateTransition> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 13);
+  messageDesc(file_livemap_v1_livemap, 14);
 
 /**
  * @generated from message livemap.v1.AlertLocation
@@ -655,7 +687,7 @@ export type AlertLocation = Message<"livemap.v1.AlertLocation"> & {
  * Use `create(AlertLocationSchema)` to create a new message.
  */
 export const AlertLocationSchema: GenMessage<AlertLocation> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 14);
+  messageDesc(file_livemap_v1_livemap, 15);
 
 /**
  * Alert represents a significant spike in anomalies.
@@ -753,7 +785,7 @@ export type Alert = Message<"livemap.v1.Alert"> & {
  * Use `create(AlertSchema)` to create a new message.
  */
 export const AlertSchema: GenMessage<Alert> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 15);
+  messageDesc(file_livemap_v1_livemap, 16);
 
 /**
  * @generated from message livemap.v1.StreamAlertsRequest
@@ -766,7 +798,7 @@ export type StreamAlertsRequest = Message<"livemap.v1.StreamAlertsRequest"> & {
  * Use `create(StreamAlertsRequestSchema)` to create a new message.
  */
 export const StreamAlertsRequestSchema: GenMessage<StreamAlertsRequest> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 16);
+  messageDesc(file_livemap_v1_livemap, 17);
 
 /**
  * @generated from message livemap.v1.StreamAlertsResponse
@@ -783,7 +815,7 @@ export type StreamAlertsResponse = Message<"livemap.v1.StreamAlertsResponse"> & 
  * Use `create(StreamAlertsResponseSchema)` to create a new message.
  */
 export const StreamAlertsResponseSchema: GenMessage<StreamAlertsResponse> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 17);
+  messageDesc(file_livemap_v1_livemap, 18);
 
 /**
  * @generated from message livemap.v1.GetRecentAlertsRequest
@@ -796,7 +828,7 @@ export type GetRecentAlertsRequest = Message<"livemap.v1.GetRecentAlertsRequest"
  * Use `create(GetRecentAlertsRequestSchema)` to create a new message.
  */
 export const GetRecentAlertsRequestSchema: GenMessage<GetRecentAlertsRequest> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 18);
+  messageDesc(file_livemap_v1_livemap, 19);
 
 /**
  * @generated from message livemap.v1.GetRecentAlertsResponse
@@ -813,7 +845,7 @@ export type GetRecentAlertsResponse = Message<"livemap.v1.GetRecentAlertsRespons
  * Use `create(GetRecentAlertsResponseSchema)` to create a new message.
  */
 export const GetRecentAlertsResponseSchema: GenMessage<GetRecentAlertsResponse> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 19);
+  messageDesc(file_livemap_v1_livemap, 20);
 
 /**
  * StreamStateTransitionsRequest is the request for state transition updates.
@@ -832,7 +864,7 @@ export type StreamStateTransitionsRequest = Message<"livemap.v1.StreamStateTrans
  * Use `create(StreamStateTransitionsRequestSchema)` to create a new message.
  */
 export const StreamStateTransitionsRequestSchema: GenMessage<StreamStateTransitionsRequest> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 20);
+  messageDesc(file_livemap_v1_livemap, 21);
 
 /**
  * StreamStateTransitionsResponse is the response for state transition updates.
@@ -851,7 +883,7 @@ export type StreamStateTransitionsResponse = Message<"livemap.v1.StreamStateTran
  * Use `create(StreamStateTransitionsResponseSchema)` to create a new message.
  */
 export const StreamStateTransitionsResponseSchema: GenMessage<StreamStateTransitionsResponse> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 21);
+  messageDesc(file_livemap_v1_livemap, 22);
 
 /**
  * @generated from message livemap.v1.CloudflareOutage
@@ -928,7 +960,7 @@ export type CloudflareOutage = Message<"livemap.v1.CloudflareOutage"> & {
  * Use `create(CloudflareOutageSchema)` to create a new message.
  */
 export const CloudflareOutageSchema: GenMessage<CloudflareOutage> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 22);
+  messageDesc(file_livemap_v1_livemap, 23);
 
 /**
  * @generated from message livemap.v1.GetCloudflareOutagesRequest
@@ -941,7 +973,7 @@ export type GetCloudflareOutagesRequest = Message<"livemap.v1.GetCloudflareOutag
  * Use `create(GetCloudflareOutagesRequestSchema)` to create a new message.
  */
 export const GetCloudflareOutagesRequestSchema: GenMessage<GetCloudflareOutagesRequest> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 23);
+  messageDesc(file_livemap_v1_livemap, 24);
 
 /**
  * @generated from message livemap.v1.GetCloudflareOutagesResponse
@@ -961,6 +993,11 @@ export type GetCloudflareOutagesResponse = Message<"livemap.v1.GetCloudflareOuta
    * @generated from field: int64 updated_at = 3;
    */
   updatedAt: bigint;
+
+  /**
+   * @generated from field: int64 last_error_at = 4;
+   */
+  lastErrorAt: bigint;
 };
 
 /**
@@ -968,7 +1005,7 @@ export type GetCloudflareOutagesResponse = Message<"livemap.v1.GetCloudflareOuta
  * Use `create(GetCloudflareOutagesResponseSchema)` to create a new message.
  */
 export const GetCloudflareOutagesResponseSchema: GenMessage<GetCloudflareOutagesResponse> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 24);
+  messageDesc(file_livemap_v1_livemap, 25);
 
 /**
  * @generated from message livemap.v1.GetFlappiestNetworksRequest
@@ -985,7 +1022,7 @@ export type GetFlappiestNetworksRequest = Message<"livemap.v1.GetFlappiestNetwor
  * Use `create(GetFlappiestNetworksRequestSchema)` to create a new message.
  */
 export const GetFlappiestNetworksRequestSchema: GenMessage<GetFlappiestNetworksRequest> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 25);
+  messageDesc(file_livemap_v1_livemap, 26);
 
 /**
  * @generated from message livemap.v1.GetFlappiestNetworksResponse
@@ -1002,7 +1039,7 @@ export type GetFlappiestNetworksResponse = Message<"livemap.v1.GetFlappiestNetwo
  * Use `create(GetFlappiestNetworksResponseSchema)` to create a new message.
  */
 export const GetFlappiestNetworksResponseSchema: GenMessage<GetFlappiestNetworksResponse> = /*@__PURE__*/
-  messageDesc(file_livemap_v1_livemap, 26);
+  messageDesc(file_livemap_v1_livemap, 27);
 
 /**
  * Classification defines the types of BGP anomalies or events.

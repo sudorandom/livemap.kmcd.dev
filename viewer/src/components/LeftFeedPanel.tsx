@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { RPKIStatus } from '../gen/livemap/v1/livemap_pb';
 import { formatShortNumber } from '../engine/classifications';
 import { formatOutageCause } from './CloudflareOutageOverlay';
+import { RpkiMeters } from './RpkiStatusBar';
 import {
   countryNameFromCode,
   type CloudflareOutageItem,
@@ -13,7 +14,7 @@ interface LeftFeedPanelProps {
   telemetry: TelemetrySnapshot;
 }
 
-type FeedView = 'anomalies' | 'cloudflare' | 'flappiest' | 'countries' | 'backbone';
+type FeedView = 'anomalies' | 'cloudflare' | 'flappiest' | 'countries' | 'backbone' | 'rpki';
 
 function formatElapsed(isoDate: string, nowMs: number): string {
   const start = Date.parse(isoDate);
@@ -173,6 +174,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     maxPrependedPath,
     largestOrgName,
     largestOrgIpv4Count,
+    rpki,
     lastAnomalyAddedAtMs,
     flappiestChangedAtMs,
   } = telemetry;
@@ -181,6 +183,9 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     upstreamTransits.length > 0 ||
     maxPrependedPath !== null ||
     (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
+  const hasRpki =
+    rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n ||
+    rpki.validIpv6 + rpki.invalidIpv6 + rpki.notFoundIpv6 > 0n;
   const activeCloudflare = cloudflareOutages.filter((o) => o.ongoing);
   const featuredCloudflare = activeCloudflare.slice(0, 3);
   const featuredBgpAnomalies = anomalies.slice(0, Math.max(0, 3 - featuredCloudflare.length));
@@ -204,6 +209,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     if (flappiestNetworks.length > 0) available.push('flappiest');
     if (volatileCountries.length > 0) available.push('countries');
     if (hasBackbone) available.push('backbone');
+    if (hasRpki) available.push('rpki');
     if (available.length === 0) return;
 
     const isDemo = telemetry.connectionState === 'demo';
@@ -250,6 +256,7 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     flappiestNetworks.length,
     volatileCountries.length,
     hasBackbone,
+    hasRpki,
     lastAnomalyAddedAtMs,
     activeView,
   ]);
@@ -259,7 +266,8 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
     hasExtraCloudflareView ||
     flappiestNetworks.length > 0 ||
     volatileCountries.length > 0 ||
-    hasBackbone;
+    hasBackbone ||
+    hasRpki;
   if (!hasAnything) return null;
 
   const isFlappyAnimating =
@@ -276,7 +284,9 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
           ? 'Top Flappiest Networks (24H)'
           : activeView === 'countries'
             ? 'Regional Route Volatility'
-            : 'Global Backbone Insights';
+            : activeView === 'rpki'
+              ? 'RPKI Route Validation'
+              : 'Global Backbone Insights';
 
   const dotColor =
     activeView === 'anomalies'
@@ -287,7 +297,9 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
           ? '#ffa033'
           : activeView === 'countries'
             ? '#ff6b4a'
-            : '#c285ff';
+            : activeView === 'rpki'
+              ? '#00f5a0'
+              : '#c285ff';
 
   return (
     <section
@@ -306,13 +318,14 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
         </div>
 
         <div className="flex items-center gap-[0.34rem]">
-          {(['anomalies', 'cloudflare', 'flappiest', 'countries', 'backbone'] as FeedView[]).map((v) => {
+          {(['anomalies', 'cloudflare', 'flappiest', 'countries', 'backbone', 'rpki'] as FeedView[]).map((v) => {
             const exists =
               (v === 'anomalies' && hasMajorAnomalies) ||
               (v === 'cloudflare' && hasExtraCloudflareView) ||
               (v === 'flappiest' && flappiestNetworks.length > 0) ||
               (v === 'countries' && volatileCountries.length > 0) ||
-              (v === 'backbone' && hasBackbone);
+              (v === 'backbone' && hasBackbone) ||
+              (v === 'rpki' && hasRpki);
             if (!exists) return null;
             return (
               <span
@@ -514,6 +527,8 @@ export function LeftFeedPanel({ telemetry }: LeftFeedPanelProps) {
             )}
           </div>
         )}
+
+        {activeView === 'rpki' && <RpkiMeters rpki={rpki} />}
       </div>
     </section>
   );
