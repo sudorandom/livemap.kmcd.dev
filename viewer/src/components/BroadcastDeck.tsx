@@ -627,11 +627,12 @@ function ActiveDisruptionColumns({
           idx < entries.length - 1 ? 'border-r border-[rgba(140,188,236,0.16)]' : '';
         if (entry.kind === 'cf') {
           const item = entry.item;
+          const uniqueLocNames = Array.from(new Set(item.locations.map(countryNameFromCode)));
           const locText =
-            item.locations.length > 0
-              ? item.locations.length <= 3
-                ? item.locations.map(countryNameFromCode).join(', ')
-                : `${item.locations.slice(0, 3).map(countryNameFromCode).join(', ')} +${item.locations.length - 3}`
+            uniqueLocNames.length > 0
+              ? uniqueLocNames.length <= 3
+                ? uniqueLocNames.join(', ')
+                : `${uniqueLocNames.slice(0, 3).join(', ')} +${uniqueLocNames.length - 3}`
               : item.scope || 'Global';
           const asnText =
             item.asns.length > 0

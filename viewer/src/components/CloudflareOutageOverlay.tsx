@@ -1,6 +1,7 @@
 import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
 import {
   countryNameFromCode,
+  extractCountryCode,
   type CloudflareOutageItem,
   type CriticalAnomalyItem,
 } from '../grpc/liveMapClient';
@@ -72,6 +73,71 @@ function boxesOverlap(a: Box, b: Box, padX = 0.35, padY = 0.3): boolean {
   );
 }
 
+const COUNTRY_NAME_TO_CODE: Map<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const code of Object.keys(COUNTRY_CENTROIDS)) {
+    const name = countryNameFromCode(code).toLowerCase();
+    if (name && name !== code.toLowerCase()) {
+      map.set(name, code);
+    }
+  }
+  return map;
+})();
+
+function resolveOutageCountry(
+  o: CloudflareOutageItem,
+): { code: string; isSubdivision: boolean } | null {
+  for (const raw of o.locations) {
+    const upper = raw.trim().toUpperCase();
+    if (!upper) continue;
+    const base = extractCountryCode(upper);
+    if (COUNTRY_CENTROIDS[base]) {
+      return { code: base, isSubdivision: upper.includes('-') };
+    }
+  }
+
+  // Fallback: inspect scope text (e.g. "Bogotá, CO" or "Bogotá, Colombia") when locations is empty
+  const scope = o.scope.trim();
+  if (scope) {
+    const tailCode = scope.match(/(?:^|,\s*)([A-Z]{2})$/);
+    if (tailCode && COUNTRY_CENTROIDS[tailCode[1]]) {
+      return { code: tailCode[1], isSubdivision: scope.includes(',') };
+    }
+    const parts = scope
+      .toLowerCase()
+      .split(/[,/()]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const code = COUNTRY_NAME_TO_CODE.get(parts[i]);
+      if (code) {
+        return { code, isSubdivision: parts.length > 1 };
+      }
+    }
+  }
+
+  return null;
+}
+
+function formatOutageMarkerTitle(
+  o: CloudflareOutageItem,
+  code: string,
+  isSubdivision: boolean,
+): string {
+  const countryName = countryNameFromCode(code);
+  const scope = o.scope.trim();
+  if (
+    scope &&
+    scope.length <= 24 &&
+    scope.toLowerCase() !== countryName.toLowerCase() &&
+    (o.source === 'TRAFFIC_ANOMALY' ||
+      (isSubdivision && !/grid|outage|disruption|network|corridor|national/i.test(scope)))
+  ) {
+    return scope;
+  }
+  return countryName;
+}
+
 function makeCenteredBox(cx: number, cy: number, w: number, h: number): Box {
   return {
     left: cx - w / 2,
@@ -100,8 +166,10 @@ export function CloudflareOutageOverlay({
   const seenCountries = new Set<string>();
   for (const o of outages) {
     if (rawMarkers.length >= maxMarkers) break;
-    if (!o.ongoing || o.locations.length === 0) continue;
-    const code = o.locations[0].toUpperCase();
+    if (!o.ongoing) continue;
+    const resolved = resolveOutageCountry(o);
+    if (!resolved) continue;
+    const { code, isSubdivision } = resolved;
     if (seenCountries.has(code)) continue;
     const coords = COUNTRY_CENTROIDS[code];
     if (!coords) continue;
@@ -111,7 +179,7 @@ export function CloudflareOutageOverlay({
     rawMarkers.push({
       id: o.id,
       severity: 'alert',
-      title: countryNameFromCode(code),
+      title: formatOutageMarkerTitle(o, code, isSubdivision),
       subtitle: formatOutageCause(o.outageCause),
       xPct: pos.xPct,
       yPct: pos.yPct,

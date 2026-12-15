@@ -249,12 +249,24 @@ const REGION_DISPLAY =
     ? new Intl.DisplayNames(['en'], { type: 'region' })
     : null;
 
+/**
+ * Extracts the ISO-3166-1 alpha-2 country code from either a plain country code ("CO")
+ * or an ISO-3166-2 subdivision code ("CO-DC", "US-CA").
+ */
+export function extractCountryCode(code: string): string {
+  if (!code) return '';
+  const trimmed = code.trim().toUpperCase();
+  const dashIdx = trimmed.indexOf('-');
+  return dashIdx > 0 ? trimmed.slice(0, dashIdx) : trimmed;
+}
+
 export function countryNameFromCode(code: string): string {
   if (!code) return 'Unknown';
+  const base = extractCountryCode(code);
   try {
-    return REGION_DISPLAY?.of(code.toUpperCase()) ?? code;
+    return REGION_DISPLAY?.of(base) ?? base;
   } catch {
-    return code;
+    return base;
   }
 }
 
