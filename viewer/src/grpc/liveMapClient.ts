@@ -632,6 +632,28 @@ export interface LiveMapStreamCallbacks {
   onTelemetryUpdate: (updater: (prev: TelemetrySnapshot) => TelemetrySnapshot) => void;
 }
 
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function waitForAbort(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+}
+
 export class ConnectLiveMapClient {
   private readonly endpoint: string;
   private readonly pulseBuffer: PulseSmoothingBuffer;
@@ -659,6 +681,7 @@ export class ConnectLiveMapClient {
     this.stopped = true;
     this.abortController?.abort();
     this.abortController = null;
+    this.lastAlertBurstAt.clear();
   }
 
   private async connectionLoop(): Promise<void> {
@@ -736,7 +759,7 @@ export class ConnectLiveMapClient {
     signal: AbortSignal,
   ): Promise<void> {
     while (!signal.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, 800));
+      await sleepAbortable(800, signal);
       if (signal.aborted) return;
       const resp = await client.getSummary({}, { signal });
       const nowMs = Date.now();
@@ -779,7 +802,7 @@ export class ConnectLiveMapClient {
 
     let syncing = await fetchOnce();
     while (!signal.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, syncing ? 3_000 : 60_000));
+      await sleepAbortable(syncing ? 3_000 : 60_000, signal);
       if (signal.aborted) return;
       syncing = await fetchOnce();
     }
@@ -827,8 +850,8 @@ export class ConnectLiveMapClient {
         }
       }
     } catch {
-      // Wait for primary stream to trigger reconnect if needed
-      await new Promise(() => {});
+      // Wait cleanly for the connection cycle to abort rather than leaking an unsettled Promise
+      await waitForAbort(signal);
     }
   }
 }

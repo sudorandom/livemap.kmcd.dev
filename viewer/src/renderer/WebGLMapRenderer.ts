@@ -53,6 +53,18 @@ interface FBO {
   height: number;
 }
 
+async function decodeImageBitmap(url: string): Promise<ImageBitmap> {
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch texture ${url}: HTTP ${resp.status}`);
+  }
+  const blob = await resp.blob();
+  return createImageBitmap(blob, {
+    colorSpaceConversion: 'none',
+    premultiplyAlpha: 'none',
+  });
+}
+
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const shader = gl.createShader(type);
   if (!shader) throw new Error('Failed to create WebGL2 shader');
@@ -324,19 +336,20 @@ export class WebGLMapRenderer {
       new Uint8Array([88, 0, 0, 255]),
     );
 
-    // 1x1 fallback for country ID lookup texture (0 = ocean)
+    // 1x1 fallback for country ID lookup texture (0 = ocean, R8 single channel)
     this.countryIdTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.countryIdTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
-      gl.RGBA,
+      gl.R8,
       1,
       1,
       0,
-      gl.RGBA,
+      gl.RED,
       gl.UNSIGNED_BYTE,
-      new Uint8Array([0, 0, 0, 255]),
+      new Uint8Array([0]),
     );
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -362,39 +375,40 @@ export class WebGLMapRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    // 1x1 fallback for rasterized city IP density layer (0 = no city light)
+    // 1x1 fallback for rasterized city IP density layer (RG8 dual channel)
     this.cityIpsTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.cityIpsTex);
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
-      gl.RGBA,
+      gl.RG8,
       1,
       1,
       0,
-      gl.RGBA,
+      gl.RG,
       gl.UNSIGNED_BYTE,
-      new Uint8Array([0, 0, 0, 255]),
+      new Uint8Array([0, 0]),
     );
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    // 1x1 fallback for rasterized peering cities layer (0 = no peering hub)
+    // 1x1 fallback for rasterized peering cities layer (RG8 dual channel)
     this.peeringCitiesTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.peeringCitiesTex);
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
-      gl.RGBA,
+      gl.RG8,
       1,
       1,
       0,
-      gl.RGBA,
+      gl.RG,
       gl.UNSIGNED_BYTE,
-      new Uint8Array([0, 0, 0, 255]),
+      new Uint8Array([0, 0]),
     );
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
@@ -439,104 +453,101 @@ export class WebGLMapRenderer {
   }
 
   public async loadElevationTexture(url: string): Promise<void> {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error(`Failed to load elevation texture: ${url}`));
-      img.src = url;
-    });
+    const bitmap = await decodeImageBitmap(url);
+    try {
+      if (this.disposed || this.gl.isContextLost()) return;
 
-    if (this.disposed) return;
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE0);
+      if (!this.reliefTex) this.reliefTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.reliefTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE0);
-    if (!this.reliefTex) this.reliefTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.reliefTex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const anisoExt =
+        gl.getExtension('EXT_texture_filter_anisotropic') ||
+        gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+      if (anisoExt) {
+        const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
+        gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+      }
 
-    const anisoExt =
-      gl.getExtension('EXT_texture_filter_anisotropic') ||
-      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
-    if (anisoExt) {
-      const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
-      gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      this.reliefLoaded = true;
+      this.mapDirty = true;
+    } finally {
+      bitmap.close();
     }
-
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    this.reliefLoaded = true;
-    this.mapDirty = true;
   }
 
   public async loadCountryIdTexture(url: string): Promise<void> {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error(`Failed to load country ID texture: ${url}`));
-      img.src = url;
-    });
+    const bitmap = await decodeImageBitmap(url);
+    try {
+      if (this.disposed || this.gl.isContextLost()) return;
 
-    if (this.disposed) return;
-
-    const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE1);
-    if (!this.countryIdTex) this.countryIdTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.countryIdTex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    this.countryIdLoaded = true;
-    if (this.choroplethMix > 0 || this.targetChoroplethMix > 0) {
-      this.mapDirty = true;
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE1);
+      if (!this.countryIdTex) this.countryIdTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.countryIdTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      // Single-channel R8 cuts 4096x2048 lookup VRAM by 75% (8.4MB vs 33.5MB)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, bitmap);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      this.countryIdLoaded = true;
+      if (this.choroplethMix > 0 || this.targetChoroplethMix > 0) {
+        this.mapDirty = true;
+      }
+    } finally {
+      bitmap.close();
     }
   }
 
   public async loadCityIpsTexture(url: string): Promise<void> {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error(`Failed to load city IP texture: ${url}`));
-      img.src = url;
-    });
+    const bitmap = await decodeImageBitmap(url);
+    try {
+      if (this.disposed || this.gl.isContextLost()) return;
 
-    if (this.disposed) return;
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE3);
+      if (!this.cityIpsTex) this.cityIpsTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.cityIpsTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      // Dual-channel RG8 halves 4096x2048 mipmapped VRAM (22MB vs 45MB)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, gl.RG, gl.UNSIGNED_BYTE, bitmap);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE3);
-    if (!this.cityIpsTex) this.cityIpsTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.cityIpsTex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const anisoExt =
+        gl.getExtension('EXT_texture_filter_anisotropic') ||
+        gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+      if (anisoExt) {
+        const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
+        gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+      }
 
-    const anisoExt =
-      gl.getExtension('EXT_texture_filter_anisotropic') ||
-      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
-    if (anisoExt) {
-      const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
-      gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
-    }
-
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    this.cityIpsLoaded = true;
-    if (this.cityIpsEnabled) {
-      this.mapDirty = true;
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      this.cityIpsLoaded = true;
+      if (this.cityIpsEnabled) {
+        this.mapDirty = true;
+      }
+    } finally {
+      bitmap.close();
     }
   }
 
@@ -554,40 +565,40 @@ export class WebGLMapRenderer {
   }
 
   public async loadPeeringCitiesTexture(url: string): Promise<void> {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error(`Failed to load peering cities texture: ${url}`));
-      img.src = url;
-    });
+    const bitmap = await decodeImageBitmap(url);
+    try {
+      if (this.disposed || this.gl.isContextLost()) return;
 
-    if (this.disposed) return;
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE4);
+      if (!this.peeringCitiesTex) this.peeringCitiesTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.peeringCitiesTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      // Dual-channel RG8 halves 4096x2048 mipmapped VRAM (22MB vs 45MB)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, gl.RG, gl.UNSIGNED_BYTE, bitmap);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE4);
-    if (!this.peeringCitiesTex) this.peeringCitiesTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.peeringCitiesTex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const anisoExt =
+        gl.getExtension('EXT_texture_filter_anisotropic') ||
+        gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+      if (anisoExt) {
+        const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
+        gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+      }
 
-    const anisoExt =
-      gl.getExtension('EXT_texture_filter_anisotropic') ||
-      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
-    if (anisoExt) {
-      const maxAniso = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number;
-      gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
-    }
-
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    this.peeringCitiesLoaded = true;
-    if (this.backboneMix > 0 || this.targetBackboneMix > 0) {
-      this.mapDirty = true;
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      this.peeringCitiesLoaded = true;
+      if (this.backboneMix > 0 || this.targetBackboneMix > 0) {
+        this.mapDirty = true;
+      }
+    } finally {
+      bitmap.close();
     }
   }
 
@@ -618,14 +629,19 @@ export class WebGLMapRenderer {
     }
 
     const wasOff = this.choroplethMix <= 0.002 && !this.paletteTransitioning;
+    let changed = false;
     for (let i = 0; i < 256 * 4; i++) {
       const v = rgba256[i] ?? 0;
-      this.targetPalette[i] = v;
+      if (this.targetPalette[i] !== v) {
+        changed = true;
+        this.targetPalette[i] = v;
+      }
       if (wasOff || immediate) {
         this.currentPalette[i] = v;
         this.uploadPaletteBuf[i] = v;
       }
     }
+    const mixChanged = this.targetChoroplethMix !== 1;
     this.targetChoroplethMix = 1;
     if (immediate) {
       this.choroplethMix = 1;
@@ -636,7 +652,7 @@ export class WebGLMapRenderer {
       this.uploadPaletteTexture();
       this.paletteTransitioning = false;
       this.mapDirty = true;
-    } else {
+    } else if (changed || mixChanged) {
       this.paletteTransitioning = true;
     }
   }
@@ -678,6 +694,14 @@ export class WebGLMapRenderer {
     const lpData = new Float32Array(buf, 12 + segFloatCount * 4, lpCount * 2);
 
     const gl = this.gl;
+
+    // Release any prior cable/landing GPU buffers before re-uploading
+    if (this.cableVbo) gl.deleteBuffer(this.cableVbo);
+    if (this.cableVao) gl.deleteVertexArray(this.cableVao);
+    if (this.cableFlowVbo) gl.deleteBuffer(this.cableFlowVbo);
+    if (this.cableFlowVao) gl.deleteVertexArray(this.cableFlowVao);
+    if (this.landingVbo) gl.deleteBuffer(this.landingVbo);
+    if (this.landingVao) gl.deleteVertexArray(this.landingVao);
 
     // Upload submarine cable segments VBO
     this.cableVao = gl.createVertexArray();

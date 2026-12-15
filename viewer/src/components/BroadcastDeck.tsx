@@ -1497,7 +1497,8 @@ export function BroadcastDeck({
   const leftStateRows = rows.filter((r) => LEFT_STATE_TYPES.has(r.type));
   const rightStateRows = rows.filter((r) => !LEFT_STATE_TYPES.has(r.type));
 
-  const topCountries = significantCountries.slice(0, 4);
+  // Always fill all 4 slots with the top volatile countries once the slide is shown
+  const topCountries = volatileCountries.slice(0, 4);
   const maxCountryPct = Math.max(0.05, ...topCountries.map((c) => c.percentage));
 
   const hasV4Rpki = rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n;

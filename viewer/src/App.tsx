@@ -171,12 +171,6 @@ export function App() {
     void renderer.loadCountryIdTexture('/assets/country-ids.png').catch((err) => {
       console.error('Failed to load country ID lookup texture:', err);
     });
-    void renderer.loadCityIpsTexture('/assets/city-ips.png').catch((err) => {
-      console.error('Failed to load fallback city IP texture:', err);
-    });
-    void renderer.loadPeeringCitiesTexture('/assets/peering-cities.png').catch((err) => {
-      console.error('Failed to load fallback peering cities texture:', err);
-    });
     void renderer.loadSubmarineCables('/assets/cables.bin').catch((err) => {
       console.error('Failed to load submarine cables:', err);
     });
@@ -223,25 +217,56 @@ export function App() {
     };
   }, [contextEpoch, initialConfig.solar, initialConfig.cities, initialConfig.targetFps]);
 
-  // Periodically refresh the collector's daily rasterized city IP map (every 24h in live mode)
+  // Load & daily-refresh rasterized city IP and peering layers (preferring collector in live mode without double-decoding)
   useEffect(() => {
-    if (demoMode) return;
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+
+    if (demoMode) {
+      void renderer.loadCityIpsTexture('/assets/city-ips.png').catch((err) => {
+        console.error('Failed to load city IP texture:', err);
+      });
+      void renderer.loadPeeringCitiesTexture('/assets/peering-cities.png').catch((err) => {
+        console.error('Failed to load peering cities texture:', err);
+      });
+      return;
+    }
+
     const base = initialConfig.endpoint.replace(/\/+$/, '');
-    if (!base) return;
+    let loadedFallbackCity = false;
+    let loadedFallbackPeer = false;
+
     const refreshFromCollector = () => {
-      const renderer = rendererRef.current;
-      if (!renderer) return;
+      const current = rendererRef.current;
+      if (!current) return;
       const cacheBust = Date.now();
-      void renderer
-        .loadCityIpsTexture(`${base}/assets/city-ips.png?t=${cacheBust}`)
-        .catch(() => {
-          // Keep bundled fallback texture if collector is still warming up or offline
-        });
-      void renderer
-        .loadPeeringCitiesTexture(`${base}/assets/peering-cities.png?t=${cacheBust}`)
-        .catch(() => {
-          // Keep bundled fallback texture if collector is still warming up or offline
-        });
+      if (base) {
+        void current
+          .loadCityIpsTexture(`${base}/assets/city-ips.png?t=${cacheBust}`)
+          .catch(() => {
+            if (!loadedFallbackCity) {
+              loadedFallbackCity = true;
+              void current.loadCityIpsTexture('/assets/city-ips.png').catch(() => {});
+            }
+          });
+        void current
+          .loadPeeringCitiesTexture(`${base}/assets/peering-cities.png?t=${cacheBust}`)
+          .catch(() => {
+            if (!loadedFallbackPeer) {
+              loadedFallbackPeer = true;
+              void current.loadPeeringCitiesTexture('/assets/peering-cities.png').catch(() => {});
+            }
+          });
+      } else {
+        if (!loadedFallbackCity) {
+          loadedFallbackCity = true;
+          void current.loadCityIpsTexture('/assets/city-ips.png').catch(() => {});
+        }
+        if (!loadedFallbackPeer) {
+          loadedFallbackPeer = true;
+          void current.loadPeeringCitiesTexture('/assets/peering-cities.png').catch(() => {});
+        }
+      }
     };
     refreshFromCollector();
     const dailyTimer = window.setInterval(refreshFromCollector, 24 * 60 * 60 * 1000);

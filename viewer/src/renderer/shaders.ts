@@ -614,9 +614,10 @@ void main() {
   intensity *= v_color.a * u_pulseAlpha;
   if (intensity < 0.002) discard;
 
-  vec3 col = v_color.rgb * intensity + vec3(1.0, 0.97, 0.94) * coreHot * v_color.a * u_pulseAlpha * 0.40;
+  float coreWhiteMix = mix(0.32, 0.22, isError);
+  vec3 col = v_color.rgb * intensity + vec3(1.0, 0.94, 0.92) * coreHot * v_color.a * u_pulseAlpha * coreWhiteMix;
   // Store opacity weight in alpha so strong error pulses occlude bright map terrain cleanly
-  float opacity = clamp(intensity * mix(0.45, 1.35, isError), 0.0, 1.0);
+  float opacity = clamp(intensity * mix(0.32, 1.45, isError), 0.0, 1.0);
   outColor = vec4(col, opacity);
 }
 `;

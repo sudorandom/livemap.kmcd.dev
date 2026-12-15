@@ -256,33 +256,37 @@ export function CloudflareOutageOverlay({
     };
   });
 
+  const hasLeaders = placed.some((m) => m.needsLeader && m.labelX !== null && m.labelY !== null);
+
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
-      {/* Hairline SVG leader connectors for displaced labels in crowded regions */}
-      <svg
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        className="absolute inset-0 w-full h-full"
-        aria-hidden="true"
-      >
-        {placed.map((m) => {
-          if (!m.needsLeader || m.labelX === null || m.labelY === null) return null;
-          const stroke =
-            m.severity === 'alert' ? 'rgba(255, 68, 68, 0.55)' : 'rgba(255, 176, 72, 0.50)';
-          return (
-            <line
-              key={`leader-${m.id}`}
-              x1={m.xPct}
-              y1={m.yPct}
-              x2={m.labelX}
-              y2={m.labelY}
-              stroke={stroke}
-              strokeWidth="1.5"
-              vectorEffect="non-scaling-stroke"
-            />
-          );
-        })}
-      </svg>
+      {/* Hairline SVG leader connectors (only mounted when a crowded label is displaced) */}
+      {hasLeaders && (
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="absolute inset-0 w-full h-full"
+          aria-hidden="true"
+        >
+          {placed.map((m) => {
+            if (!m.needsLeader || m.labelX === null || m.labelY === null) return null;
+            const stroke =
+              m.severity === 'alert' ? 'rgba(255, 68, 68, 0.55)' : 'rgba(255, 176, 72, 0.50)';
+            return (
+              <line
+                key={`leader-${m.id}`}
+                x1={m.xPct}
+                y1={m.yPct}
+                x2={m.labelX}
+                y2={m.labelY}
+                stroke={stroke}
+                strokeWidth="1.5"
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          })}
+        </svg>
+      )}
 
       {/* Beacon dots */}
       {placed.map((m) => {

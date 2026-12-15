@@ -19,6 +19,7 @@ interface CityBucket {
 }
 
 const MAX_QUEUE_SIZE = 120_000;
+const MAX_CITY_BUCKETS = 8_192;
 const BATCH_WINDOW_SEC = 0.1;
 
 /**
@@ -57,7 +58,7 @@ export class PulseSmoothingBuffer {
     const existing = this.cityMap.get(key);
     if (existing) {
       existing.count += capped;
-    } else {
+    } else if (this.cityMap.size < MAX_CITY_BUCKETS) {
       this.cityMap.set(key, { lat: qLat, lon: qLon, classification, count: capped });
     }
   }
@@ -194,8 +195,8 @@ export class PulseSmoothingBuffer {
       emitted++;
     }
 
-    // Periodically compact array head to keep memory flat
-    if (this.queueHead > 4096 && this.queueHead > this.queue.length / 2) {
+    // Compact array head promptly to keep memory flat
+    if (this.queueHead > 1024 && this.queueHead >= this.queue.length / 2) {
       this.queue = this.queue.slice(this.queueHead);
       this.queueHead = 0;
     }

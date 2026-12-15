@@ -159,30 +159,34 @@ export function PeeringHubsOverlay({
     return { ...m, snug: null, labelX: null, labelY: null, needsLeader: false };
   });
 
+  const hasLeaders = placed.some((m) => m.needsLeader && m.labelX !== null && m.labelY !== null);
+
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
-      <svg
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        className="absolute inset-0 w-full h-full"
-        aria-hidden="true"
-      >
-        {placed.map((m) => {
-          if (!m.needsLeader || m.labelX === null || m.labelY === null) return null;
-          return (
-            <line
-              key={`leader-${m.id}`}
-              x1={m.xPct}
-              y1={m.yPct}
-              x2={m.labelX}
-              y2={m.labelY}
-              stroke="rgba(95, 212, 255, 0.52)"
-              strokeWidth="1.5"
-              vectorEffect="non-scaling-stroke"
-            />
-          );
-        })}
-      </svg>
+      {hasLeaders && (
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="absolute inset-0 w-full h-full"
+          aria-hidden="true"
+        >
+          {placed.map((m) => {
+            if (!m.needsLeader || m.labelX === null || m.labelY === null) return null;
+            return (
+              <line
+                key={`leader-${m.id}`}
+                x1={m.xPct}
+                y1={m.yPct}
+                x2={m.labelX}
+                y2={m.labelY}
+                stroke="rgba(95, 212, 255, 0.52)"
+                strokeWidth="1.5"
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          })}
+        </svg>
+      )}
 
       {placed.map((m) => (
         <div
