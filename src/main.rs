@@ -1080,15 +1080,39 @@ fn meets_alert_volume_threshold(
     match alert_type {
         AlertType::ByLocation | AlertType::ByAsn => {
             if class == ClassificationType::Hijack {
-                ipv4_count >= 256 || ipv6_prefixes >= 1
+                ipv4_count >= 2_048 || ipv6_prefixes >= 16
             } else {
-                ipv4_count >= 1024 || ipv6_prefixes >= 4
+                ipv4_count >= 8_192 || ipv6_prefixes >= 64
             }
         }
-        AlertType::ByOrganization => ipv4_count >= 4096 || ipv6_prefixes >= 16,
-        AlertType::ByCountry => ipv4_count >= 10_000 || ipv6_prefixes >= 32,
+        AlertType::ByOrganization => ipv4_count >= 16_384 || ipv6_prefixes >= 128,
+        AlertType::ByCountry => ipv4_count >= 100_000 || ipv6_prefixes >= 250,
         AlertType::Unspecified => false,
     }
+}
+
+fn meets_country_alert_threshold(
+    class: ClassificationType,
+    ipv4_count: u64,
+    ipv6_prefixes: u32,
+    unique_prefixes: usize,
+    country_total_prefixes: usize,
+    unique_asns: usize,
+    unique_orgs: usize,
+) -> bool {
+    // A single ISP or organization going down is an ASN/Org alert, not a national outage.
+    if unique_asns < 2 || unique_orgs < 2 {
+        return false;
+    }
+    if meets_alert_volume_threshold(AlertType::ByCountry, class, ipv4_count, ipv6_prefixes) {
+        return true;
+    }
+    // Proportional gate for smaller countries: >= 1% of the country's routed prefixes
+    // (at least 10 prefixes and a /20 of IPv4 or 32 IPv6 prefixes).
+    country_total_prefixes > 0
+        && unique_prefixes >= 10
+        && (unique_prefixes as f64 / country_total_prefixes as f64) >= 0.01
+        && (ipv4_count >= 4_096 || ipv6_prefixes >= 32)
 }
 
 struct AlertCandidate {
@@ -2347,6 +2371,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 rw.cleanup(now_tick, 300); // 5 minutes window
                 rw.clone()
             };
+            let country_prefix_totals: HashMap<String, usize> = c_alert
+                .country_total_prefixes
+                .iter()
+                .map(|entry| (entry.key().clone(), entry.value().read().len()))
+                .collect();
             let emitted_alerts_val = emitted_alerts.clone();
             alerts = match tokio::task::spawn_blocking(move || {
                 let mut emitted_alerts_clone = emitted_alerts_val;
@@ -2401,6 +2430,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .max_by_key(|&(_, c)| c)
                         .map(|(c, _)| c)
                         .unwrap_or("");
+                    if top_city.is_empty() {
+                        continue;
+                    }
                     let top_country = country_counts
                         .into_iter()
                         .max_by_key(|&(_, c)| c)
@@ -2573,17 +2605,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     let alert_key = format!("country:{}:{}", country, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
+                    let (unique_asns_n, unique_orgs_n, unique_cities_n) = count_scope_diversity(v);
+                    let country_total = country_prefix_totals.get(country).copied().unwrap_or(0);
                     if count_recent >= 1
-                        && meets_alert_volume_threshold(
-                            AlertType::ByCountry,
+                        && meets_country_alert_threshold(
                             *class,
                             ipv4_count,
                             ipv6_prefixes,
+                            unique_prefixes.len(),
+                            country_total,
+                            unique_asns_n,
+                            unique_orgs_n,
                         )
                         && now_tick - last_emitted >= 300
                     {
-                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
-                            count_scope_diversity(v);
                         candidates.push(AlertCandidate {
                             alert_key,
                             prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
@@ -2653,7 +2688,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     let alert_key = format!("org:{}:{}", org, *class as i32);
                     let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
+                    let (unique_asns_n, unique_orgs_n, unique_cities_n) = count_scope_diversity(v);
                     if count_recent >= 1
+                        && unique_asns_n >= 2
                         && meets_alert_volume_threshold(
                             AlertType::ByOrganization,
                             *class,
@@ -2662,8 +2699,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         )
                         && now_tick - last_emitted >= 300
                     {
-                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
-                            count_scope_diversity(v);
                         candidates.push(AlertCandidate {
                             alert_key,
                             prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
@@ -3562,82 +3597,105 @@ mod connect_rpc_tests {
 
     #[test]
     fn test_meets_alert_volume_threshold() {
-        // Hijacks fire for a single /24 or single IPv6 prefix at ASN/Location scope
+        // Hijacks require at least a /21 (2048 IPs) or 16 IPv6 prefixes at ASN/Location scope
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Hijack,
+            1024,
+            15
+        ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Hijack,
-            256,
+            2_048,
             0
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByLocation,
             ClassificationType::Hijack,
             0,
-            1
-        ));
-        assert!(!meets_alert_volume_threshold(
-            AlertType::ByAsn,
-            ClassificationType::Hijack,
-            128,
-            0
+            16
         ));
 
-        // Outages & Route Leaks require >= 1024 IPv4 IPs (/22) or >= 4 IPv6 prefixes at ASN/Location
+        // Outages & Route Leaks require >= 8192 IPv4 IPs (/19) or >= 64 IPv6 prefixes at ASN/Location
         assert!(!meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Outage,
-            512,
-            3
+            4_096,
+            63
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Outage,
-            1024,
+            8_192,
             0
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByLocation,
             ClassificationType::RouteLeak,
             0,
-            4
+            64
         ));
 
-        // Organization & Country scopes scale higher
+        // Organization requires >= 16384 IPv4 IPs (/18) or >= 128 IPv6 prefixes
         assert!(!meets_alert_volume_threshold(
             AlertType::ByOrganization,
             ClassificationType::Outage,
-            2048,
-            15
+            8_192,
+            127
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByOrganization,
             ClassificationType::Outage,
-            4096,
+            16_384,
             0
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByOrganization,
             ClassificationType::Outage,
             0,
-            16
+            128
         ));
-        assert!(!meets_alert_volume_threshold(
-            AlertType::ByCountry,
+
+        // Country alerts reject single-ASN/org events and small US noise, but catch small-country % outages
+        assert!(!meets_country_alert_threshold(
             ClassificationType::Outage,
-            8192,
-            31
-        ));
-        assert!(meets_alert_volume_threshold(
-            AlertType::ByCountry,
-            ClassificationType::Outage,
-            10_000,
-            0
-        ));
-        assert!(meets_alert_volume_threshold(
-            AlertType::ByCountry,
-            ClassificationType::Outage,
+            150_000,
             0,
-            32
+            200,
+            250_000,
+            1,
+            1
+        ));
+        // 1,000 or 20,000 IPs across US (250k prefixes) is noise -> rejected
+        assert!(!meets_country_alert_threshold(
+            ClassificationType::Outage,
+            20_000,
+            0,
+            40,
+            250_000,
+            5,
+            5
+        ));
+        // 100k+ IPs across multiple orgs in a huge country -> accepted
+        assert!(meets_country_alert_threshold(
+            ClassificationType::Outage,
+            100_000,
+            0,
+            80,
+            250_000,
+            3,
+            3
+        ));
+        // 15 prefixes out of 500 (3%) with 6,144 IPs across 2 orgs in a small country -> accepted
+        assert!(meets_country_alert_threshold(
+            ClassificationType::Outage,
+            6_144,
+            0,
+            15,
+            500,
+            2,
+            2
         ));
     }
 }

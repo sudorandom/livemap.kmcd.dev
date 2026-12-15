@@ -180,7 +180,8 @@ impl RollingWindows {
             lat,
             lon,
         });
-        if lat != 0.0 || lon != 0.0 {
+        let has_city = entry.city.as_deref().is_some_and(|c| !c.is_empty());
+        if has_city && (lat != 0.0 || lon != 0.0) {
             self.by_location
                 .entry((lat_q, lon_q, class))
                 .or_default()

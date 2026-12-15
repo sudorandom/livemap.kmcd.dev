@@ -12,16 +12,30 @@ fn test_rolling_windows_add_and_cleanup() {
         20.0,
         12345,
         "AS12345".to_string(),
+        Some("Test Org".to_string()),
         Some("US".to_string()),
         Some("NYC".to_string()),
-        None,
         class,
         100,
         "10.0.0.0/24".to_string(),
     );
 
+    // Country-centroid fallback (no city) must NOT enter by_location
+    rw.add_event(
+        37.751,
+        -97.822,
+        54321,
+        "AS54321".to_string(),
+        Some("Other Org".to_string()),
+        Some("US".to_string()),
+        None,
+        class,
+        100,
+        "10.1.0.0/24".to_string(),
+    );
+
     assert_eq!(rw.by_location.len(), 1);
-    assert_eq!(rw.by_asn.len(), 1);
+    assert_eq!(rw.by_asn.len(), 2);
     assert_eq!(rw.by_country.len(), 1);
 
     // cleanup, current ts is 200, window is 50, so cut off is 150
