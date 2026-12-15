@@ -188,10 +188,6 @@ void main() {
     vec3 nightTint = vec3(0.32, 0.40, 0.58);
     vec3 dayTint = vec3(1.16, 1.15, 1.12);
     mapCol *= mix(nightTint, dayTint, dayFactor);
-    // Crisp anti-aliased daylight terminator line along sunDot == 0
-    float termFw = max(fwidth(sunDot), 0.0008);
-    float termLine = 1.0 - smoothstep(termFw * 0.4, termFw * 1.8, abs(sunDot));
-    mapCol = mix(mapCol, vec3(0.95, 0.84, 0.60), termLine * 0.48);
   }
 
   // --- ANALYTICAL MOLLWEIDE GRATICULE (15 deg grid, Equator & Prime Meridian) ---

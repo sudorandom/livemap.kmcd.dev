@@ -63,7 +63,7 @@ export function PacificCaption({ camera, mapScale, aspect }: PacificCaptionProps
     };
   }, []);
 
-  const pos = geoToViewportPercent(-26, -135, camera, mapScale, aspect);
+  const pos = geoToViewportPercent(0, -135, camera, mapScale, aspect);
   if (!pos) return null;
 
   const zoomVisible = camera.zoom < 1.18;
