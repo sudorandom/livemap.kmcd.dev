@@ -275,6 +275,10 @@ message CloudflareOutage {
     string end_date = 11;
     bool ongoing = 12;
     string linked_url = 13;
+    float lat = 14;
+    float lon = 15;
+    string city = 16;
+    string country = 17;
 }
 
 message GetCloudflareOutagesRequest {}

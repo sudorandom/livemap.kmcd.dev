@@ -135,6 +135,10 @@ export interface CloudflareOutageItem {
   startDate: string;
   endDate: string;
   ongoing: boolean;
+  lat?: number;
+  lon?: number;
+  city?: string;
+  country?: string;
 }
 
 export interface TelemetrySnapshot {
@@ -241,6 +245,10 @@ export function mapCloudflareOutage(o: CloudflareOutage): CloudflareOutageItem {
     startDate: o.startDate,
     endDate: o.endDate,
     ongoing: o.ongoing,
+    lat: o.lat !== 0 || o.lon !== 0 ? o.lat : undefined,
+    lon: o.lat !== 0 || o.lon !== 0 ? o.lon : undefined,
+    city: o.city || undefined,
+    country: o.country || undefined,
   };
 }
 

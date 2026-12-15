@@ -254,12 +254,51 @@ impl LiveMapTrait for LiveMapServiceImpl {
         _ctx: RequestContext,
         _req: ServiceRequest<'_, GetCloudflareOutagesRequest>,
     ) -> ServiceResult<GetCloudflareOutagesResponse> {
-        let guard = self.state.cloudflare_cache.read();
+        let (mut outages, configured, updated_at, last_error_at) = {
+            let guard = self.state.cloudflare_cache.read();
+            (
+                guard.outages.clone(),
+                guard.configured,
+                guard.updated_at,
+                guard.last_error_at,
+            )
+        };
+
+        // Lazily enrich any ASN/company outages that were fetched before BGP prefixes finished syncing
+        let needs_enrich = outages.iter().any(|o| {
+            o.ongoing
+                && o.lat == 0.0
+                && o.lon == 0.0
+                && (o.locations.is_empty() || !o.asns.is_empty())
+        });
+        if needs_enrich {
+            let classifier = self.classifier.clone();
+            let cache = self.state.cloudflare_cache.clone();
+            let enriched = tokio::task::spawn_blocking(move || {
+                for o in &mut outages {
+                    if o.ongoing && o.lat == 0.0 && o.lon == 0.0 {
+                        cloudflare::enrich_outage(o, &classifier);
+                    }
+                }
+                outages
+            })
+            .await
+            .unwrap_or_default();
+            // Write back resolved coordinates so subsequent RPC polls hit the warm cache
+            {
+                let mut guard = cache.write();
+                if guard.updated_at == updated_at {
+                    guard.outages = enriched.clone();
+                }
+            }
+            outages = enriched;
+        }
+
         Ok(Response::new(GetCloudflareOutagesResponse {
-            outages: guard.outages.clone(),
-            configured: guard.configured,
-            updated_at: guard.updated_at,
-            last_error_at: guard.last_error_at,
+            outages,
+            configured,
+            updated_at,
+            last_error_at,
             ..Default::default()
         }))
     }
@@ -1718,7 +1757,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .cloudflare_api_token
         .clone()
         .or_else(|| std::env::var("CLOUDFLARE_API_TOKEN").ok());
-    cloudflare::spawn_cloudflare_poller(cf_token, app_state.cloudflare_cache.clone());
+    cloudflare::spawn_cloudflare_poller(
+        cf_token,
+        app_state.cloudflare_cache.clone(),
+        classifier.clone(),
+    );
     city_ips::spawn_city_ips_refresh_task(app_state.city_ips.clone(), args.db_dir.clone());
     let workers = BgpWorkerPool::new(
         2,

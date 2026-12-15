@@ -327,6 +327,14 @@ pub enum LeakType {
     ValleyFreeViolation = 7,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsnGeoPresence {
+    pub lat: f32,
+    pub lon: f32,
+    pub city: String,
+    pub country: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeakDetail {
     pub leak_type: LeakType,
@@ -716,7 +724,7 @@ impl Classifier {
     }
 
     #[inline]
-    fn get_shard(&self, prefix: &str) -> &Mutex<LruCache<String, PrefixState>> {
+    pub(crate) fn get_shard(&self, prefix: &str) -> &Mutex<LruCache<String, PrefixState>> {
         let mut hash: u64 = 0xcbf29ce484222325;
         for &b in prefix.as_bytes() {
             hash ^= b as u64;
@@ -2442,6 +2450,169 @@ impl Classifier {
         None
     }
 
+    pub fn get_as_country(&self, asn: u32) -> Option<String> {
+        if asn == 0 {
+            return None;
+        }
+        if let Some(bgpkit) = self.bgpkit.read().clone()
+            && let Ok(Some(info)) = bgpkit.asinfo_get(asn)
+            && info.country.len() == 2
+        {
+            return Some(info.country.to_uppercase());
+        }
+        None
+    }
+
+    /// Estimate the dominant geographic city/country for a set of ASNs by weighting
+    /// all active routed prefixes in memory by IPv4 address space (and 256 per IPv6 prefix).
+    pub fn resolve_asns_top_location(
+        &self,
+        asns: &[u32],
+        country_filter: Option<&str>,
+    ) -> Option<AsnGeoPresence> {
+        let target_asns: HashSet<u32> = asns.iter().copied().filter(|&a| a != 0).collect();
+        if target_asns.is_empty() {
+            return None;
+        }
+        let filter_cc = country_filter
+            .map(|c| c.trim().split('-').next().unwrap_or("").to_uppercase())
+            .filter(|c| c.len() == 2);
+
+        let mut city_weights: HashMap<(String, String), (u64, f64, f64)> = HashMap::new();
+        let mut country_weights: HashMap<String, u64> = HashMap::new();
+
+        for shard in &self.shards {
+            let guard = shard.lock();
+            for (prefix_str, state) in guard.iter() {
+                let matches_asn = target_asns.contains(&state.last_origin_asn)
+                    || target_asns.contains(&state.historical_origin_asn);
+                if !matches_asn {
+                    continue;
+                }
+                let cc = state
+                    .country
+                    .as_deref()
+                    .map(|s| s.trim().to_uppercase())
+                    .unwrap_or_default();
+                if let Some(ref req_cc) = filter_cc
+                    && cc != *req_cc
+                {
+                    continue;
+                }
+                let weight: u64 = match IpNet::from_str(prefix_str) {
+                    Ok(IpNet::V4(v4)) if v4.prefix_len() > 0 && v4.prefix_len() <= 32 => {
+                        1u64 << (32 - v4.prefix_len())
+                    }
+                    Ok(IpNet::V6(_)) => 256,
+                    _ => 256,
+                };
+                if let Some(ref city) = state.city
+                    && !city.is_empty()
+                    && (state.lat != 0.0 || state.lon != 0.0)
+                {
+                    let entry = city_weights
+                        .entry((city.as_str().to_string(), cc.clone()))
+                        .or_insert((0, 0.0, 0.0));
+                    entry.0 = entry.0.saturating_add(weight);
+                    entry.1 += state.lat as f64 * weight as f64;
+                    entry.2 += state.lon as f64 * weight as f64;
+                }
+                if cc.len() == 2 {
+                    let e = country_weights.entry(cc).or_insert(0);
+                    *e = e.saturating_add(weight);
+                }
+            }
+        }
+
+        if let Some(((city, country), (w, sum_lat, sum_lon))) =
+            city_weights
+                .into_iter()
+                .max_by(|((c1, co1), (w1, _, _)), ((c2, co2), (w2, _, _))| {
+                    w1.cmp(w2)
+                        .then_with(|| c2.cmp(c1))
+                        .then_with(|| co2.cmp(co1))
+                })
+            && w > 0
+        {
+            return Some(AsnGeoPresence {
+                lat: (sum_lat / w as f64) as f32,
+                lon: (sum_lon / w as f64) as f32,
+                city,
+                country,
+            });
+        }
+
+        if let Some((country, _)) = country_weights
+            .into_iter()
+            .max_by(|(c1, w1), (c2, w2)| w1.cmp(w2).then_with(|| c2.cmp(c1)))
+        {
+            return Some(AsnGeoPresence {
+                lat: 0.0,
+                lon: 0.0,
+                city: String::new(),
+                country,
+            });
+        }
+
+        if filter_cc.is_none()
+            && let Some(country) = asns.iter().find_map(|&asn| self.get_as_country(asn))
+        {
+            return Some(AsnGeoPresence {
+                lat: 0.0,
+                lon: 0.0,
+                city: String::new(),
+                country,
+            });
+        }
+
+        None
+    }
+
+    /// Resolve a company/network name (from a Cloudflare outage without explicit ASNs)
+    /// to matching active ASNs in the routing table using whole-word org/name matching.
+    pub fn find_asns_by_name(&self, query: &str) -> Vec<u32> {
+        let cleaned = normalize_company_query(query);
+        if cleaned.len() < 3 {
+            return Vec::new();
+        }
+
+        let mut active_asns: HashSet<u32> = HashSet::new();
+        for shard in &self.shards {
+            let guard = shard.lock();
+            for (_, state) in guard.iter() {
+                if state.last_origin_asn != 0 {
+                    active_asns.insert(state.last_origin_asn);
+                }
+            }
+        }
+
+        let mut scored: Vec<(u8, u32)> = Vec::new();
+        for asn in active_asns {
+            let mut best_rank: u8 = 0;
+            for candidate in [self.get_as_org(asn), self.get_as_name(asn)]
+                .into_iter()
+                .flatten()
+            {
+                let rank = company_match_rank(&cleaned, &candidate);
+                if rank > best_rank {
+                    best_rank = rank;
+                }
+            }
+            if best_rank > 0 {
+                scored.push((best_rank, asn));
+            }
+        }
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let top_rank = scored.first().map(|(r, _)| *r).unwrap_or(0);
+        scored
+            .into_iter()
+            .filter(|(r, _)| *r == top_rank)
+            .take(16)
+            .map(|(_, asn)| asn)
+            .collect()
+    }
+
     pub fn clear_cache(&self) {
         self.bgpkit_version.fetch_add(1, Ordering::Relaxed);
         self.bgpkit_cache.as2org.clear();
@@ -2654,6 +2825,56 @@ impl Classifier {
 
         Some(event)
     }
+}
+
+fn normalize_company_query(raw: &str) -> String {
+    const STOP_WORDS: &[&str] = &[
+        "outage",
+        "disruption",
+        "incident",
+        "shutdown",
+        "network",
+        "networks",
+        "inc",
+        "llc",
+        "ltd",
+        "corp",
+        "corporation",
+        "company",
+        "sa",
+        "s.a",
+        "spa",
+        "gmbh",
+        "ag",
+        "bv",
+        "plc",
+        "the",
+    ];
+    let lower = raw.to_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty() && !STOP_WORDS.contains(t))
+        .collect();
+    tokens.join(" ")
+}
+
+fn company_match_rank(norm_query: &str, candidate: &str) -> u8 {
+    let norm_cand = normalize_company_query(candidate);
+    if norm_cand.is_empty() {
+        return 0;
+    }
+    if norm_cand == norm_query {
+        return 3;
+    }
+    if norm_cand.starts_with(&format!("{} ", norm_query)) {
+        return 2;
+    }
+    if norm_cand.contains(&format!(" {} ", norm_query))
+        || norm_cand.ends_with(&format!(" {}", norm_query))
+    {
+        return 1;
+    }
+    0
 }
 
 #[cfg(test)]

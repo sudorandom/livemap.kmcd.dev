@@ -162,24 +162,48 @@ export function CloudflareOutageOverlay({
   const maxMarkers = showAllAlerts ? Number.POSITIVE_INFINITY : 5;
   const rawMarkers: RawMarker[] = [];
 
-  // 1. Prefer ongoing Cloudflare Radar alerts first
-  const seenCountries = new Set<string>();
+  // 1. Prefer ongoing Cloudflare Radar alerts first (exact ASN-resolved city coords if present, else country centroid)
+  const seenCfKeys = new Set<string>();
   for (const o of outages) {
     if (rawMarkers.length >= maxMarkers) break;
     if (!o.ongoing) continue;
-    const resolved = resolveOutageCountry(o);
-    if (!resolved) continue;
-    const { code, isSubdivision } = resolved;
-    if (seenCountries.has(code)) continue;
-    const coords = COUNTRY_CENTROIDS[code];
-    if (!coords) continue;
-    const pos = geoToViewportPercent(coords[0], coords[1], camera, mapScale, aspect);
+
+    let lat: number | undefined;
+    let lon: number | undefined;
+    let title = '';
+    let dedupKey = '';
+
+    if (o.lat !== undefined && o.lon !== undefined && (o.lat !== 0 || o.lon !== 0)) {
+      lat = o.lat;
+      lon = o.lon;
+      const fallbackCountry = o.country || o.locations[0] || '';
+      title =
+        o.city?.trim() ||
+        (fallbackCountry ? countryNameFromCode(fallbackCountry) : '') ||
+        o.asName ||
+        o.scope ||
+        'Outage';
+      dedupKey = `geo:${Math.round(lat * 2)},${Math.round(lon * 2)}:${title.toLowerCase()}`;
+    } else {
+      const resolved = resolveOutageCountry(o);
+      if (!resolved) continue;
+      const { code, isSubdivision } = resolved;
+      const coords = COUNTRY_CENTROIDS[code];
+      if (!coords) continue;
+      lat = coords[0];
+      lon = coords[1];
+      title = formatOutageMarkerTitle(o, code, isSubdivision);
+      dedupKey = `cc:${code}`;
+    }
+
+    if (seenCfKeys.has(dedupKey)) continue;
+    const pos = geoToViewportPercent(lat, lon, camera, mapScale, aspect);
     if (!pos) continue;
-    seenCountries.add(code);
+    seenCfKeys.add(dedupKey);
     rawMarkers.push({
       id: o.id,
       severity: 'alert',
-      title: formatOutageMarkerTitle(o, code, isSubdivision),
+      title,
       subtitle: formatOutageCause(o.outageCause),
       xPct: pos.xPct,
       yPct: pos.yPct,

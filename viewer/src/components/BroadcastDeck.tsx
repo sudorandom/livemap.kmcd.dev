@@ -628,12 +628,15 @@ function ActiveDisruptionColumns({
         if (entry.kind === 'cf') {
           const item = entry.item;
           const uniqueLocNames = Array.from(new Set(item.locations.map(countryNameFromCode)));
+          const resolvedCountryName = item.country ? countryNameFromCode(item.country) : '';
           const locText =
-            uniqueLocNames.length > 0
-              ? uniqueLocNames.length <= 3
-                ? uniqueLocNames.join(', ')
-                : `${uniqueLocNames.slice(0, 3).join(', ')} +${uniqueLocNames.length - 3}`
-              : item.scope || 'Global';
+            item.city && resolvedCountryName
+              ? `${item.city}, ${resolvedCountryName}`
+              : uniqueLocNames.length > 0
+                ? uniqueLocNames.length <= 3
+                  ? uniqueLocNames.join(', ')
+                  : `${uniqueLocNames.slice(0, 3).join(', ')} +${uniqueLocNames.length - 3}`
+                : resolvedCountryName || item.scope || 'Global';
           const asnText =
             item.asns.length > 0
               ? item.asName
