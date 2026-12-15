@@ -63,5 +63,4 @@ path = "src/bin_test.rs"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 

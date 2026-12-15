@@ -1,0 +1,68 @@
+name: warm-release-cache
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'proto/**'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/warm-release-cache.yml'
+  schedule:
+    # Keep GitHub Actions 7-day release caches warm weekly
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: warm-release-cache
+  cancel-in-progress: true
+
+jobs:
+  warm-cache:
+    name: Warm ${{ matrix.arch_name }} cache
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+            arch_name: linux_amd64
+          - os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            arch_name: linux_arm64
+          - os: macos-latest
+            rust_target: aarch64-apple-darwin
+            arch_name: darwin_arm64
+          - os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            arch_name: windows_amd64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libcurl4-openssl-dev
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+          key: ${{ matrix.rust_target }}
+
+      - name: Build Rust Backend (warm release deps)
+        shell: bash
+        run: |
+          cargo build --release --target ${{ matrix.rust_target }} --bin bgp-collector --bin bgp-indexer
