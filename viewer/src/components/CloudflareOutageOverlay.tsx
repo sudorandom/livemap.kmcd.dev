@@ -34,8 +34,12 @@ export function formatOutageCause(cause: string): string {
       return 'CYBERATTACK';
     case 'TRAFFIC_ANOMALY':
       return 'TRAFFIC DROP';
+    case 'UNKNOWN':
+    case 'UNSPECIFIED':
+    case '':
+      return 'OUTAGE';
     default:
-      return cause ? cause.replace(/_/g, ' ').toUpperCase() : 'OUTAGE';
+      return cause.replace(/_/g, ' ').toUpperCase();
   }
 }
 
