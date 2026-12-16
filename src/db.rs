@@ -1076,6 +1076,7 @@ impl Db {
         let mut merged: Vec<ActivityFrame> = Vec::new();
         let mut cur_bucket_id: Option<i64> = None;
         let mut cur_ts: i64 = 0;
+        let mut cur_window_secs: u32 = 0;
         let mut cur_events: HashMap<(i32, i32, i32), u32> = HashMap::new();
         let mut cur_alerts: HashMap<String, Alert> = HashMap::new();
         let mut cur_outages: HashMap<String, crate::livemap_proto::CloudflareOutage> =
@@ -1083,7 +1084,7 @@ impl Db {
 
         let flush = |merged: &mut Vec<ActivityFrame>,
                      ts: i64,
-                     bucket_secs: u32,
+                     window_secs: u32,
                      events_map: &mut HashMap<(i32, i32, i32), u32>,
                      alerts_map: &mut HashMap<String, Alert>,
                      outages_map: &mut HashMap<String, crate::livemap_proto::CloudflareOutage>| {
@@ -1102,7 +1103,7 @@ impl Db {
                 .collect();
             merged.push(ActivityFrame {
                 timestamp: ts,
-                window_seconds: bucket_secs,
+                window_seconds: window_secs,
                 events,
                 alerts: alerts_map.drain().map(|(_, a)| a).collect(),
                 cloudflare_outages: outages_map.drain().map(|(_, o)| o).collect(),
@@ -1118,14 +1119,16 @@ impl Db {
                 flush(
                     &mut merged,
                     cur_ts,
-                    bucket as u32,
+                    cur_window_secs.min(bucket as u32),
                     &mut cur_events,
                     &mut cur_alerts,
                     &mut cur_outages,
                 );
+                cur_window_secs = 0;
             }
             cur_bucket_id = Some(bid);
             cur_ts = frame.timestamp;
+            cur_window_secs = cur_window_secs.saturating_add(frame.window_seconds.max(60));
 
             for ev in frame.events {
                 if ev.count == 0 {
@@ -1167,7 +1170,7 @@ impl Db {
             flush(
                 &mut merged,
                 cur_ts,
-                bucket as u32,
+                cur_window_secs.min(bucket as u32),
                 &mut cur_events,
                 &mut cur_alerts,
                 &mut cur_outages,
@@ -1512,11 +1515,25 @@ mod tests {
         let raw = db.get_activity_history(0, 1000, 60);
         assert_eq!(raw.len(), 3);
 
+        // 2-minute bucket (default) merges t=300+360 into a full 120s bucket and marks t=600 as partial 60s
+        let merged_2m = db.get_activity_history(0, 1000, 120);
+        assert_eq!(merged_2m.len(), 3);
+        assert_eq!(merged_2m[0].window_seconds, 60);
+        assert_eq!(merged_2m[1].window_seconds, 60);
+
+        // Consecutive 1m frames inside the same 2-minute bucket (t=240, t=300 -> bid=2) merge cleanly
+        db.record_activity_frame(&make_frame(240, 12, "cf-1"));
+        let merged_2m_full = db.get_activity_history(0, 1000, 120);
+        assert_eq!(merged_2m_full[0].events[0].count, 27);
+        assert_eq!(merged_2m_full[0].window_seconds, 120);
+
         // 5-minute bucket merges t=300+360 -> count 40, dedups cf-1, and keeps t=600 separate
-        let merged = db.get_activity_history(0, 1000, 300);
+        let merged = db.get_activity_history(300, 1000, 300);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].events[0].count, 40);
+        assert_eq!(merged[0].window_seconds, 120);
         assert_eq!(merged[0].cloudflare_outages.len(), 1);
         assert_eq!(merged[1].events[0].count, 10);
+        assert_eq!(merged[1].window_seconds, 60);
     }
 }

@@ -254,6 +254,13 @@ export function analyzeTimelapseHistory(
 
     if (total <= 0 || cells < 4) {
       incomplete = true;
+    } else if (
+      bucketSeconds > 60 &&
+      frames[i].windowSeconds > 0 &&
+      frames[i].windowSeconds < bucketSeconds * 0.75
+    ) {
+      // Partial multi-minute bucket (e.g. only 1 of 2 minutes recorded at an edge or reconnect)
+      incomplete = true;
     } else if (medianUpdates > 0) {
       // Severe dropout compared to median minute volume indicates a collector reconnect/stall
       if (total < medianUpdates * 0.30) {
@@ -397,7 +404,7 @@ export function analyzeTimelapseHistory(
       frameIndex: quietestFrameIndex,
       timestampSec: frames[quietestFrameIndex].timestampSec,
       kind: 'quietest_minute',
-      badge: 'QUIETEST MINUTE',
+      badge: bucketSeconds <= 60 ? 'QUIETEST MINUTE' : 'QUIETEST PERIOD',
       headline: `${formatShortNumber(perMin)} updates/min`,
       metric: pctBelow > 0 ? `-${pctBelow}% vs median` : formatUtcTimeShort(frames[quietestFrameIndex].timestampSec),
       detail: formatUtcTimeShort(frames[quietestFrameIndex].timestampSec),

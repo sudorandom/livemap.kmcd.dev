@@ -996,7 +996,7 @@ export async function fetchActivityHistory(
   const hours = options.hours && options.hours > 0 ? options.hours : 24;
   const startTs =
     options.startTs && options.startTs > 0 ? options.startTs : Math.max(0, endTs - Math.round(hours * 3600));
-  const bucketSeconds = options.bucketSeconds && options.bucketSeconds >= 60 ? options.bucketSeconds : 300;
+  const bucketSeconds = options.bucketSeconds && options.bucketSeconds >= 60 ? options.bucketSeconds : 60;
 
   const resp = await client.getActivityHistory(
     {

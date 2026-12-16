@@ -897,7 +897,7 @@ interface DemoTurbulenceEpisode {
  */
 export function buildDemoHistoryFrames(
   hours = 24,
-  bucketSeconds = 300,
+  bucketSeconds = 60,
   stressAlerts = false,
 ): SnapshotBundle[] {
   const totalSec = Math.max(600, Math.round(hours * 3600));

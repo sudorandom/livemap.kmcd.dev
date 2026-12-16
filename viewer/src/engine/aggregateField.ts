@@ -188,11 +188,14 @@ function quantile(values: number[], q: number, floorVal: number): number {
 /**
  * Builds keyed spatial splat maps for a timelapse sequence with:
  *   1. Sequence-locked centroids per spatial bin (eliminates inter-minute coordinate jitter),
- *   2. Robust p98.5 global normalization per channel (prevents one spike from dimming 24h),
- *   3. C2-smooth cubic B-spline sampling via `sampleCubicBSplineHeatmapFrames` feeding the GPU fluid-fire field.
+ *   2. Sliding 2-tick rolling average (prev + current, stride 1) so abrupt spikes smooth over 2 ticks,
+ *   3. Robust p98.5 global normalization per channel (prevents one spike from dimming 24h),
+ *   4. C2-smooth cubic B-spline sampling via `sampleCubicBSplineHeatmapFrames` feeding the GPU fluid field.
  */
 export function buildSmoothedTimelapseFrames(
   frames: {
+    timestampSec?: number;
+    windowSeconds?: number;
     events: ActivityAggregatePoint[];
     anomalies: CriticalAnomalyItem[];
     cloudflareOutages: CloudflareOutageItem[];
@@ -200,10 +203,9 @@ export function buildSmoothedTimelapseFrames(
 ): KeyedHeatmapFrame[] {
   if (frames.length === 0) return [];
 
-  // Pass 1: Bin each frame into 0.25-deg cells and accumulate sequence-wide stable centroids + log samples
+  // Pass 1: Bin each frame into 0.25-deg cells and accumulate sequence-wide stable centroids
   const rawMaps: Map<string, CellAccumulator>[] = [];
   const globalCentroids = new Map<string, { sumLat: number; sumLon: number; totalCount: number }>();
-  const logSamples: [number[], number[], number[]] = [[], [], []];
 
   for (const frame of frames) {
     const cells = new Map<string, CellAccumulator>();
@@ -260,7 +262,6 @@ export function buildSmoothedTimelapseFrames(
     }
 
     for (const [key, cell] of cells) {
-      logSamples[cell.channel].push(Math.log1p(cell.count));
       const g = globalCentroids.get(key);
       if (g) {
         g.sumLat += cell.sumLat;
@@ -275,6 +276,62 @@ export function buildSmoothedTimelapseFrames(
       }
     }
     rawMaps.push(cells);
+  }
+
+  // Pass 1b: Sliding 2-tick rolling window (prev + current, stride 1) so abrupt changes average over two ticks
+  // (e.g., at 1-minute resolution, each tick renders the rolling 2-minute average advancing 1 minute at a time)
+  let nominalStepSec = frames[0]?.windowSeconds ?? 60;
+  if (frames.length >= 2) {
+    const deltas: number[] = [];
+    for (let i = 1; i < frames.length; i++) {
+      const prevTs = frames[i - 1].timestampSec;
+      const curTs = frames[i].timestampSec;
+      if (prevTs !== undefined && curTs !== undefined && curTs > prevTs) {
+        deltas.push(curTs - prevTs);
+      }
+    }
+    if (deltas.length > 0) {
+      deltas.sort((a, b) => a - b);
+      nominalStepSec = Math.max(30, deltas[Math.floor(deltas.length / 2)]);
+    }
+  }
+  const maxMergeGapSec = nominalStepSec * 1.75;
+
+  const rolledMaps: Map<string, { count: number; channel: HeatChannel }>[] = [];
+  const logSamples: [number[], number[], number[]] = [[], [], []];
+
+  for (let i = 0; i < rawMaps.length; i++) {
+    const cur = rawMaps[i];
+    const prevTs = i > 0 ? frames[i - 1].timestampSec : undefined;
+    const curTs = frames[i].timestampSec;
+    const canBlendPrev =
+      i > 0 &&
+      (prevTs === undefined || curTs === undefined || curTs - prevTs <= maxMergeGapSec);
+
+    const merged = new Map<string, { count: number; channel: HeatChannel }>();
+    if (!canBlendPrev) {
+      for (const [key, cell] of cur) {
+        merged.set(key, { count: cell.count, channel: cell.channel });
+      }
+    } else {
+      const prev = rawMaps[i - 1];
+      for (const [key, cell] of prev) {
+        merged.set(key, { count: cell.count * 0.5, channel: cell.channel });
+      }
+      for (const [key, cell] of cur) {
+        const existing = merged.get(key);
+        if (existing) {
+          existing.count += cell.count * 0.5;
+        } else {
+          merged.set(key, { count: cell.count * 0.5, channel: cell.channel });
+        }
+      }
+    }
+
+    for (const entry of merged.values()) {
+      logSamples[entry.channel].push(Math.log1p(entry.count));
+    }
+    rolledMaps.push(merged);
   }
 
   // Pre-project stable sequence-wide Mollweide coordinates per cell key
@@ -292,12 +349,12 @@ export function buildSmoothedTimelapseFrames(
 
   // Sequence-wide density scale so live multi-thousand-cell feeds keep crisp continental relief
   const avgCellsPerFrame =
-    rawMaps.reduce((acc, m) => acc + m.size, 0) / Math.max(1, rawMaps.length);
+    rolledMaps.reduce((acc, m) => acc + m.size, 0) / Math.max(1, rolledMaps.length);
   const densityScale = Math.min(1.0, Math.pow(900 / Math.max(900, avgCellsPerFrame), 0.35));
 
-  // Pass 2: Convert each frame into normalized heat source splats at stable geographic positions
+  // Pass 2: Convert each rolled frame into normalized heat source splats at stable geographic positions
   const keyedFrames: KeyedHeatmapFrame[] = [];
-  for (const cells of rawMaps) {
+  for (const cells of rolledMaps) {
     const frameMap: KeyedHeatmapFrame = new Map();
     for (const [key, cell] of cells) {
       const pos = stablePos.get(key);

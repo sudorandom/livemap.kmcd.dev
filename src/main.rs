@@ -379,7 +379,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
             end_ts.saturating_sub(24 * 3600)
         };
         let bucket_seconds = if req.bucket_seconds == 0 {
-            300
+            60
         } else {
             req.bucket_seconds.clamp(60, 3600)
         };
