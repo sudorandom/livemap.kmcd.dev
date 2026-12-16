@@ -30,39 +30,9 @@ const SCREENSHOTS = [
   },
 ];
 
-const FALLBACK_RECORDINGS = [
-  {
-    id: 'tWgJMYkC30w',
-    title: 'Digital Pulse: Real-Time Global Internet Map [4K]',
-    duration: '27:01',
-    published: 'Recent broadcast',
-    views: '',
-    thumbnail: 'https://i.ytimg.com/vi/tWgJMYkC30w/hq720.jpg',
-    url: 'https://www.youtube.com/watch?v=tWgJMYkC30w',
-  },
-  {
-    id: 'fU9ZZ8nfJd8',
-    title: 'Digital Pulse: Real-Time Global Internet Map [4K]',
-    duration: '36:58',
-    published: 'Archived stream',
-    views: '',
-    thumbnail: 'https://i.ytimg.com/vi/fU9ZZ8nfJd8/hq720.jpg',
-    url: 'https://www.youtube.com/watch?v=fU9ZZ8nfJd8',
-  },
-  {
-    id: '8JmQlW9QWFY',
-    title: 'Digital Pulse: Real-Time Global Internet Map [4K]',
-    duration: '2:16:56',
-    published: 'Archived stream',
-    views: '',
-    thumbnail: 'https://i.ytimg.com/vi/8JmQlW9QWFY/hq720.jpg',
-    url: 'https://www.youtube.com/watch?v=8JmQlW9QWFY',
-  },
-];
-
 const state = {
   channel: null,
-  /** @type {{ kind: 'live' | 'recording' | 'screenshot' | 'offline', id?: string }} */
+  /** @type {{ kind: 'live' | 'screenshot' | 'offline', id?: string }} */
   activeView: { kind: 'offline' },
 };
 
@@ -76,8 +46,6 @@ const els = {
   stageModeTag: document.getElementById('stage-mode-tag'),
   stageCaption: document.getElementById('stage-caption'),
   stageBarActions: document.getElementById('stage-bar-actions'),
-  recordingsGrid: document.getElementById('recordings-grid'),
-  recordingsEmpty: document.getElementById('recordings-empty'),
   screenshotsGrid: document.getElementById('screenshots-grid'),
 };
 
@@ -111,14 +79,7 @@ function setStatusBadge(mode) {
   }
 }
 
-function renderStageBar({
-  tag,
-  tagClass = '',
-  caption,
-  watchUrl,
-  showReturnLive = false,
-  primaryAction = null,
-}) {
+function renderStageBar({ tag, tagClass = '', caption, watchUrl, showReturnLive = false }) {
   els.stageBarActions.parentElement.hidden = false;
   els.stageModeTag.textContent = tag;
   els.stageModeTag.className = `mono-tag ${tagClass}`.trim();
@@ -132,11 +93,6 @@ function renderStageBar({
       selectView({ kind: 'live' });
     });
     els.stageBarActions.appendChild(returnBtn);
-  } else if (primaryAction) {
-    const actionBtn = createEl('button', 'btn btn-ghost', primaryAction.label);
-    actionBtn.type = 'button';
-    actionBtn.addEventListener('click', primaryAction.onClick);
-    els.stageBarActions.appendChild(actionBtn);
   }
 
   const link = createEl('a', 'bar-link');
@@ -188,33 +144,6 @@ function renderStage() {
     return;
   }
 
-  if (view.kind === 'recording') {
-    const rec = (ch?.recordings || []).find((r) => r.id === view.id);
-    if (rec) {
-      const iframe = createEl('iframe', 'stage-iframe');
-      iframe.src = buildEmbedUrl(rec.id, { autoplay: true, mute: false });
-      iframe.title = rec.title;
-      iframe.allow =
-        'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
-      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-      iframe.allowFullscreen = true;
-      els.stageMedia.appendChild(iframe);
-
-      const metaParts = [rec.title];
-      if (rec.published) metaParts.push(rec.published);
-      if (rec.duration) metaParts.push(rec.duration);
-
-      renderStageBar({
-        tag: 'ARCHIVE',
-        tagClass: 'is-archive',
-        caption: metaParts.join(' · '),
-        watchUrl: rec.url,
-        showReturnLive: Boolean(ch?.live),
-      });
-      return;
-    }
-  }
-
   if (view.kind === 'screenshot') {
     const shot = SCREENSHOTS.find((s) => s.id === view.id) || SCREENSHOTS[0];
     const img = createEl('img', 'stage-poster');
@@ -222,26 +151,16 @@ function renderStage() {
     img.alt = `${shot.title}: ${shot.caption}`;
     els.stageMedia.appendChild(img);
 
-    const latestRec = ch?.recordings?.[0] || null;
     renderStageBar({
       tag: '4K CAPTURE',
       caption: `${shot.title} · ${shot.caption}`,
       watchUrl: LIVE_URL,
       showReturnLive: Boolean(ch?.live),
-      primaryAction: latestRec
-        ? {
-            label: latestRec.duration
-              ? `Play Latest Stream (${latestRec.duration})`
-              : 'Play Latest Stream',
-            onClick: () => selectView({ kind: 'recording', id: latestRec.id }),
-          }
-        : null,
     });
     return;
   }
 
   // Default offline slate
-  const latestRec = ch?.recordings?.[0] || null;
   const img = createEl('img', 'stage-poster');
   img.src = SCREENSHOTS[0].src;
   img.alt = 'Real-time global BGP routing map preview';
@@ -256,23 +175,12 @@ function renderStage() {
     createEl(
       'p',
       'stage-copy',
-      latestRec
-        ? `The live 4K broadcast is currently off air. Watch the latest archived stream or explore map captures below.`
-        : 'The live 4K broadcast is currently off air. Explore recent map captures below or check the YouTube channel for upcoming streams.',
+      'The live 4K broadcast is currently off air. Explore map captures below or check the YouTube channel for upcoming streams.',
     ),
   );
 
   const actions = createEl('div', 'stage-actions');
-  if (latestRec) {
-    const label = latestRec.duration
-      ? `Watch Latest (${latestRec.duration})`
-      : 'Watch Latest Stream';
-    const playBtn = createEl('button', 'btn btn-primary', label);
-    playBtn.type = 'button';
-    playBtn.addEventListener('click', () => selectView({ kind: 'recording', id: latestRec.id }));
-    actions.appendChild(playBtn);
-  }
-  const ytBtn = createEl('a', 'btn btn-secondary', 'YouTube Channel');
+  const ytBtn = createEl('a', 'btn btn-primary', 'YouTube Channel');
   ytBtn.href = CHANNEL_URL;
   ytBtn.target = '_blank';
   ytBtn.rel = 'noopener noreferrer';
@@ -284,50 +192,6 @@ function renderStage() {
 
   // Offline slate already shows the status and actions, so hide the redundant stage bar
   els.stageBarActions.parentElement.hidden = true;
-}
-
-function renderRecordings() {
-  const recordings = state.channel?.recordings || [];
-  els.recordingsGrid.replaceChildren();
-
-  if (recordings.length === 0) {
-    els.recordingsEmpty.hidden = false;
-    return;
-  }
-  els.recordingsEmpty.hidden = true;
-
-  for (const rec of recordings) {
-    const isActive = state.activeView.kind === 'recording' && state.activeView.id === rec.id;
-    const btn = createEl('button', `media-tile${isActive ? ' is-active' : ''}`);
-    btn.type = 'button';
-    btn.addEventListener('click', () => {
-      selectView({ kind: 'recording', id: rec.id }, { scrollToStage: true });
-    });
-
-    const thumbWrap = createEl('div', 'media-thumb-wrap');
-    const img = createEl('img', 'media-thumb');
-    img.src = rec.thumbnail;
-    img.alt = rec.title;
-    img.loading = 'lazy';
-    thumbWrap.appendChild(img);
-
-    if (isActive) {
-      thumbWrap.appendChild(createEl('span', 'media-play-pill', 'Playing'));
-    }
-    if (rec.duration) {
-      thumbWrap.appendChild(createEl('span', 'media-badge', rec.duration));
-    }
-
-    const body = createEl('div', 'media-body');
-    body.appendChild(createEl('h3', 'media-title', rec.title));
-    const subParts = [rec.published, rec.views].filter(Boolean);
-    if (subParts.length > 0) {
-      body.appendChild(createEl('p', 'media-sub', subParts.join(' · ')));
-    }
-
-    btn.append(thumbWrap, body);
-    els.recordingsGrid.appendChild(btn);
-  }
 }
 
 function renderScreenshots() {
@@ -367,7 +231,6 @@ function selectView(nextView, { scrollToStage = false } = {}) {
     els.liveBanner.hidden = true;
   }
   renderStage();
-  renderRecordings();
   renderScreenshots();
   if (scrollToStage) {
     els.stageFrame.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -383,11 +246,10 @@ async function fetchStatus() {
       channelUrl: CHANNEL_URL,
       live: true,
       liveVideo: {
-        id: FALLBACK_RECORDINGS[0].id,
+        id: 'Gho5-XkHhEo',
         title: 'Digital Pulse: Real-Time Global Internet Map [4K]',
         url: LIVE_URL,
       },
-      recordings: FALLBACK_RECORDINGS.slice(1),
     };
   }
   if (preview === 'offline') {
@@ -396,25 +258,19 @@ async function fetchStatus() {
       channelUrl: CHANNEL_URL,
       live: false,
       liveVideo: null,
-      recordings: FALLBACK_RECORDINGS,
     };
   }
 
   try {
     const res = await fetch('/api/youtube', { headers: { Accept: 'application/json' } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data.recordings) || data.recordings.length === 0) {
-      data.recordings = FALLBACK_RECORDINGS;
-    }
-    return data;
+    return await res.json();
   } catch {
     return {
       channelId: CHANNEL_ID,
       channelUrl: CHANNEL_URL,
       live: false,
       liveVideo: null,
-      recordings: FALLBACK_RECORDINGS,
     };
   }
 }
@@ -441,7 +297,6 @@ async function loadAndApply(isInitial = false) {
     renderStage();
   }
 
-  renderRecordings();
   renderScreenshots();
 }
 

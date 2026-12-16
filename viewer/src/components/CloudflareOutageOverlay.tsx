@@ -241,8 +241,6 @@ export function CloudflareOutageOverlay({
   const occupiedLabelBoxes: Box[] = [
     // Top-left broadcast badge
     { left: 0, right: 27, top: 0, bottom: 7.5 },
-    // Eastern Pacific quote block
-    { left: 10, right: 34, top: 55, bottom: 72 },
   ];
   const dotBoxes: { ownerId: string; box: Box }[] = rawMarkers.map((m) => ({
     ownerId: m.id,

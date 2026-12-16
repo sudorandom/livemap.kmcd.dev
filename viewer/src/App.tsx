@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
-import { PacificCaption } from './components/PacificCaption';
 import { PeeringHubsOverlay } from './components/PeeringHubsOverlay';
 import { buildChoroplethPalette, type MapLens } from './engine/choropleth';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
@@ -428,16 +427,6 @@ export function App() {
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
-        />
-      )}
-
-      {/* Subtle rotating poetic explainer anchored in the open Eastern Pacific */}
-      {!hideUi && !minimalUi && (
-        <PacificCaption
-          camera={GLOBAL_CAMERA}
-          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-          aspect={aspect}
-          advanceSignal={panelAdvanceSignal}
         />
       )}
 

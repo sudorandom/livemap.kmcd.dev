@@ -460,12 +460,6 @@ button:focus-visible {
   border-color: rgba(0, 245, 160, 0.36);
 }
 
-.mono-tag.is-archive {
-  color: #ffd08f;
-  background: rgba(255, 160, 51, 0.12);
-  border-color: rgba(255, 160, 51, 0.32);
-}
-
 .stage-caption {
   margin: 0;
   font-size: 0.94rem;
@@ -529,46 +523,11 @@ button:focus-visible {
   color: var(--text-muted);
 }
 
-.section-link {
-  font-size: 0.88rem;
-  font-weight: 600;
-  color: var(--signal-cyan);
-}
-
-.section-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-
-.section-empty {
-  margin: 0;
-  padding: 1.1rem 1.25rem;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-secondary);
-  font-size: 0.94rem;
-}
-
-.section-empty[hidden] {
-  display: none;
-}
-
-.inline-link {
-  color: var(--signal-cyan);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-/* Media Grids (Recordings + 4K Captures) */
+/* Media Grid (4K Captures) */
 .media-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1rem;
-}
-
-.media-grid-4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
 }
 
 .media-tile {
@@ -619,21 +578,6 @@ button:focus-visible {
   transform: scale(1.025);
 }
 
-.media-badge {
-  position: absolute;
-  right: 0.5rem;
-  bottom: 0.5rem;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-variant-numeric: tabular-nums;
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 0.14rem 0.42rem;
-  border-radius: 4px;
-  background: rgba(3, 6, 12, 0.88);
-  border: 1px solid rgba(154, 204, 250, 0.24);
-  color: var(--text-primary);
-}
-
 .media-play-pill {
   position: absolute;
   left: 0.5rem;
@@ -668,33 +612,11 @@ button:focus-visible {
   overflow: hidden;
 }
 
-.media-sub {
-  margin: 0;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-variant-numeric: tabular-nums;
-  font-size: 0.75rem;
-  color: var(--text-muted);
-}
-
 .media-desc {
   margin: 0;
   font-size: 0.84rem;
   line-height: 1.38;
   color: var(--text-secondary);
-}
-
-.media-skeleton {
-  aspect-ratio: 16 / 11;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: linear-gradient(
-    90deg,
-    rgba(11, 20, 36, 0.65) 0%,
-    rgba(22, 38, 64, 0.72) 50%,
-    rgba(11, 20, 36, 0.65) 100%
-  );
-  background-size: 200% 100%;
-  animation: shimmer 1.6s ease-in-out infinite;
 }
 
 /* Pulse Signal Legend Strip */
@@ -807,15 +729,6 @@ button:focus-visible {
   50% {
     opacity: 0.45;
     transform: scale(0.84);
-  }
-}
-
-@keyframes shimmer {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
   }
 }
 
@@ -941,15 +854,15 @@ button:focus-visible {
 
   .stage-actions {
     width: 100%;
-    display: grid;
-    grid-template-columns: 1fr auto;
+    display: flex;
     gap: 0.55rem;
   }
 
   .stage-actions .btn {
+    flex: 1;
     justify-content: center;
-    padding: 0.58rem 0.8rem;
-    font-size: 0.86rem;
+    padding: 0.58rem 0.9rem;
+    font-size: 0.88rem;
     white-space: nowrap;
   }
 
@@ -972,56 +885,8 @@ button:focus-visible {
     font-size: 1.25rem;
   }
 
-  .section-note,
-  .section-link {
+  .section-note {
     font-size: 0.84rem;
-  }
-
-  /* Recordings: compact horizontal rows (thumb left, metadata right) */
-  #recordings-grid.media-grid {
-    grid-template-columns: 1fr;
-    gap: 0.6rem;
-  }
-
-  #recordings-grid .media-tile {
-    flex-direction: row;
-    align-items: stretch;
-  }
-
-  #recordings-grid .media-thumb-wrap {
-    width: 8.6rem;
-    flex-shrink: 0;
-    aspect-ratio: 16 / 9;
-  }
-
-  #recordings-grid .media-body {
-    padding: 0.55rem 0.72rem;
-    justify-content: center;
-    min-width: 0;
-  }
-
-  #recordings-grid .media-title {
-    font-size: 0.86rem;
-    -webkit-line-clamp: 2;
-  }
-
-  #recordings-grid .media-sub {
-    font-size: 0.7rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  #recordings-grid .media-skeleton {
-    aspect-ratio: auto;
-    height: 4.9rem;
-  }
-
-  #recordings-grid .media-badge {
-    right: 0.35rem;
-    bottom: 0.35rem;
-    font-size: 0.66rem;
-    padding: 0.1rem 0.32rem;
   }
 
   /* 4K Map Captures: clean 2x2 grid showing all 4 lenses at a glance */
@@ -1081,15 +946,8 @@ button:focus-visible {
   }
 }
 
-@media (max-width: 370px) {
-  .stage-actions {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .status-dot,
-  .media-skeleton {
+  .status-dot {
     animation: none;
   }
 
