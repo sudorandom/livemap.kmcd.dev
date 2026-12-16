@@ -164,79 +164,83 @@ export function CountryLabelsOverlay({
     // Top-left broadcast badge
     { left: 0, right: 27, top: 0, bottom: 7.5 },
   ];
-  const dotBoxes: { ownerId: string; box: Box }[] = rawItems.map((m) => ({
-    ownerId: m.code,
-    box: {
-      left: m.xPct - 0.65,
-      right: m.xPct + 0.65,
-      top: m.yPct - 1.0,
-      bottom: m.yPct + 1.0,
-    },
-  }));
+  const occupiedDotBoxes: Box[] = [];
 
-  const placed: PlacedItem[] = rawItems.map((m) => {
+  const placed: PlacedItem[] = [];
+  for (const m of rawItems) {
     const prefixLen = m.prefix ? m.prefix.length + 1 : 0;
     const charCount = prefixLen + m.title.length + m.subtitle.length + 3;
-    const wPct = Math.max(4.4, charCount * 0.27 + 0.95);
-    const hPct = 2.1;
+    const wPct = Math.max(4.2, charCount * 0.26 + 0.85);
+    const hPct = 2.0;
     const halfW = wPct / 2;
     const halfH = hPct / 2;
+    const ownDotBox: Box = {
+      left: m.xPct - 0.42,
+      right: m.xPct + 0.42,
+      top: m.yPct - 0.62,
+      bottom: m.yPct + 0.62,
+    };
 
     const fitsCleanly = (box: Box): boolean => {
       if (box.left < 1.5 || box.right > 98.5 || box.top < 7.2 || box.bottom > 75.5) {
         return false;
       }
-      if (occupiedLabelBoxes.some((b) => boxesOverlap(box, b, 0.35, 0.3))) {
+      if (occupiedLabelBoxes.some((b) => boxesOverlap(box, b, 0.24, 0.22))) {
         return false;
       }
-      return !dotBoxes.some((d) => d.ownerId !== m.code && boxesOverlap(box, d.box, 0.2, 0.2));
+      return !occupiedDotBoxes.some((d) => boxesOverlap(box, d, 0.16, 0.16));
     };
 
+    // Skip dot+label if this anchor sits directly under an already-placed label pill
+    if (occupiedLabelBoxes.some((b) => boxesOverlap(ownDotBox, b, 0.12, 0.12))) {
+      continue;
+    }
+
     const snugCandidates: { snug: SnugPlacement; box: Box }[] = [
-      { snug: 'below', box: makeCenteredBox(m.xPct, m.yPct + 1.15 + halfH, wPct, hPct) },
-      { snug: 'above', box: makeCenteredBox(m.xPct, m.yPct - 1.15 - halfH, wPct, hPct) },
-      { snug: 'right', box: makeCenteredBox(m.xPct + 0.72 + halfW, m.yPct, wPct, hPct) },
-      { snug: 'left', box: makeCenteredBox(m.xPct - 0.72 - halfW, m.yPct, wPct, hPct) },
+      { snug: 'below', box: makeCenteredBox(m.xPct, m.yPct + 1.0 + halfH, wPct, hPct) },
+      { snug: 'above', box: makeCenteredBox(m.xPct, m.yPct - 1.0 - halfH, wPct, hPct) },
+      { snug: 'right', box: makeCenteredBox(m.xPct + 0.62 + halfW, m.yPct, wPct, hPct) },
+      { snug: 'left', box: makeCenteredBox(m.xPct - 0.62 - halfW, m.yPct, wPct, hPct) },
     ];
 
+    let matched = false;
     for (const c of snugCandidates) {
       if (fitsCleanly(c.box)) {
         occupiedLabelBoxes.push(c.box);
-        return { ...m, snug: c.snug, labelX: null, labelY: null, needsLeader: false };
+        occupiedDotBoxes.push(ownDotBox);
+        placed.push({ ...m, snug: c.snug, labelX: null, labelY: null, needsLeader: false });
+        matched = true;
+        break;
       }
     }
+    if (matched) continue;
 
+    // Short local leader offsets only: never push a country label across oceans or neighboring regions
     const displacedCandidates: { cx: number; cy: number }[] = [
-      { cx: m.xPct + 0.8 + halfW, cy: m.yPct + 1.35 + halfH },
-      { cx: m.xPct - 0.8 - halfW, cy: m.yPct + 1.35 + halfH },
-      { cx: m.xPct + 0.8 + halfW, cy: m.yPct - 1.35 - halfH },
-      { cx: m.xPct - 0.8 - halfW, cy: m.yPct - 1.35 - halfH },
-      { cx: m.xPct, cy: m.yPct + 3.2 + halfH },
-      { cx: m.xPct, cy: m.yPct - 3.2 - halfH },
-      { cx: m.xPct + 2.8 + halfW, cy: m.yPct },
-      { cx: m.xPct - 2.8 - halfW, cy: m.yPct },
-      { cx: m.xPct + 2.4 + halfW, cy: m.yPct + 3.2 + halfH },
-      { cx: m.xPct - 2.4 - halfW, cy: m.yPct + 3.2 + halfH },
-      { cx: m.xPct + 2.4 + halfW, cy: m.yPct - 3.2 - halfH },
-      { cx: m.xPct - 2.4 - halfW, cy: m.yPct - 3.2 - halfH },
-      { cx: m.xPct, cy: m.yPct + 5.8 + halfH },
-      { cx: m.xPct, cy: m.yPct - 5.8 - halfH },
-      { cx: m.xPct + 4.8 + halfW, cy: m.yPct + 2.2 },
-      { cx: m.xPct - 4.8 - halfW, cy: m.yPct + 2.2 },
-      { cx: m.xPct + 4.8 + halfW, cy: m.yPct - 2.2 },
-      { cx: m.xPct - 4.8 - halfW, cy: m.yPct - 2.2 },
+      { cx: m.xPct + 0.65 + halfW, cy: m.yPct + 1.1 + halfH },
+      { cx: m.xPct - 0.65 - halfW, cy: m.yPct + 1.1 + halfH },
+      { cx: m.xPct + 0.65 + halfW, cy: m.yPct - 1.1 - halfH },
+      { cx: m.xPct - 0.65 - halfW, cy: m.yPct - 1.1 - halfH },
+      { cx: m.xPct + 1.65 + halfW, cy: m.yPct },
+      { cx: m.xPct - 1.65 - halfW, cy: m.yPct },
+      { cx: m.xPct, cy: m.yPct + 2.25 + halfH },
+      { cx: m.xPct, cy: m.yPct - 2.25 - halfH },
+      { cx: m.xPct + 1.45 + halfW, cy: m.yPct + 1.95 + halfH },
+      { cx: m.xPct - 1.45 - halfW, cy: m.yPct + 1.95 + halfH },
+      { cx: m.xPct + 1.45 + halfW, cy: m.yPct - 1.95 - halfH },
+      { cx: m.xPct - 1.45 - halfW, cy: m.yPct - 1.95 - halfH },
     ];
 
     for (const c of displacedCandidates) {
       const box = makeCenteredBox(c.cx, c.cy, wPct, hPct);
       if (fitsCleanly(box)) {
         occupiedLabelBoxes.push(box);
-        return { ...m, snug: null, labelX: c.cx, labelY: c.cy, needsLeader: true };
+        occupiedDotBoxes.push(ownDotBox);
+        placed.push({ ...m, snug: null, labelX: c.cx, labelY: c.cy, needsLeader: true });
+        break;
       }
     }
-
-    return { ...m, snug: null, labelX: null, labelY: null, needsLeader: false };
-  });
+  }
 
   const hasLeaders = placed.some((m) => m.needsLeader && m.labelX !== null && m.labelY !== null);
 

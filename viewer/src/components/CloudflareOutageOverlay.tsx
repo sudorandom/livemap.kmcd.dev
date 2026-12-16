@@ -307,29 +307,22 @@ export function computePlacedAlerts({
       }
     }
 
-    // Ring 1..3: displaced radial fan-out with hairline leader only when Ring 0 collides
+    // Ring 1..2: tight local radial fan-out with hairline leader only when Ring 0 collides
     const displacedCandidates: { cx: number; cy: number }[] = [
       // Tight diagonals
-      { cx: m.xPct + 0.8 + halfW, cy: m.yPct + 1.35 + halfH },
-      { cx: m.xPct - 0.8 - halfW, cy: m.yPct + 1.35 + halfH },
-      { cx: m.xPct + 0.8 + halfW, cy: m.yPct - 1.35 - halfH },
-      { cx: m.xPct - 0.8 - halfW, cy: m.yPct - 1.35 - halfH },
-      // Medium ring
-      { cx: m.xPct, cy: m.yPct + 3.2 + halfH },
-      { cx: m.xPct, cy: m.yPct - 3.2 - halfH },
-      { cx: m.xPct + 2.6 + halfW, cy: m.yPct },
-      { cx: m.xPct - 2.6 - halfW, cy: m.yPct },
-      { cx: m.xPct + 2.4 + halfW, cy: m.yPct + 3.1 + halfH },
-      { cx: m.xPct - 2.4 - halfW, cy: m.yPct + 3.1 + halfH },
-      { cx: m.xPct + 2.4 + halfW, cy: m.yPct - 3.1 - halfH },
-      { cx: m.xPct - 2.4 - halfW, cy: m.yPct - 3.1 - halfH },
-      // Outer ring for extreme clusters
-      { cx: m.xPct, cy: m.yPct + 5.8 + halfH },
-      { cx: m.xPct, cy: m.yPct - 5.8 - halfH },
-      { cx: m.xPct + 4.8 + halfW, cy: m.yPct + 2.2 },
-      { cx: m.xPct - 4.8 - halfW, cy: m.yPct + 2.2 },
-      { cx: m.xPct + 4.8 + halfW, cy: m.yPct - 2.2 },
-      { cx: m.xPct - 4.8 - halfW, cy: m.yPct - 2.2 },
+      { cx: m.xPct + 0.75 + halfW, cy: m.yPct + 1.25 + halfH },
+      { cx: m.xPct - 0.75 - halfW, cy: m.yPct + 1.25 + halfH },
+      { cx: m.xPct + 0.75 + halfW, cy: m.yPct - 1.25 - halfH },
+      { cx: m.xPct - 0.75 - halfW, cy: m.yPct - 1.25 - halfH },
+      // Short cardinals & diagonals (capped so labels stay anchored near their real location)
+      { cx: m.xPct, cy: m.yPct + 2.6 + halfH },
+      { cx: m.xPct, cy: m.yPct - 2.6 - halfH },
+      { cx: m.xPct + 2.1 + halfW, cy: m.yPct },
+      { cx: m.xPct - 2.1 - halfW, cy: m.yPct },
+      { cx: m.xPct + 1.9 + halfW, cy: m.yPct + 2.4 + halfH },
+      { cx: m.xPct - 1.9 - halfW, cy: m.yPct + 2.4 + halfH },
+      { cx: m.xPct + 1.9 + halfW, cy: m.yPct - 2.4 - halfH },
+      { cx: m.xPct - 1.9 - halfW, cy: m.yPct - 2.4 - halfH },
     ];
 
     for (const c of displacedCandidates) {
