@@ -97,6 +97,7 @@ function readConfigFromUrl(): ViewerConfig {
       autoplay: parseBool('autoplay', true),
       solar,
       cities,
+      legend: parseBool('legend', true),
     };
   } else if (modeRaw === 'snapshot' || parseBool('snapshot', false)) {
     const winRaw = Number.parseInt(params.get('window') ?? '', 10);

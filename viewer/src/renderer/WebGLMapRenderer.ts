@@ -6,6 +6,7 @@ import {
   CABLE_VERT,
   COMPOSITE_FRAG,
   FULLSCREEN_VERT,
+  HEATMAP_ADVECT_FRAG,
   HEATMAP_COLOR_FRAG,
   HEATMAP_SPLAT_FRAG,
   HEATMAP_SPLAT_VERT,
@@ -127,6 +128,7 @@ export class WebGLMapRenderer {
   private readonly cableFlowProg: WebGLProgram;
   private readonly landingProg: WebGLProgram;
   private readonly pulseProg: WebGLProgram;
+  private readonly heatAdvectProg: WebGLProgram;
   private readonly heatSplatProg: WebGLProgram;
   private readonly heatColorProg: WebGLProgram;
   private readonly blurProg: WebGLProgram;
@@ -173,7 +175,11 @@ export class WebGLMapRenderer {
 
   private mapFbo: FBO | null = null;
   private pulseFbo: FBO | null = null;
-  private heatFbo: FBO | null = null;
+  private heatFboA: FBO | null = null;
+  private heatFboB: FBO | null = null;
+  private heatNeedsWarmup = true;
+  private heatSimTime = 0;
+  private heatLastSec = -1;
   private bloomFboA: FBO | null = null;
   private bloomFboB: FBO | null = null;
 
@@ -206,6 +212,7 @@ export class WebGLMapRenderer {
   private readonly cableFlowLocs: Record<string, WebGLUniformLocation | null>;
   private readonly landingLocs: Record<string, WebGLUniformLocation | null>;
   private readonly pulseLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly heatAdvectLocs: Record<string, WebGLUniformLocation | null>;
   private readonly heatSplatLocs: Record<string, WebGLUniformLocation | null>;
   private readonly heatColorLocs: Record<string, WebGLUniformLocation | null>;
   private readonly blurLocs: Record<string, WebGLUniformLocation | null>;
@@ -234,6 +241,7 @@ export class WebGLMapRenderer {
     this.cableFlowProg = linkProgram(gl, CABLE_FLOW_VERT, CABLE_FLOW_FRAG);
     this.landingProg = linkProgram(gl, LANDING_VERT, LANDING_FRAG);
     this.pulseProg = linkProgram(gl, PULSE_VERT, PULSE_FRAG);
+    this.heatAdvectProg = linkProgram(gl, FULLSCREEN_VERT, HEATMAP_ADVECT_FRAG);
     this.heatSplatProg = linkProgram(gl, HEATMAP_SPLAT_VERT, HEATMAP_SPLAT_FRAG);
     this.heatColorProg = linkProgram(gl, FULLSCREEN_VERT, HEATMAP_COLOR_FRAG);
     this.blurProg = linkProgram(gl, FULLSCREEN_VERT, BLUR_FRAG);
@@ -298,12 +306,26 @@ export class WebGLMapRenderer {
       u_pulseAlpha: gl.getUniformLocation(this.pulseProg, 'u_pulseAlpha'),
     };
 
+    this.heatAdvectLocs = {
+      u_prevHeatTex: gl.getUniformLocation(this.heatAdvectProg, 'u_prevHeatTex'),
+      u_resolution: gl.getUniformLocation(this.heatAdvectProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.heatAdvectProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.heatAdvectProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.heatAdvectProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.heatAdvectProg, 'u_yOffset'),
+      u_time: gl.getUniformLocation(this.heatAdvectProg, 'u_time'),
+      u_dt: gl.getUniformLocation(this.heatAdvectProg, 'u_dt'),
+      u_decay: gl.getUniformLocation(this.heatAdvectProg, 'u_decay'),
+    };
+
     this.heatSplatLocs = {
       u_resolution: gl.getUniformLocation(this.heatSplatProg, 'u_resolution'),
       u_camCenter: gl.getUniformLocation(this.heatSplatProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.heatSplatProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.heatSplatProg, 'u_mapScale'),
       u_yOffset: gl.getUniformLocation(this.heatSplatProg, 'u_yOffset'),
+      u_time: gl.getUniformLocation(this.heatSplatProg, 'u_time'),
+      u_injectScale: gl.getUniformLocation(this.heatSplatProg, 'u_injectScale'),
     };
 
     this.heatColorLocs = {
@@ -313,6 +335,7 @@ export class WebGLMapRenderer {
       u_camZoom: gl.getUniformLocation(this.heatColorProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.heatColorProg, 'u_mapScale'),
       u_yOffset: gl.getUniformLocation(this.heatColorProg, 'u_yOffset'),
+      u_time: gl.getUniformLocation(this.heatColorProg, 'u_time'),
     };
 
     this.blurLocs = {
@@ -942,6 +965,11 @@ export class WebGLMapRenderer {
     this.aggregateCount = count;
   }
 
+  public resetHeatmapField(): void {
+    this.heatNeedsWarmup = true;
+    this.heatLastSec = -1;
+  }
+
   public addPulse(
     mx: number,
     my: number,
@@ -1058,7 +1086,14 @@ export class WebGLMapRenderer {
 
   private destroyFbos(): void {
     const gl = this.gl;
-    for (const fbo of [this.mapFbo, this.pulseFbo, this.heatFbo, this.bloomFboA, this.bloomFboB]) {
+    for (const fbo of [
+      this.mapFbo,
+      this.pulseFbo,
+      this.heatFboA,
+      this.heatFboB,
+      this.bloomFboA,
+      this.bloomFboB,
+    ]) {
       if (fbo) {
         gl.deleteFramebuffer(fbo.fb);
         gl.deleteTexture(fbo.tex);
@@ -1066,7 +1101,10 @@ export class WebGLMapRenderer {
     }
     this.mapFbo = null;
     this.pulseFbo = null;
-    this.heatFbo = null;
+    this.heatFboA = null;
+    this.heatFboB = null;
+    this.heatNeedsWarmup = true;
+    this.heatLastSec = -1;
     this.bloomFboA = null;
     this.bloomFboB = null;
   }
@@ -1282,49 +1320,115 @@ export class WebGLMapRenderer {
       gl.drawArrays(gl.LINES, 0, this.cableVertexCount);
     }
 
-    // Pass 2c & 2d: Continuous GPU Heatmap (Snapshot / Timelapse Mode)
-    // Pass 2c splats smooth Gaussian kernels into half-res HDR heatFbo; Pass 2d color-ramps & traces contours into pulseFbo
+    // Pass 2c & 2d: Living GPU Fluid-Fire Thermal Simulation (Snapshot / Timelapse Mode)
+    // Ping-pong HDR FBOs (up to 1080p) advect, diffuse, and cool crisp city-scale liquid fire
     if (this.aggregateCount > 0) {
-      const hw = Math.max(1, Math.floor(pulseFbo.width / 2));
-      const hh = Math.max(1, Math.floor(pulseFbo.height / 2));
-      if (!this.heatFbo || this.heatFbo.width !== hw || this.heatFbo.height !== hh) {
-        if (this.heatFbo) {
-          gl.deleteFramebuffer(this.heatFbo.fb);
-          gl.deleteTexture(this.heatFbo.tex);
+      const hw = Math.max(1, Math.min(pulseFbo.width, 1920));
+      const hh = Math.max(1, Math.min(pulseFbo.height, 1080));
+      if (!this.heatFboA || !this.heatFboB || this.heatFboA.width !== hw || this.heatFboA.height !== hh) {
+        if (this.heatFboA) {
+          gl.deleteFramebuffer(this.heatFboA.fb);
+          gl.deleteTexture(this.heatFboA.tex);
         }
-        this.heatFbo = this.createFbo(hw, hh, this.supportsHalfFloat);
+        if (this.heatFboB) {
+          gl.deleteFramebuffer(this.heatFboB.fb);
+          gl.deleteTexture(this.heatFboB.tex);
+        }
+        this.heatFboA = this.createFbo(hw, hh, this.supportsHalfFloat);
+        this.heatFboB = this.createFbo(hw, hh, this.supportsHalfFloat);
+        this.heatNeedsWarmup = true;
       }
-      const heatFbo = this.heatFbo;
 
-      // 2c: Accumulate continuous 3-channel density field
-      gl.bindFramebuffer(gl.FRAMEBUFFER, heatFbo.fb);
-      gl.viewport(0, 0, heatFbo.width, heatFbo.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE);
-      gl.useProgram(this.heatSplatProg);
-      gl.uniform2f(this.heatSplatLocs.u_resolution, heatFbo.width, heatFbo.height);
-      gl.uniform2f(this.heatSplatLocs.u_camCenter, this.camCx, this.camCy);
-      gl.uniform1f(this.heatSplatLocs.u_camZoom, this.camZoom);
-      gl.uniform1f(this.heatSplatLocs.u_mapScale, this.mapScale);
-      gl.uniform1f(this.heatSplatLocs.u_yOffset, this.yOffset);
-      gl.bindVertexArray(this.aggregateVao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.aggregateCount);
+      // Per-channel thermal decay constants (seconds): base fluid, flame turbulence, critical ember, slow wake
+      const tauR = 0.48;
+      const tauG = 0.38;
+      const tauB = 0.58;
+      const tauA = 1.25;
 
-      // 2d: Full-res thermal color-ramp + cartographic isoline contours into pulseFbo
+      const runFluidStep = (stepDt: number) => {
+        const src = this.heatFboA!;
+        const dst = this.heatFboB!;
+        this.heatSimTime += stepDt;
+
+        const decR = Math.exp(-stepDt / tauR);
+        const decG = Math.exp(-stepDt / tauG);
+        const decB = Math.exp(-stepDt / tauB);
+        const decA = Math.exp(-stepDt / tauA);
+
+        // 2c-1: Curl-noise fluid advection + 5-tap thermal diffusion + cooling (src -> dst)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
+        gl.viewport(0, 0, dst.width, dst.height);
+        gl.disable(gl.BLEND);
+        gl.useProgram(this.heatAdvectProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, src.tex);
+        gl.uniform1i(this.heatAdvectLocs.u_prevHeatTex, 0);
+        gl.uniform2f(this.heatAdvectLocs.u_resolution, dst.width, dst.height);
+        gl.uniform2f(this.heatAdvectLocs.u_camCenter, this.camCx, this.camCy);
+        gl.uniform1f(this.heatAdvectLocs.u_camZoom, this.camZoom);
+        gl.uniform1f(this.heatAdvectLocs.u_mapScale, this.mapScale);
+        gl.uniform1f(this.heatAdvectLocs.u_yOffset, this.yOffset);
+        gl.uniform1f(this.heatAdvectLocs.u_time, this.heatSimTime);
+        gl.uniform1f(this.heatAdvectLocs.u_dt, stepDt);
+        gl.uniform4f(this.heatAdvectLocs.u_decay, decR, decG, decB, decA);
+        gl.bindVertexArray(this.emptyVao);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        // 2c-2: Additive organic heat source injection scaled by (1 - decay) for framerate-invariant brightness
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.useProgram(this.heatSplatProg);
+        gl.uniform2f(this.heatSplatLocs.u_resolution, dst.width, dst.height);
+        gl.uniform2f(this.heatSplatLocs.u_camCenter, this.camCx, this.camCy);
+        gl.uniform1f(this.heatSplatLocs.u_camZoom, this.camZoom);
+        gl.uniform1f(this.heatSplatLocs.u_mapScale, this.mapScale);
+        gl.uniform1f(this.heatSplatLocs.u_yOffset, this.yOffset);
+        gl.uniform1f(this.heatSplatLocs.u_time, this.heatSimTime);
+        gl.uniform3f(this.heatSplatLocs.u_injectScale, 1.0 - decR, 1.0 - decG, 1.0 - decB);
+        gl.bindVertexArray(this.aggregateVao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.aggregateCount);
+
+        // Swap ping-pong buffers so heatFboA always holds the latest simulated field
+        this.heatFboA = dst;
+        this.heatFboB = src;
+      };
+
+      if (this.heatNeedsWarmup) {
+        // Clear both buffers and run quick warm-up steps so initial / snapshot frames look settled & swirling
+        for (const fbo of [this.heatFboA, this.heatFboB]) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fb);
+          gl.viewport(0, 0, fbo.width, fbo.height);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        for (let stepIdx = 0; stepIdx < 12; stepIdx++) {
+          runFluidStep(0.075);
+        }
+        this.heatNeedsWarmup = false;
+        this.heatLastSec = nowSec;
+      } else if (nowSec > this.heatLastSec) {
+        const simDt =
+          this.heatLastSec >= 0
+            ? Math.min(0.05, Math.max(0.004, nowSec - this.heatLastSec))
+            : 0.016;
+        runFluidStep(simDt);
+        this.heatLastSec = nowSec;
+      }
+
+      // 2d: Full-res fluid-fire blackbody shading into pulseFbo
       gl.bindFramebuffer(gl.FRAMEBUFFER, pulseFbo.fb);
       gl.viewport(0, 0, pulseFbo.width, pulseFbo.height);
       gl.disable(gl.BLEND);
       gl.useProgram(this.heatColorProg);
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, heatFbo.tex);
+      gl.bindTexture(gl.TEXTURE_2D, this.heatFboA.tex);
       gl.uniform1i(this.heatColorLocs.u_heatTex, 0);
       gl.uniform2f(this.heatColorLocs.u_resolution, pulseFbo.width, pulseFbo.height);
       gl.uniform2f(this.heatColorLocs.u_camCenter, this.camCx, this.camCy);
       gl.uniform1f(this.heatColorLocs.u_camZoom, this.camZoom);
       gl.uniform1f(this.heatColorLocs.u_mapScale, this.mapScale);
       gl.uniform1f(this.heatColorLocs.u_yOffset, this.yOffset);
+      gl.uniform1f(this.heatColorLocs.u_time, this.heatSimTime);
       gl.bindVertexArray(this.emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
@@ -1367,7 +1471,7 @@ export class WebGLMapRenderer {
     gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
     gl.uniform1i(this.compLocs.u_bloomTex, 2);
 
-    gl.uniform1f(this.compLocs.u_bloomIntensity, this.aggregateCount > 0 ? 0.18 : 0.58);
+    gl.uniform1f(this.compLocs.u_bloomIntensity, this.aggregateCount > 0 ? 0.19 : 0.58);
     // BGP pulses are faded to 0 in Pass 2 on choropleths/backbone; cable flow pulses pass through at full bloom
     gl.uniform1f(this.compLocs.u_pulseDim, 1.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1416,6 +1520,7 @@ export class WebGLMapRenderer {
     gl.deleteProgram(this.cableFlowProg);
     gl.deleteProgram(this.landingProg);
     gl.deleteProgram(this.pulseProg);
+    gl.deleteProgram(this.heatAdvectProg);
     gl.deleteProgram(this.heatSplatProg);
     gl.deleteProgram(this.heatColorProg);
     gl.deleteProgram(this.blurProg);

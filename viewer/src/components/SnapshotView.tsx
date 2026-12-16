@@ -201,6 +201,7 @@ export function SnapshotView({ config }: { config: SnapshotConfig }) {
       bundle.anomalies,
       bundle.cloudflareOutages,
     );
+    renderer.resetHeatmapField();
     renderer.setHeatmapSplats(splats);
     renderer.render(0);
 

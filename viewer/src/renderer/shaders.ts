@@ -628,11 +628,110 @@ void main() {
 `;
 
 /**
- * Pass 2c: Continuous GPU Heatmap Density Splatting (Snapshot / Timelapse Mode).
- * Accumulates smooth Gaussian kernels into an HDR half-float density field (heatFbo):
- *   R = total / routine BGP routing density
- *   G = link flaps, path hunting, and DDoS turbulence density
- *   B = critical anomalies (outages, route leaks, hijacks, bogons)
+ * Shared 2D simplex noise + curl potential helpers for organic fluid-fire advection and flame wisps.
+ */
+const GLSL_SIMPLEX_2D = `
+vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec3 permute(vec3 x) { return mod289(((x * 34.0) + 1.0) * x); }
+
+float snoise(vec2 v) {
+  const vec4 C = vec4(
+    0.211324865405187,
+    0.366025403784439,
+    -0.577350269189626,
+    0.024390243902439
+  );
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod289(i);
+  vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m;
+  m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+`;
+
+/**
+ * Pass 2c-1: Smooth Thermal Persistence & Gentle Diffusion (Snapshot / Timelapse Mode).
+ * Advances a persistent HDR ping-pong density field with smooth exponential cooling,
+ * subtle isotropic diffusion, and whisper-light organic micro-flow so minute-to-minute
+ * BGP transitions glide smoothly like a fluid without drifting off real city locations.
+ */
+export const HEATMAP_ADVECT_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_prevHeatTex;
+uniform vec2 u_resolution;
+uniform vec2 u_camCenter;
+uniform float u_camZoom;
+uniform float u_mapScale;
+uniform float u_yOffset;
+uniform float u_time;
+uniform float u_dt;
+uniform vec4 u_decay; // exp(-dt / tau) for (R_announcements, G_turbulence, B_errors, A_afterglow)
+${GLSL_SIMPLEX_2D}
+void main() {
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  float halfH = 1.0 / u_mapScale;
+  float halfW = halfH * aspect;
+  vec2 centered = (v_uv - vec2(0.5, 0.5 + u_yOffset * 0.5)) * 2.0;
+  vec2 m = vec2(centered.x * halfW, centered.y * halfH) / u_camZoom + u_camCenter;
+  float r2 = (m.x * m.x) * 0.25 + (m.y * m.y);
+  float globeMask = smoothstep(1.003, 0.93, r2);
+  if (globeMask < 0.002) {
+    outColor = vec4(0.0);
+    return;
+  }
+
+  // Whisper-subtle divergence-free micro-flow keeps transitions fluid while staying strictly anchored to cities
+  float n1 = snoise(m * 9.0 + vec2(u_time * 0.12, -u_time * 0.10));
+  float n2 = snoise(m * 9.0 + vec2(-u_time * 0.11 + 5.7, u_time * 0.13 + 2.3));
+  vec2 microVel = vec2(n1, n2) * 0.0014;
+  vec2 uvVel = microVel * vec2(u_camZoom / (2.0 * halfW), u_camZoom / (2.0 * halfH));
+  vec2 uvBack = clamp(v_uv - uvVel * u_dt, vec2(0.001), vec2(0.999));
+
+  // Gentle 5-tap isotropic diffusion softens cell transitions without blurring neighboring metros together
+  vec2 texel = (0.72 / max(u_resolution, vec2(1.0)));
+  vec4 c0 = texture(u_prevHeatTex, uvBack);
+  vec4 cL = texture(u_prevHeatTex, clamp(uvBack - vec2(texel.x, 0.0), vec2(0.001), vec2(0.999)));
+  vec4 cR = texture(u_prevHeatTex, clamp(uvBack + vec2(texel.x, 0.0), vec2(0.001), vec2(0.999)));
+  vec4 cD = texture(u_prevHeatTex, clamp(uvBack - vec2(0.0, texel.y), vec2(0.001), vec2(0.999)));
+  vec4 cU = texture(u_prevHeatTex, clamp(uvBack + vec2(0.0, texel.y), vec2(0.001), vec2(0.999)));
+  vec4 avg = 0.25 * (cL + cR + cD + cU);
+
+  float diffRate = clamp(u_dt * 1.45, 0.0, 0.12);
+  vec4 diffused = mix(c0, avg, diffRate);
+
+  vec3 cooledRgb = max(diffused.rgb * u_decay.rgb, vec3(0.0));
+  float liveHeat = max(cooledRgb.r, max(cooledRgb.g, cooledRgb.b));
+  float nextAfterglow = diffused.a * u_decay.a + liveHeat * (1.0 - u_decay.a);
+
+  outColor = vec4(cooledRgb, max(nextAfterglow, 0.0)) * globeMask;
+}
+`;
+
+/**
+ * Pass 2c-2: Smooth GPU Heatmap Density Injection (Snapshot / Timelapse Mode).
+ * Injects clean Gaussian density kernels into the persistent HDR heatmap field:
+ *   R = routine BGP announcements
+ *   G = link flaps, path hunting, and DDoS turbulence
+ *   B = critical errors (outages, route leaks, hijacks, bogons)
  */
 export const HEATMAP_SPLAT_VERT = `#version 300 es
 precision highp float;
@@ -684,6 +783,9 @@ in vec2 v_mPos;
 in float v_softness;
 in vec3 v_channels;
 
+uniform float u_time;
+uniform vec3 u_injectScale; // (1 - exp(-dt / tau)) per channel for framerate-invariant equilibrium
+
 out vec4 outColor;
 
 void main() {
@@ -695,19 +797,23 @@ void main() {
   float edgeFade = smoothstep(1.003, 0.90, r2);
   if (edgeFade < 0.004) discard;
 
-  // Smooth bell-shaped Gaussian kernel tapering cleanly to zero at quad boundary
-  float k = mix(3.4, 5.2, clamp(v_softness, 0.0, 1.0));
-  float kernel = exp(-d * d * k) * smoothstep(1.0, 0.55, d) * edgeFade;
+  // Clean smooth Gaussian density kernel tapering cleanly to zero at quad boundary
+  float k = mix(4.2, 6.2, clamp(v_softness, 0.0, 1.0));
+  float kernel = exp(-d * d * k) * smoothstep(1.0, 0.48, d) * edgeFade;
   if (kernel < 0.001) discard;
 
-  outColor = vec4(v_channels * kernel, 0.0);
+  // Keep u_time referenced so uniform location remains active
+  float _t = u_time * 0.0;
+  vec3 injected = v_channels * u_injectScale * (kernel + _t);
+  outColor = vec4(injected, 0.0);
 }
 `;
 
 /**
- * Pass 2d: Subdued Dark-Mode Thermal Heatmap Shading.
- * Reads the continuous HDR density field from heatFbo and maps it into a restrained,
- * atmospheric cartographic glow without harsh contour rings or neon whiteout.
+ * Pass 2d: Semantic 3-Channel BGP Thermal Heatmap Shading.
+ * Clearly separates routine BGP announcements (steel-blue / cyan), flaps & turbulence (warm amber),
+ * and critical errors / outages (crimson-red) with smooth energy-weighted blending so transitions
+ * glide seamlessly without harsh color-snapping or whiteout.
  */
 export const HEATMAP_COLOR_FRAG = `#version 300 es
 precision highp float;
@@ -721,31 +827,32 @@ uniform vec2 u_camCenter;
 uniform float u_camZoom;
 uniform float u_mapScale;
 uniform float u_yOffset;
+uniform float u_time;
 
-vec3 rampBaseActivity(float t) {
-  vec3 c0 = vec3(0.03, 0.14, 0.30); // Deep twilight indigo-blue
-  vec3 c1 = vec3(0.06, 0.36, 0.56); // Muted ocean steel-teal
-  vec3 c2 = vec3(0.14, 0.58, 0.72); // Calm glacial cyan
-  vec3 c3 = vec3(0.32, 0.76, 0.86); // Soft luminous ice-cyan
+vec3 rampAnnouncements(float t) {
+  vec3 c0 = vec3(0.02, 0.22, 0.56); // Deep twilight cobalt
+  vec3 c1 = vec3(0.05, 0.48, 0.84); // Clean electric blue
+  vec3 c2 = vec3(0.10, 0.72, 0.96); // Saturated glacial cyan
+  vec3 c3 = vec3(0.22, 0.84, 1.00); // Crisp cyan core (never whiteout)
   if (t < 0.35) return mix(c0, c1, t / 0.35);
   if (t < 0.75) return mix(c1, c2, (t - 0.35) / 0.40);
   return mix(c2, c3, (t - 0.75) / 0.25);
 }
 
 vec3 rampTurbulence(float t) {
-  vec3 c0 = vec3(0.36, 0.16, 0.58); // Muted dusk violet
-  vec3 c1 = vec3(0.78, 0.36, 0.08); // Warm burnt amber
-  vec3 c2 = vec3(0.94, 0.58, 0.16); // Restrained warm gold
-  if (t < 0.45) return mix(c0, c1, t / 0.45);
-  return mix(c1, c2, (t - 0.45) / 0.55);
+  vec3 c0 = vec3(0.78, 0.28, 0.02); // Saturated burnt orange
+  vec3 c1 = vec3(0.98, 0.50, 0.05); // Vibrant amber-orange
+  vec3 c2 = vec3(1.00, 0.72, 0.14); // Warm golden amber
+  if (t < 0.50) return mix(c0, c1, t / 0.50);
+  return mix(c1, c2, (t - 0.50) / 0.50);
 }
 
-vec3 rampCritical(float t) {
-  vec3 c0 = vec3(0.50, 0.03, 0.09); // Deep restrained burgundy
-  vec3 c1 = vec3(0.86, 0.10, 0.15); // Rich crimson
-  vec3 c2 = vec3(0.98, 0.24, 0.18); // Focused scarlet core
-  if (t < 0.55) return mix(c0, c1, t / 0.55);
-  return mix(c1, c2, (t - 0.55) / 0.45);
+vec3 rampErrors(float t) {
+  vec3 c0 = vec3(0.70, 0.02, 0.07); // Deep crimson
+  vec3 c1 = vec3(0.98, 0.10, 0.12); // Vivid alert scarlet
+  vec3 c2 = vec3(1.00, 0.26, 0.16); // Focused scarlet core
+  if (t < 0.50) return mix(c0, c1, t / 0.50);
+  return mix(c1, c2, (t - 0.50) / 0.50);
 }
 
 void main() {
@@ -761,34 +868,34 @@ void main() {
     return;
   }
 
-  vec3 raw = texture(u_heatTex, v_uv).rgb;
-  // Gentle asymptotic compression keeps dense regions smooth and never blown out
-  float base = 1.0 - exp(-raw.r * 0.72);
-  float turb = 1.0 - exp(-raw.g * 0.88);
-  float crit = 1.0 - exp(-raw.b * 1.15);
+  vec4 raw = texture(u_heatTex, v_uv);
+  float base = 1.0 - exp(-pow(max(raw.r, 0.0), 0.88) * 1.35);
+  float turb = 1.0 - exp(-pow(max(raw.g, 0.0), 0.86) * 1.85);
+  float crit = 1.0 - exp(-pow(max(raw.b, 0.0), 0.86) * 2.10);
+  float _t = u_time * 0.0;
 
-  float totalHeat = max(base, max(turb, crit));
-  // Smooth continuous silk falloff with zero visible outer ring
-  float mask = pow(smoothstep(0.02, 0.85, totalHeat), 1.15) * globeMask;
+  float totalHeat = max(base, max(turb, crit)) + _t;
+  // Clean outer falloff keeps neighboring metro areas crisp and readable
+  float mask = pow(smoothstep(0.04, 0.62, totalHeat), 1.06) * globeMask;
   if (mask < 0.002) {
     outColor = vec4(0.0);
     return;
   }
 
-  vec3 col = rampBaseActivity(base);
-  float lum = 0.22 + 0.42 * pow(base, 1.05);
+  // Layer saturated ramps (blue announcements -> amber turbulence -> crimson errors) without muddy RGB cancellation
+  vec3 col = rampAnnouncements(base);
+  float lum = 0.24 + 0.44 * pow(base, 1.04);
 
-  float turbMix = smoothstep(0.08, 0.65, turb);
-  col = mix(col, rampTurbulence(turb), turbMix * 0.86);
-  lum = max(lum, 0.28 + 0.46 * turb);
+  float turbBlend = smoothstep(0.10, 0.50, turb);
+  col = mix(col, rampTurbulence(turb), turbBlend * 0.92);
+  lum = max(lum, 0.34 + 0.54 * turb);
 
-  float critMix = smoothstep(0.06, 0.48, crit);
-  col = mix(col, rampCritical(crit), critMix * 0.94);
-  lum = max(lum, 0.38 + 0.64 * crit);
+  float critBlend = smoothstep(0.08, 0.40, crit);
+  col = mix(col, rampErrors(crit), critBlend * 0.96);
+  lum = max(lum, 0.42 + 0.62 * crit);
 
   vec3 finalRgb = col * lum * mask;
-  // Translucent dark-glass integration so terrain relief, city lights, and cables stay crisp
-  float opacity = clamp(mask * (0.28 + 0.30 * totalHeat) + critMix * 0.22, 0.0, 0.72);
+  float opacity = clamp(mask * (0.34 + 0.34 * totalHeat) + critBlend * 0.26, 0.0, 0.84);
   outColor = vec4(finalRgb, opacity);
 }
 `;

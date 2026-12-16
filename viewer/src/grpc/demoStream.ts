@@ -6,6 +6,7 @@ import {
 } from '../gen/livemap/v1/livemap_pb';
 import { getClassificationMeta, SUMMARY_DISPLAY_ORDER } from '../engine/classifications';
 import type { PulseSmoothingBuffer } from '../engine/pulseBuffer';
+import { REAL_DEMO_CITIES } from './demoCities';
 import {
   mergeAnomaly,
   type ActivityAggregatePoint,
@@ -725,52 +726,36 @@ export function buildDemoSnapshotBundle(windowSeconds = 300): SnapshotBundle {
   const scale = Math.max(0.2, windowSeconds / 300);
   const events: ActivityAggregatePoint[] = [];
 
-  for (const hub of GLOBAL_HUBS) {
-    // Broad background routing chatter around each major internet hub
-    const baseCount = Math.round((45 + hub.weight * 38 + rand() * 90) * scale);
+  for (let i = 0; i < REAL_DEMO_CITIES.length; i++) {
+    const [lat, lon, weight] = REAL_DEMO_CITIES[i];
+    // Keep ~68% of smaller cities active at any given moment, all major hubs active
+    if (weight <= 3 && rand() > 0.55) continue;
+
+    const baseCount = Math.max(2, Math.round((4 + weight * weight * 1.45 + rand() * 24) * scale));
     events.push({
-      lat: hub.lat,
-      lon: hub.lon,
+      lat,
+      lon,
       classification: Classification.DISCOVERY,
       count: baseCount,
     });
 
-    // Regional satellite cities around major corridors
-    const satellites = Math.max(2, Math.round(hub.weight * 0.45));
-    for (let i = 0; i < satellites; i++) {
-      const spreadLat = (rand() - 0.5) * 8.5;
-      const spreadLon = (rand() - 0.5) * 11.0;
+    // Realistic subset of hubs currently experiencing flaps or path hunting (~14%)
+    if ((weight >= 10 && rand() < 0.24) || (weight >= 5 && rand() < 0.10)) {
       events.push({
-        lat: Math.max(-55, Math.min(68, hub.lat + spreadLat)),
-        lon: Math.max(-175, Math.min(175, hub.lon + spreadLon)),
-        classification: Classification.DISCOVERY,
-        count: Math.max(4, Math.round((12 + rand() * hub.weight * 8) * scale)),
-      });
-    }
-
-    // Path hunting / DDoS mitigation halos around major transit cores
-    if (hub.weight >= 7 || rand() < 0.35) {
-      events.push({
-        lat: hub.lat + (rand() - 0.5) * 1.4,
-        lon: hub.lon + (rand() - 0.5) * 1.6,
+        lat,
+        lon,
         classification:
-          rand() < 0.25 ? Classification.DDOS_MITIGATION : Classification.PATH_HUNTING,
-        count: Math.max(5, Math.round((18 + hub.weight * 12 + rand() * 45) * scale)),
-      });
-    }
-
-    // Persistent link flap clusters
-    if (rand() < 0.55) {
-      events.push({
-        lat: hub.lat + (rand() - 0.5) * 2.2,
-        lon: hub.lon + (rand() - 0.5) * 2.6,
-        classification: Classification.FLAP,
-        count: Math.max(6, Math.round((20 + rand() * 140) * scale)),
+          rand() < 0.55
+            ? Classification.FLAP
+            : rand() < 0.82
+              ? Classification.PATH_HUNTING
+              : Classification.DDOS_MITIGATION,
+        count: Math.max(4, Math.round((14 + weight * 9 + rand() * 36) * scale)),
       });
     }
   }
 
-  // Dramatic critical anomaly focal zones aligned with active demo alerts
+  // Critical anomaly focal zones aligned with active demo alerts
   const criticalSpots: [number, number, Classification, number][] = [
     [43.3, 5.37, Classification.OUTAGE, 85], // Marseille
     [-23.55, -46.63, Classification.ROUTE_LEAK, 110], // Sao Paulo
@@ -849,17 +834,103 @@ export function buildDemoSnapshotBundle(windowSeconds = 300): SnapshotBundle {
   };
 }
 
+interface DemoTurbulenceEpisode {
+  cityIndices: number[];
+  startFrame: number;
+  durationFrames: number;
+  peakCount: number;
+  classification: Classification;
+  phaseOffset: number;
+}
+
 /**
- * Generates a realistic 24-hour multi-frame history sequence for `?mode=timelapse&demo=1`,
- * complete with diurnal (local daytime) traffic waves, shifting link flaps, and evolving outages.
+ * Generates a realistic 1m/5m BGP history sequence across 600 real global internet cities:
+ *   - Exact real city coordinates & IP weights extracted from city-ips.png
+ *   - Temporally correlated per-city AR(1) routing rates + 2-state Markov bursts for small ISPs
+ *     (eliminates artificial frame-to-frame strobe flickering)
+ *   - Diurnal solar-hour wave + subtle 03:00 local maintenance windows
+ *   - Multi-minute localized flap/path-hunting/DDoS episodes & regional corridor ripples
+ *   - Evolving outages, route leaks, and hijacks synced to alert callouts
  */
 export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): SnapshotBundle[] {
   const totalSec = Math.max(600, Math.round(hours * 3600));
   const stepSec = Math.max(60, bucketSeconds);
-  const frameCount = Math.min(288, Math.max(12, Math.floor(totalSec / stepSec)));
+  const frameCount = Math.min(1440, Math.max(12, Math.floor(totalSec / stepSec)));
   const endSec = Math.floor(Date.now() / 1000);
   const startSec = endSec - frameCount * stepSec;
-  const scale = Math.max(0.25, stepSec / 300);
+  const scale = Math.max(0.22, stepSec / 300);
+  const cityCount = REAL_DEMO_CITIES.length;
+
+  const initRand = mulberry32(20261218);
+
+  // Per-city temporally correlated state (AR(1) baseline + Markov active gate for smaller hubs)
+  const cityLevel = new Float32Array(cityCount);
+  const cityActive = new Uint8Array(cityCount);
+  const cityPhase = new Float32Array(cityCount);
+  for (let c = 0; c < cityCount; c++) {
+    const w = REAL_DEMO_CITIES[c][2];
+    cityLevel[c] = 0.7 + initRand() * 0.6;
+    cityActive[c] = w >= 4 || initRand() < 0.48 ? 1 : 0;
+    cityPhase[c] = initRand() * Math.PI * 2;
+  }
+
+  // Pre-generate multi-minute turbulence episodes (both single-city flap storms and regional corridor ripples)
+  const episodes: DemoTurbulenceEpisode[] = [];
+  const episodeCount = Math.max(36, Math.round(frameCount * 0.065));
+  for (let e = 0; e < episodeCount; e++) {
+    // Bias slightly toward larger metros while allowing regional ISPs to flap too
+    const centerIdx = Math.min(
+      cityCount - 1,
+      Math.floor(Math.pow(initRand(), 1.35) * cityCount),
+    );
+    const [cLat, cLon, cWeight] = REAL_DEMO_CITIES[centerIdx];
+    const isCorridorRipple = initRand() < 0.22;
+    const cityIndices = [centerIdx];
+    if (isCorridorRipple) {
+      for (let j = 0; j < cityCount && cityIndices.length < 6; j++) {
+        if (j === centerIdx) continue;
+        const [lat, lon] = REAL_DEMO_CITIES[j];
+        if (Math.abs(lat - cLat) < 5.5 && Math.abs(lon - cLon) < 7.5 && initRand() < 0.45) {
+          cityIndices.push(j);
+        }
+      }
+    }
+
+    const durationMin = isCorridorRipple ? 18 + initRand() * 35 : 8 + initRand() * 28;
+    const durationFrames = Math.max(3, Math.round((durationMin * 60) / stepSec));
+    // Ensure several episodes are already active near frame 0 so the timelapse opens richly
+    const startFrame =
+      e < 10
+        ? -Math.floor(initRand() * Math.max(1, durationFrames * 0.5))
+        : Math.floor(initRand() * Math.max(1, frameCount - Math.floor(durationFrames * 0.5)));
+    const roll = initRand();
+    const classification =
+      roll < 0.58
+        ? Classification.FLAP
+        : roll < 0.86
+          ? Classification.PATH_HUNTING
+          : Classification.DDOS_MITIGATION;
+
+    episodes.push({
+      cityIndices,
+      startFrame,
+      durationFrames,
+      peakCount: Math.round((32 + cWeight * 16 + initRand() * 110) * scale),
+      classification,
+      phaseOffset: initRand() * Math.PI * 2,
+    });
+  }
+
+  // Persistent chronic flappers (a few ASNs always smolder slowly across hours in real RIS Live)
+  const chronicFlappers: number[] = [];
+  for (let k = 0; k < 8; k++) {
+    chronicFlappers.push(Math.floor(initRand() * Math.min(180, cityCount)));
+  }
+
+  // Step AR(1) correlation factor scaled to bucket duration (~4-minute correlation half-life)
+  const arAlpha = Math.min(0.65, 1 - Math.exp(-stepSec / 260));
+  const markovFlipOn = Math.min(0.35, (stepSec / 60) * 0.045);
+  const markovFlipOff = Math.min(0.35, (stepSec / 60) * 0.055);
 
   const frames: SnapshotBundle[] = [];
   for (let f = 0; f < frameCount; f++) {
@@ -869,52 +940,87 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
     const rand = mulberry32(20261216 + f * 7919);
     const events: ActivityAggregatePoint[] = [];
 
-    for (const hub of GLOBAL_HUBS) {
-      // Diurnal modulation: regional BGP churn swells during local business hours
-      const localHour = ((utcHour + hub.lon / 15) % 24 + 24) % 24;
-      const diurnal = 0.55 + 0.45 * Math.cos(((localHour - 14) / 24) * Math.PI * 2);
-      const baseCount = Math.max(
-        5,
-        Math.round((30 + hub.weight * 32) * diurnal * (0.85 + rand() * 0.3) * scale),
-      );
-      events.push({
-        lat: hub.lat,
-        lon: hub.lon,
-        classification: Classification.DISCOVERY,
-        count: baseCount,
-      });
+    for (let c = 0; c < cityCount; c++) {
+      const [lat, lon, weight] = REAL_DEMO_CITIES[c];
 
-      const satellites = Math.max(2, Math.round(hub.weight * 0.4));
-      for (let i = 0; i < satellites; i++) {
-        const sRand = mulberry32(Math.round(hub.lat * 100) * 31 + Math.round(hub.lon * 100) + i * 97);
-        const spreadLat = (sRand() - 0.5) * 7.5;
-        const spreadLon = (sRand() - 0.5) * 10.0;
-        events.push({
-          lat: Math.max(-55, Math.min(68, hub.lat + spreadLat)),
-          lon: Math.max(-175, Math.min(175, hub.lon + spreadLon)),
-          classification: Classification.DISCOVERY,
-          count: Math.max(3, Math.round((8 + hub.weight * 6) * diurnal * (0.8 + rand() * 0.4) * scale)),
-        });
+      // Smoothly evolve small-city active state via Markov chain (multi-minute active bursts, no strobe)
+      if (weight <= 3) {
+        if (cityActive[c]) {
+          if (rand() < markovFlipOff) cityActive[c] = 0;
+        } else {
+          if (rand() < markovFlipOn) cityActive[c] = 1;
+        }
       }
 
-      // Smoothly pulsing flap/hunting waves across select hubs
-      const wavePhase = Math.sin(progress * Math.PI * 6 + hub.lon * 0.04);
-      if (wavePhase > 0.35 && hub.weight >= 6) {
+      // Diurnal curve synced to local solar hour + mild 03:00 local maintenance swell
+      const localHour = ((utcHour + lon / 15) % 24 + 24) % 24;
+      const daytime = 0.5 + 0.5 * Math.cos(((localHour - 14.5) / 24) * Math.PI * 2);
+      const maintDist = Math.min(Math.abs(localHour - 3), 24 - Math.abs(localHour - 3));
+      const maintenance = Math.exp(-0.5 * (maintDist / 1.4) * (maintDist / 1.4)) * 0.28;
+      const diurnal = 0.42 + 0.58 * daytime + maintenance;
+
+      // Temporally correlated AR(1) routing volume (smooth waves + realistic ±12% minute variance)
+      const target = diurnal * (0.74 + rand() * 0.52);
+      cityLevel[c] = cityLevel[c] * (1 - arAlpha) + target * arAlpha;
+
+      if (!cityActive[c]) continue;
+
+      const minuteMicro = 0.90 + rand() * 0.20;
+      const rawBase = (4 + weight * weight * 1.35) * cityLevel[c] * minuteMicro * scale;
+      const count = Math.max(1, Math.round(rawBase));
+      events.push({
+        lat,
+        lon,
+        classification: Classification.DISCOVERY,
+        count,
+      });
+    }
+
+    // Chronic flappers smoldering slowly over long multi-hour undulations
+    for (let k = 0; k < chronicFlappers.length; k++) {
+      const cIdx = chronicFlappers[k];
+      const [lat, lon, weight] = REAL_DEMO_CITIES[cIdx];
+      const wave = 0.45 + 0.55 * Math.sin(progress * Math.PI * 4 + cityPhase[cIdx]);
+      if (wave > 0.35) {
         events.push({
-          lat: hub.lat,
-          lon: hub.lon,
+          lat,
+          lon,
           classification: Classification.FLAP,
-          count: Math.max(5, Math.round((15 + hub.weight * 10) * wavePhase * scale)),
+          count: Math.max(3, Math.round((16 + weight * 6) * wave * scale)),
         });
       }
     }
 
-    // Staggered realistic outages appearing and resolving over the 24h timeline
+    // Multi-minute localized flap / path-hunting / DDoS episodes with smooth rise & cooling tail
+    for (const ep of episodes) {
+      if (f < ep.startFrame || f > ep.startFrame + ep.durationFrames) continue;
+      const u = (f - ep.startFrame) / Math.max(1, ep.durationFrames);
+      const envelope =
+        Math.pow(Math.max(0.01, u), 0.55) * Math.pow(Math.max(0.01, 1 - u), 1.45) * 3.1;
+      const rippleOsc = 0.84 + 0.16 * Math.sin(u * Math.PI * 5 + ep.phaseOffset);
+      for (let i = 0; i < ep.cityIndices.length; i++) {
+        const cIdx = ep.cityIndices[i];
+        const [lat, lon] = REAL_DEMO_CITIES[cIdx];
+        const atten = i === 0 ? 1.0 : 0.52;
+        const count = Math.max(
+          2,
+          Math.round(ep.peakCount * Math.min(1.15, envelope) * rippleOsc * atten),
+        );
+        events.push({
+          lat,
+          lon,
+          classification: ep.classification,
+          count,
+        });
+      }
+    }
+
+    // Staggered realistic outages & routing anomalies evolving over the 24h timeline
     const anomalies: CriticalAnomalyItem[] = [];
     const cloudflareOutages = [];
     const tsMs = tsSec * 1000;
 
-    if (progress >= 0.12 && progress <= 0.78) {
+    if (progress >= 0.04 && progress <= 0.68) {
       cloudflareOutages.push({
         id: 'demo-cf-sd',
         source: 'ANNOTATION',
@@ -931,7 +1037,7 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
       });
       events.push({ lat: 12.9, lon: 30.2, classification: Classification.OUTAGE, count: Math.round(80 * scale) });
     }
-    if (progress >= 0.30 && progress <= 0.92) {
+    if (progress >= 0.18 && progress <= 0.85) {
       cloudflareOutages.push({
         id: 'demo-cf-ye',
         source: 'ANNOTATION',
@@ -948,7 +1054,7 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
       });
       events.push({ lat: 15.6, lon: 48.5, classification: Classification.OUTAGE, count: Math.round(70 * scale) });
     }
-    if (progress >= 0.55) {
+    if (progress >= 0.44) {
       cloudflareOutages.push({
         id: 'demo-cf-ua',
         source: 'TRAFFIC_ANOMALY',
@@ -965,11 +1071,11 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
       });
       events.push({ lat: 48.4, lon: 31.2, classification: Classification.OUTAGE, count: Math.round(68 * scale) });
     }
-    if (progress >= 0.22 && progress <= 0.52) {
+    if (progress >= 0.12 && progress <= 0.42) {
       anomalies.push({ ...DEMO_ANOMALIES[1], id: 'demo-tl-br', timestampMs: tsMs });
       events.push({ lat: -23.55, lon: -46.63, classification: Classification.ROUTE_LEAK, count: Math.round(90 * scale) });
     }
-    if (progress >= 0.62 && progress <= 0.88) {
+    if (progress >= 0.56 && progress <= 0.88) {
       anomalies.push({ ...DEMO_ANOMALIES[2], id: 'demo-tl-jp', timestampMs: tsMs });
       events.push({ lat: 35.68, lon: 139.69, classification: Classification.HIJACK, count: Math.round(60 * scale) });
     }

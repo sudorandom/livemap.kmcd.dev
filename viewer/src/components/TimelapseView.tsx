@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildSmoothedTimelapseFrames,
   exportSnapshotPng,
-  morphKeyedHeatmapFrames,
+  sampleCubicBSplineHeatmapFrames,
   type KeyedHeatmapFrame,
 } from '../engine/aggregateField';
 import { buildDemoHistoryFrames } from '../grpc/demoStream';
@@ -10,6 +10,7 @@ import { fetchActivityHistory, type SnapshotBundle } from '../grpc/liveMapClient
 import { GLOBAL_CAMERA } from '../renderer/mollweide';
 import { WebGLMapRenderer } from '../renderer/WebGLMapRenderer';
 import { CloudflareOutageOverlay, computePlacedAlerts } from './CloudflareOutageOverlay';
+import { TimelapseLegend } from './TimelapseLegend';
 
 const TIMELAPSE_MAP_SCALE = 0.85;
 const TIMELAPSE_Y_OFFSET = 0.0;
@@ -24,6 +25,7 @@ export interface TimelapseConfig {
   autoplay: boolean;
   solar: boolean;
   cities: boolean;
+  legend: boolean;
 }
 
 export function TimelapseView({ config }: { config: TimelapseConfig }) {
@@ -31,10 +33,12 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
   const rendererRef = useRef<WebGLMapRenderer | null>(null);
   const splatCacheRef = useRef<KeyedHeatmapFrame[]>([]);
   const playheadRef = useRef(0);
+  const simClockRef = useRef(0);
   const playingRef = useRef(config.autoplay);
   const speedRef = useRef(config.framesPerSecond);
 
   const [demoMode, setDemoMode] = useState(config.demo);
+  const [showLegend, setShowLegend] = useState(config.legend);
   const [frames, setFrames] = useState<SnapshotBundle[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +85,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
       const h = window.innerHeight;
       renderer.resize(w, h, window.devicePixelRatio || 1);
       setAspect(w / Math.max(1, h));
-      renderer.render(0);
+      renderer.render(simClockRef.current);
     };
 
     handleResize();
@@ -109,7 +113,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
       loadCityIps(),
     ]).then(() => {
       if (cancelled) return;
-      renderer.render(0);
+      renderer.render(simClockRef.current);
       setAssetsReady(true);
     });
 
@@ -153,7 +157,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
     return () => ac.abort();
   }, [config.bucketSeconds, config.endpoint, config.hours, demoMode]);
 
-  // Smooth interpolated 60fps replay loop syncing heatmap splats + solar day/night terminator
+  // Smooth 60fps fluid-fire replay loop syncing C2 B-spline heat sources + GPU advection + solar terminator
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !assetsReady || frames.length === 0) return;
@@ -162,7 +166,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
     let lastMs = performance.now();
     let lastRenderedIdx = -1;
 
-    const drawAt = (pos: number) => {
+    const drawAt = (pos: number, simSec: number) => {
       const maxIdx = frames.length - 1;
       const clamped = Math.max(0, Math.min(maxIdx, pos));
       const idxA = Math.floor(clamped);
@@ -176,11 +180,9 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
       // Update solar terminator continuously every frame so the day/night shadow glides with zero stutter
       renderer.updateSolarPosition(new Date(tsFloat * 1000));
 
-      const emptyFrame: KeyedHeatmapFrame = new Map();
-      const splatsA = splatCacheRef.current[idxA] ?? emptyFrame;
-      const splatsB = splatCacheRef.current[idxB] ?? splatsA;
-      renderer.setHeatmapSplats(morphKeyedHeatmapFrames(splatsA, splatsB, frac));
-      renderer.render(0);
+      const splats = sampleCubicBSplineHeatmapFrames(splatCacheRef.current, clamped, config.loop);
+      renderer.setHeatmapSplats(splats);
+      renderer.render(simSec);
 
       const nearestIdx = Math.round(clamped);
       if (nearestIdx !== lastRenderedIdx) {
@@ -189,26 +191,30 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
       }
     };
 
-    drawAt(playheadRef.current);
+    renderer.resetHeatmapField();
+    drawAt(playheadRef.current, simClockRef.current);
 
     const tick = (nowMs: number) => {
-      const dtSec = Math.min(0.1, (nowMs - lastMs) / 1000);
+      const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000));
       lastMs = nowMs;
 
-      if (playingRef.current && frames.length > 1) {
-        let next = playheadRef.current + dtSec * speedRef.current;
-        const maxIdx = frames.length - 1;
-        if (next >= maxIdx) {
-          if (config.loop) {
-            next = next % maxIdx;
-          } else {
-            next = maxIdx;
-            playingRef.current = false;
-            setPlaying(false);
+      if (playingRef.current) {
+        simClockRef.current += dtSec;
+        if (frames.length > 1) {
+          let next = playheadRef.current + dtSec * speedRef.current;
+          const maxIdx = frames.length - 1;
+          if (next >= maxIdx) {
+            if (config.loop) {
+              next = next % maxIdx;
+            } else {
+              next = maxIdx;
+              playingRef.current = false;
+              setPlaying(false);
+            }
           }
+          playheadRef.current = next;
         }
-        playheadRef.current = next;
-        drawAt(next);
+        drawAt(playheadRef.current, simClockRef.current);
       }
 
       rafId = requestAnimationFrame(tick);
@@ -243,9 +249,10 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
     const renderer = rendererRef.current;
     if (renderer) {
       renderer.updateSolarPosition(new Date(frame.timestampSec * 1000));
-      const frameMap = splatCacheRef.current[clamped];
-      renderer.setHeatmapSplats(frameMap ? Array.from(frameMap.values()) : []);
-      renderer.render(0);
+      const splats = sampleCubicBSplineHeatmapFrames(splatCacheRef.current, clamped, config.loop);
+      renderer.resetHeatmapField();
+      renderer.setHeatmapSplats(splats);
+      renderer.render(simClockRef.current);
     }
   };
 
@@ -265,6 +272,8 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
         seekTo(Math.round(playheadRef.current) - 1);
       } else if (key === 'd') {
         setDemoMode((v) => !v);
+      } else if (key === 'l') {
+        setShowLegend((v) => !v);
       } else if (e.key === ']') {
         setSpeedFps((s) => Math.min(30, Math.round(s * 1.5)));
       } else if (e.key === '[') {
@@ -272,7 +281,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
       } else if (key === 'p' || key === 's') {
         const canvas = canvasRef.current;
         if (canvas && activeFrame) {
-          rendererRef.current?.render(0);
+          rendererRef.current?.render(simClockRef.current);
           exportSnapshotPng(canvas, placedMarkers, activeFrame.timestampSec, activeFrame.windowSeconds);
         }
       }
@@ -296,6 +305,14 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
           fullFrame={true}
           staticPins={true}
           showAllAlerts={true}
+        />
+      )}
+
+      {activeFrame && showLegend && (
+        <TimelapseLegend
+          timestampSec={activeFrame.timestampSec}
+          bucketSeconds={config.bucketSeconds}
+          demoMode={demoMode}
         />
       )}
 

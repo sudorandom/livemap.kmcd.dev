@@ -48,11 +48,11 @@ export function buildHeatmapSplats(
 ): HeatmapSplatPoint[] {
   const cells = new Map<string, CellAccumulator>();
 
-  // Coarse 0.5-degree spatial binning per channel keeps regional heat accumulation balanced
+  // Fine 0.25-degree spatial binning preserves distinct neighboring metro hubs
   const addCell = (lat: number, lon: number, channel: HeatChannel, count: number) => {
     if (count <= 0 || (lat === 0 && lon === 0)) return;
-    const latBin = Math.round(lat * 2);
-    const lonBin = Math.round(lon * 2);
+    const latBin = Math.round(lat * 4);
+    const lonBin = Math.round(lon * 4);
     const key = `${channel}:${latBin}:${lonBin}`;
     const existing = cells.get(key);
     if (existing) {
@@ -82,8 +82,8 @@ export function buildHeatmapSplats(
   // Ensure every active Cloudflare outage and located BGP alert produces a clear crimson thermal peak
   const ensureCriticalPeak = (lat: number, lon: number, boostCount: number) => {
     if (lat === 0 && lon === 0) return;
-    const latBin = Math.round(lat * 2);
-    const lonBin = Math.round(lon * 2);
+    const latBin = Math.round(lat * 4);
+    const lonBin = Math.round(lon * 4);
     const key = `2:${latBin}:${lonBin}`;
     const existing = cells.get(key);
     if (existing) {
@@ -143,9 +143,9 @@ export function buildHeatmapSplats(
       splats.push({
         mx,
         my,
-        radius: 0.045 + 0.048 * shaped,
-        softness: 0.45,
-        baseWeight: 0.10 + 0.32 * shaped,
+        radius: 0.014 + 0.018 * shaped,
+        softness: 0.56,
+        baseWeight: 0.36 + 0.62 * shaped,
         turbulenceWeight: 0,
         criticalWeight: 0,
       });
@@ -153,21 +153,21 @@ export function buildHeatmapSplats(
       splats.push({
         mx,
         my,
-        radius: 0.034 + 0.036 * shaped,
-        softness: 0.62,
+        radius: 0.012 + 0.016 * shaped,
+        softness: 0.64,
         baseWeight: 0,
-        turbulenceWeight: 0.18 + 0.42 * shaped,
+        turbulenceWeight: 0.46 + 0.74 * shaped,
         criticalWeight: 0,
       });
     } else {
       splats.push({
         mx,
         my,
-        radius: 0.030 + 0.034 * shaped,
-        softness: 0.72,
+        radius: 0.014 + 0.018 * shaped,
+        softness: 0.70,
         baseWeight: 0,
         turbulenceWeight: 0,
-        criticalWeight: 0.42 + 0.72 * shaped,
+        criticalWeight: 0.72 + 0.92 * shaped,
       });
     }
   }
@@ -177,10 +177,18 @@ export function buildHeatmapSplats(
 
 export type KeyedHeatmapFrame = Map<string, HeatmapSplatPoint>;
 
+function quantile(values: number[], q: number, floorVal: number): number {
+  if (values.length === 0) return floorVal;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * q)));
+  return Math.max(floorVal, sorted[idx]);
+}
+
 /**
- * Builds keyed spatial splat maps for an entire timelapse sequence with a shared
- * global normalization scale and a subtle 3-frame temporal Gaussian filter ([0.2, 0.6, 0.2])
- * so minute-to-minute transitions flow smoothly without abrupt flashing or brightness jumps.
+ * Builds keyed spatial splat maps for a timelapse sequence with:
+ *   1. Sequence-locked centroids per spatial bin (eliminates inter-minute coordinate jitter),
+ *   2. Robust p98.5 global normalization per channel (prevents one spike from dimming 24h),
+ *   3. C2-smooth cubic B-spline sampling via `sampleCubicBSplineHeatmapFrames` feeding the GPU fluid-fire field.
  */
 export function buildSmoothedTimelapseFrames(
   frames: {
@@ -191,16 +199,17 @@ export function buildSmoothedTimelapseFrames(
 ): KeyedHeatmapFrame[] {
   if (frames.length === 0) return [];
 
-  // Pass 1: Build raw 0.5-deg binned cell maps per frame and compute a shared normalization ceiling
+  // Pass 1: Bin each frame into 0.25-deg cells and accumulate sequence-wide stable centroids + log samples
   const rawMaps: Map<string, CellAccumulator>[] = [];
-  const globalMaxLog: [number, number, number] = [4.6, 3.9, 3.6];
+  const globalCentroids = new Map<string, { sumLat: number; sumLon: number; totalCount: number }>();
+  const logSamples: [number[], number[], number[]] = [[], [], []];
 
   for (const frame of frames) {
     const cells = new Map<string, CellAccumulator>();
     const addCell = (lat: number, lon: number, channel: HeatChannel, count: number) => {
       if (count <= 0 || (lat === 0 && lon === 0)) return;
-      const latBin = Math.round(lat * 2);
-      const lonBin = Math.round(lon * 2);
+      const latBin = Math.round(lat * 4);
+      const lonBin = Math.round(lon * 4);
       const key = `${channel}:${latBin}:${lonBin}`;
       const existing = cells.get(key);
       if (existing) {
@@ -221,7 +230,7 @@ export function buildSmoothedTimelapseFrames(
 
     const ensureCritical = (lat: number, lon: number, boost: number) => {
       if (lat === 0 && lon === 0) return;
-      const key = `2:${Math.round(lat * 2)}:${Math.round(lon * 2)}`;
+      const key = `2:${Math.round(lat * 4)}:${Math.round(lon * 4)}`;
       const existing = cells.get(key);
       if (existing) {
         if (existing.count < boost) {
@@ -250,69 +259,77 @@ export function buildSmoothedTimelapseFrames(
       ensureCritical(a.lat, a.lon, 75);
     }
 
-    for (const cell of cells.values()) {
-      const l = Math.log1p(cell.count);
-      if (l > globalMaxLog[cell.channel]) globalMaxLog[cell.channel] = l;
+    for (const [key, cell] of cells) {
+      logSamples[cell.channel].push(Math.log1p(cell.count));
+      const g = globalCentroids.get(key);
+      if (g) {
+        g.sumLat += cell.sumLat;
+        g.sumLon += cell.sumLon;
+        g.totalCount += cell.count;
+      } else {
+        globalCentroids.set(key, {
+          sumLat: cell.sumLat,
+          sumLon: cell.sumLon,
+          totalCount: cell.count,
+        });
+      }
     }
     rawMaps.push(cells);
   }
 
-  // Pass 2: Convert each frame with a 3-frame temporal Gaussian kernel [0.22, 0.56, 0.22]
+  // Pre-project stable sequence-wide Mollweide coordinates per cell key
+  const stablePos = new Map<string, { mx: number; my: number }>();
+  for (const [key, g] of globalCentroids) {
+    stablePos.set(key, projectMollweide(g.sumLat / g.totalCount, g.sumLon / g.totalCount));
+  }
+
+  // Robust p98.5 ceiling keeps dynamic range vibrant even when one minute has a massive BGP storm
+  const normCeil: [number, number, number] = [
+    quantile(logSamples[0], 0.985, 4.2),
+    quantile(logSamples[1], 0.985, 3.6),
+    quantile(logSamples[2], 0.985, 3.4),
+  ];
+
+  // Pass 2: Convert each frame into normalized heat source splats at stable geographic positions
   const keyedFrames: KeyedHeatmapFrame[] = [];
-  for (let i = 0; i < rawMaps.length; i++) {
-    const prev = i > 0 ? rawMaps[i - 1] : rawMaps[i];
-    const curr = rawMaps[i];
-    const next = i < rawMaps.length - 1 ? rawMaps[i + 1] : rawMaps[i];
-
-    const unionKeys = new Set<string>([...prev.keys(), ...curr.keys(), ...next.keys()]);
+  for (const cells of rawMaps) {
     const frameMap: KeyedHeatmapFrame = new Map();
+    for (const [key, cell] of cells) {
+      const pos = stablePos.get(key);
+      if (!pos) continue;
+      const norm = Math.min(1.15, Math.log1p(cell.count) / normCeil[cell.channel]);
+      const shaped = Math.pow(Math.min(1, norm), 0.85);
+      const boost = Math.max(0, norm - 1) * 0.45;
 
-    for (const key of unionKeys) {
-      const cPrev = prev.get(key);
-      const cCurr = curr.get(key);
-      const cNext = next.get(key);
-      const ref = cCurr ?? cPrev ?? cNext;
-      if (!ref) continue;
-
-      const smoothCount =
-        (cPrev?.count ?? 0) * 0.22 + (cCurr?.count ?? 0) * 0.56 + (cNext?.count ?? 0) * 0.22;
-      if (smoothCount < 0.5) continue;
-
-      const lat = ref.sumLat / ref.count;
-      const lon = ref.sumLon / ref.count;
-      const { mx, my } = projectMollweide(lat, lon);
-      const norm = Math.min(1, Math.log1p(smoothCount) / globalMaxLog[ref.channel]);
-      const shaped = Math.pow(norm, 0.88);
-
-      if (ref.channel === 0) {
+      if (cell.channel === 0) {
         frameMap.set(key, {
-          mx,
-          my,
-          radius: 0.045 + 0.048 * shaped,
-          softness: 0.45,
-          baseWeight: 0.10 + 0.32 * shaped,
+          mx: pos.mx,
+          my: pos.my,
+          radius: 0.014 + 0.018 * shaped,
+          softness: 0.56,
+          baseWeight: 0.36 + 0.62 * shaped + boost * 0.32,
           turbulenceWeight: 0,
           criticalWeight: 0,
         });
-      } else if (ref.channel === 1) {
+      } else if (cell.channel === 1) {
         frameMap.set(key, {
-          mx,
-          my,
-          radius: 0.034 + 0.036 * shaped,
-          softness: 0.62,
+          mx: pos.mx,
+          my: pos.my,
+          radius: 0.012 + 0.016 * shaped,
+          softness: 0.64,
           baseWeight: 0,
-          turbulenceWeight: 0.18 + 0.42 * shaped,
+          turbulenceWeight: 0.46 + 0.74 * shaped + boost * 0.38,
           criticalWeight: 0,
         });
       } else {
         frameMap.set(key, {
-          mx,
-          my,
-          radius: 0.030 + 0.034 * shaped,
-          softness: 0.72,
+          mx: pos.mx,
+          my: pos.my,
+          radius: 0.014 + 0.018 * shaped,
+          softness: 0.70,
           baseWeight: 0,
           turbulenceWeight: 0,
-          criticalWeight: 0.42 + 0.72 * shaped,
+          criticalWeight: 0.72 + 0.92 * shaped + boost * 0.42,
         });
       }
     }
@@ -323,8 +340,105 @@ export function buildSmoothedTimelapseFrames(
 }
 
 /**
- * Morphs matching spatial cells smoothly between consecutive timelapse frames using
- * cubic smoothstep easing so hotspots breathe, swell, and fade without double-blob dips.
+ * Evaluates a C2-continuous Uniform Cubic B-Spline across 4 neighboring timelapse frames.
+ * Unlike piecewise smoothstep (whose derivative drops to zero at every minute boundary, causing
+ * visible pulsing/stuttering), a cubic B-spline maintains smooth velocity and acceleration across
+ * every minute transition with strictly non-negative weights (zero ringing or negative dips).
+ */
+export function sampleCubicBSplineHeatmapFrames(
+  frames: KeyedHeatmapFrame[],
+  playhead: number,
+  loop: boolean,
+): HeatmapSplatPoint[] {
+  const n = frames.length;
+  if (n === 0) return [];
+  if (n === 1) return Array.from(frames[0].values());
+
+  const idxAt = (idx: number): number => {
+    if (loop) return ((idx % n) + n) % n;
+    return Math.max(0, Math.min(n - 1, idx));
+  };
+
+  const baseIdx = Math.floor(playhead);
+  const t = Math.max(0, Math.min(1, playhead - baseIdx));
+  const omt = 1 - t;
+  const t2 = t * t;
+  const t3 = t2 * t;
+
+  const w0 = (omt * omt * omt) / 6;
+  const w1 = (3 * t3 - 6 * t2 + 4) / 6;
+  const w2 = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6;
+  const w3 = t3 / 6;
+
+  const f0 = frames[idxAt(baseIdx - 1)];
+  const f1 = frames[idxAt(baseIdx)];
+  const f2 = frames[idxAt(baseIdx + 1)];
+  const f3 = frames[idxAt(baseIdx + 2)];
+
+  const acc = new Map<
+    string,
+    {
+      mx: number;
+      my: number;
+      softness: number;
+      weightedRadius: number;
+      presence: number;
+      baseWeight: number;
+      turbulenceWeight: number;
+      criticalWeight: number;
+    }
+  >();
+
+  const accumulate = (frame: KeyedHeatmapFrame, w: number) => {
+    if (w <= 1e-5) return;
+    for (const [key, p] of frame) {
+      const existing = acc.get(key);
+      if (existing) {
+        existing.weightedRadius += p.radius * w;
+        existing.presence += w;
+        existing.baseWeight += p.baseWeight * w;
+        existing.turbulenceWeight += p.turbulenceWeight * w;
+        existing.criticalWeight += p.criticalWeight * w;
+      } else {
+        acc.set(key, {
+          mx: p.mx,
+          my: p.my,
+          softness: p.softness,
+          weightedRadius: p.radius * w,
+          presence: w,
+          baseWeight: p.baseWeight * w,
+          turbulenceWeight: p.turbulenceWeight * w,
+          criticalWeight: p.criticalWeight * w,
+        });
+      }
+    }
+  };
+
+  accumulate(f0, w0);
+  accumulate(f1, w1);
+  accumulate(f2, w2);
+  accumulate(f3, w3);
+
+  const out: HeatmapSplatPoint[] = [];
+  for (const item of acc.values()) {
+    const avgRadius = item.weightedRadius / Math.max(item.presence, 1e-4);
+    const radiusScale = 0.78 + 0.22 * Math.min(1, item.presence);
+    out.push({
+      mx: item.mx,
+      my: item.my,
+      radius: avgRadius * radiusScale,
+      softness: item.softness,
+      baseWeight: item.baseWeight,
+      turbulenceWeight: item.turbulenceWeight,
+      criticalWeight: item.criticalWeight,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Linearly morphs matching spatial cells between two timelapse frames (used for direct seeks).
  */
 export function morphKeyedHeatmapFrames(
   a: KeyedHeatmapFrame,
@@ -335,28 +449,26 @@ export function morphKeyedHeatmapFrames(
   if (t <= 0.001) return Array.from(a.values());
   if (t >= 0.999) return Array.from(b.values());
 
-  // Cubic smoothstep eases transitions smoothly across frame boundaries
-  const s = t * t * (3 - 2 * t);
-  const inv = 1 - s;
+  const inv = 1 - t;
   const out: HeatmapSplatPoint[] = [];
 
   for (const [key, pa] of a) {
     const pb = b.get(key);
     if (pb) {
       out.push({
-        mx: pa.mx * inv + pb.mx * s,
-        my: pa.my * inv + pb.my * s,
-        radius: pa.radius * inv + pb.radius * s,
+        mx: pa.mx * inv + pb.mx * t,
+        my: pa.my * inv + pb.my * t,
+        radius: pa.radius * inv + pb.radius * t,
         softness: pa.softness,
-        baseWeight: pa.baseWeight * inv + pb.baseWeight * s,
-        turbulenceWeight: pa.turbulenceWeight * inv + pb.turbulenceWeight * s,
-        criticalWeight: pa.criticalWeight * inv + pb.criticalWeight * s,
+        baseWeight: pa.baseWeight * inv + pb.baseWeight * t,
+        turbulenceWeight: pa.turbulenceWeight * inv + pb.turbulenceWeight * t,
+        criticalWeight: pa.criticalWeight * inv + pb.criticalWeight * t,
       });
     } else {
       out.push({
         mx: pa.mx,
         my: pa.my,
-        radius: pa.radius * (0.72 + 0.28 * inv),
+        radius: pa.radius * (0.78 + 0.22 * inv),
         softness: pa.softness,
         baseWeight: pa.baseWeight * inv,
         turbulenceWeight: pa.turbulenceWeight * inv,
@@ -370,11 +482,11 @@ export function morphKeyedHeatmapFrames(
     out.push({
       mx: pb.mx,
       my: pb.my,
-      radius: pb.radius * (0.72 + 0.28 * s),
+      radius: pb.radius * (0.78 + 0.22 * t),
       softness: pb.softness,
-      baseWeight: pb.baseWeight * s,
-      turbulenceWeight: pb.turbulenceWeight * s,
-      criticalWeight: pb.criticalWeight * s,
+      baseWeight: pb.baseWeight * t,
+      turbulenceWeight: pb.turbulenceWeight * t,
+      criticalWeight: pb.criticalWeight * t,
     });
   }
 
