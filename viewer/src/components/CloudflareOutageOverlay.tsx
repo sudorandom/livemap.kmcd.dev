@@ -1,4 +1,11 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Classification, RPKIStatus } from '../gen/livemap/v1/livemap_pb';
 import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
+import {
+  getAnomalyScaleInfo,
+  getCloudflareOutageScaleInfo,
+  type OutageScaleTier,
+} from '../engine/timelapseInsights';
 import {
   countryNameFromCode,
   extractCountryCode,
@@ -17,6 +24,10 @@ export interface MapAlertsOverlayProps {
   fullFrame?: boolean;
   staticPins?: boolean;
   showAllAlerts?: boolean;
+  /** Route rich alert callout cards to the map outskirts with non-overlapping elbow leaders */
+  outskirtCards?: boolean;
+  /** Animate new alert arrival (fade in/out/in) and resolved alert departure (fade out) */
+  animateLifecycle?: boolean;
 }
 
 export function formatOutageCause(cause: string): string {
@@ -60,8 +71,88 @@ interface RawMarker {
   severity: 'alert' | 'warning';
   title: string;
   subtitle: string;
+  scaleTier: OutageScaleTier;
+  scaleTag: string;
+  sourceLabel: string;
+  detectionText: string;
+  detailLine: string;
+  metaLine: string;
+  hasLocation: boolean;
   xPct: number;
   yPct: number;
+}
+
+function buildCloudflareDetectionInfo(
+  o: CloudflareOutageItem,
+  title: string,
+  severityLabel: string,
+): { sourceLabel: string; detectionText: string; detailLine: string; metaLine: string } {
+  const isTrafficAnomaly = (o.source || '').toUpperCase() === 'TRAFFIC_ANOMALY';
+  const detectionText = isTrafficAnomaly ? 'HTTP & traffic drop' : 'Verified incident';
+
+  const parts: string[] = [];
+  if (o.asName) {
+    parts.push(o.asns.length > 0 ? `${o.asName} (AS${o.asns[0]})` : o.asName);
+  } else if (o.asns.length > 0) {
+    parts.push(`AS${o.asns[0]}`);
+  }
+  const cleanScope = o.scope.trim();
+  if (cleanScope && cleanScope.toLowerCase() !== title.toLowerCase()) {
+    parts.push(cleanScope);
+  } else if (o.description.trim()) {
+    parts.push(o.description.trim());
+  }
+
+  const fallbackDetail =
+    o.locations.length > 0 ? `${severityLabel} (${o.locations.join(', ')})` : severityLabel;
+
+  return {
+    sourceLabel: 'Cloudflare Radar',
+    detectionText,
+    detailLine: parts.join(' · ') || fallbackDetail,
+    metaLine: severityLabel,
+  };
+}
+
+function buildBgpDetectionInfo(
+  a: CriticalAnomalyItem,
+): { sourceLabel: string; detectionText: string; detailLine: string; metaLine: string } {
+  const rpkiInvalid =
+    a.leakerRpki === RPKIStatus.RPKI_STATUS_INVALID ||
+    a.victimRpki === RPKIStatus.RPKI_STATUS_INVALID;
+
+  let method = 'Routing anomaly';
+  switch (a.classification) {
+    case Classification.ROUTE_LEAK:
+    case Classification.MINOR_ROUTE_LEAK:
+      method = rpkiInvalid ? 'Valley-free leak · RPKI Invalid' : 'Valley-free path violation';
+      break;
+    case Classification.HIJACK:
+      method = rpkiInvalid ? 'Origin mismatch · RPKI Invalid' : 'Unexpected origin ASN';
+      break;
+    case Classification.OUTAGE:
+      method = 'Mass withdrawal spike';
+      break;
+    case Classification.BOGON:
+      method = 'Unallocated / bogon prefix';
+      break;
+    default:
+      method = 'Control-plane anomaly';
+  }
+
+  const detailLine = a.secondaryValue
+    ? `${a.detailValue} ← ${a.secondaryValue}`
+    : a.detailValue || a.impactLine;
+  const metaLine = a.prefixesSummary
+    ? `${a.impactLine} · ${a.prefixesSummary.split(' · ')[0]}`
+    : a.impactLine;
+
+  return {
+    sourceLabel: 'BGP',
+    detectionText: method,
+    detailLine,
+    metaLine,
+  };
 }
 
 export interface PlacedMarker extends RawMarker {
@@ -163,11 +254,12 @@ export function computePlacedAlerts({
   yOffset = 0.13,
   fullFrame = false,
   showAllAlerts = false,
+  outskirtCards = false,
 }: Omit<MapAlertsOverlayProps, 'staticPins'>): PlacedMarker[] {
   const maxMarkers = showAllAlerts ? Number.POSITIVE_INFINITY : 5;
   const rawMarkers: RawMarker[] = [];
 
-  // 1. Prefer ongoing Cloudflare Radar alerts first (exact ASN-resolved city coords if present, else country centroid)
+  // 1. Prefer ongoing Cloudflare Radar alerts first (exact ASN-resolved city coords if present, else country centroid, else unlocated card)
   const seenCfKeys = new Set<string>();
   for (const o of outages) {
     if (rawMarkers.length >= maxMarkers) break;
@@ -191,46 +283,115 @@ export function computePlacedAlerts({
       dedupKey = `geo:${Math.round(lat * 2)},${Math.round(lon * 2)}:${title.toLowerCase()}`;
     } else {
       const resolved = resolveOutageCountry(o);
-      if (!resolved) continue;
-      const { code, isSubdivision } = resolved;
-      const coords = COUNTRY_CENTROIDS[code];
-      if (!coords) continue;
-      lat = coords[0];
-      lon = coords[1];
-      title = formatOutageMarkerTitle(o, code, isSubdivision);
-      dedupKey = `cc:${code}`;
+      if (resolved) {
+        const { code, isSubdivision } = resolved;
+        const coords = COUNTRY_CENTROIDS[code];
+        if (coords) {
+          lat = coords[0];
+          lon = coords[1];
+          title = formatOutageMarkerTitle(o, code, isSubdivision);
+          dedupKey = `cc:${code}`;
+        }
+      }
+    }
+
+    const pos =
+      lat !== undefined && lon !== undefined
+        ? geoToViewportPercent(lat, lon, camera, mapScale, aspect, yOffset)
+        : null;
+
+    if (!pos) {
+      if (!outskirtCards) continue;
+      title =
+        o.asName?.trim() ||
+        (o.asns.length > 0 ? `AS${o.asns[0]}` : '') ||
+        o.scope?.trim() ||
+        'Global Network';
+      dedupKey = `unlocated-cf:${o.id}`;
+      if (seenCfKeys.has(dedupKey)) continue;
+      seenCfKeys.add(dedupKey);
+      const scaleInfo = getCloudflareOutageScaleInfo(o);
+      const det = buildCloudflareDetectionInfo(o, title, scaleInfo.severityLabel);
+      rawMarkers.push({
+        id: o.id,
+        severity: 'alert',
+        title,
+        subtitle: formatOutageCause(o.outageCause),
+        scaleTier: scaleInfo.tier,
+        scaleTag: scaleInfo.scaleTag,
+        ...det,
+        hasLocation: false,
+        xPct: 50,
+        yPct: 50,
+      });
+      continue;
     }
 
     if (seenCfKeys.has(dedupKey)) continue;
-    const pos = geoToViewportPercent(lat, lon, camera, mapScale, aspect, yOffset);
-    if (!pos) continue;
     seenCfKeys.add(dedupKey);
+    const scaleInfo = getCloudflareOutageScaleInfo(o);
+    const det = buildCloudflareDetectionInfo(o, title, scaleInfo.severityLabel);
     rawMarkers.push({
       id: o.id,
       severity: 'alert',
       title,
       subtitle: formatOutageCause(o.outageCause),
+      scaleTier: scaleInfo.tier,
+      scaleTag: scaleInfo.scaleTag,
+      ...det,
+      hasLocation: true,
       xPct: pos.xPct,
       yPct: pos.yPct,
     });
   }
 
-  // 2. Add active located BGP alerts (all of them when on Active Disruptions / BGP Alerts, or fill up to 5 otherwise)
+  // 2. Add active BGP alerts (located or unlocated card when outskirtCards is enabled)
   const seenBgpKeys = new Set<string>();
   for (const a of anomalies) {
     if (rawMarkers.length >= maxMarkers) break;
-    if (a.resolved || a.lat === undefined || a.lon === undefined) continue;
-    const title = a.shortLabel || a.detailValue;
-    const dedupKey = `${Math.round(a.lat * 2)},${Math.round(a.lon * 2)}:${title}:${a.typeLabel}`;
+    if (a.resolved) continue;
+    const title = a.shortLabel || a.detailValue || 'BGP Alert';
+    const hasCoords = a.lat !== undefined && a.lon !== undefined && (a.lat !== 0 || a.lon !== 0);
+    const pos = hasCoords
+      ? geoToViewportPercent(a.lat!, a.lon!, camera, mapScale, aspect, yOffset)
+      : null;
+
+    if (!pos) {
+      if (!outskirtCards) continue;
+      const dedupKey = `unlocated-bgp:${a.id}`;
+      if (seenBgpKeys.has(dedupKey)) continue;
+      seenBgpKeys.add(dedupKey);
+      const scaleInfo = getAnomalyScaleInfo(a);
+      const det = buildBgpDetectionInfo(a);
+      rawMarkers.push({
+        id: a.id,
+        severity: 'warning',
+        title,
+        subtitle: a.typeLabel,
+        scaleTier: scaleInfo.tier,
+        scaleTag: scaleInfo.scaleTag,
+        ...det,
+        hasLocation: false,
+        xPct: 50,
+        yPct: 50,
+      });
+      continue;
+    }
+
+    const dedupKey = `${Math.round(a.lat! * 2)},${Math.round(a.lon! * 2)}:${title}:${a.typeLabel}`;
     if (seenBgpKeys.has(dedupKey)) continue;
-    const pos = geoToViewportPercent(a.lat, a.lon, camera, mapScale, aspect, yOffset);
-    if (!pos) continue;
     seenBgpKeys.add(dedupKey);
+    const scaleInfo = getAnomalyScaleInfo(a);
+    const det = buildBgpDetectionInfo(a);
     rawMarkers.push({
       id: a.id,
       severity: 'warning',
       title,
       subtitle: a.typeLabel,
+      scaleTier: scaleInfo.tier,
+      scaleTag: scaleInfo.scaleTag,
+      ...det,
+      hasLocation: true,
       xPct: pos.xPct,
       yPct: pos.yPct,
     });
@@ -245,46 +406,60 @@ export function computePlacedAlerts({
         // Top-left broadcast badge
         { left: 0, right: 27, top: 0, bottom: 7.5 },
       ];
-  const dotBoxes: { ownerId: string; box: Box }[] = rawMarkers.map((m) => ({
-    ownerId: m.id,
-    box: {
-      left: m.xPct - 0.65,
-      right: m.xPct + 0.65,
-      top: m.yPct - 1.0,
-      bottom: m.yPct + 1.0,
-    },
-  }));
+  const dotBoxes: { ownerId: string; box: Box }[] = rawMarkers
+    .filter((m) => m.hasLocation)
+    .map((m) => ({
+      ownerId: m.id,
+      box: {
+        left: m.xPct - 0.65,
+        right: m.xPct + 0.65,
+        top: m.yPct - 1.0,
+        bottom: m.yPct + 1.0,
+      },
+    }));
 
   const placed: PlacedMarker[] = rawMarkers.map((m) => {
-    // Tightly calibrated 4K pill bounding box in viewport percentages (0.58rem/0.50rem text)
-    const charCount = m.title.length + m.subtitle.length + 3;
-    const wPct = Math.max(4.4, charCount * 0.27 + 0.95);
-    const hPct = 2.1;
+    if (!m.hasLocation) {
+      return {
+        ...m,
+        snug: null,
+        labelX: null,
+        labelY: null,
+        needsLeader: false,
+      };
+    }
+    // Tightly calibrated 4K pill bounding box including optional scale tag + 4-bar magnitude meter
+    const scaleExtra = m.scaleTag ? m.scaleTag.length + 3 : 0;
+    const charCount = m.title.length + m.subtitle.length + scaleExtra + 5;
+    const wPct = Math.max(4.8, charCount * 0.27 + 1.05);
+    const hPct = 2.15;
     const halfW = wPct / 2;
     const halfH = hPct / 2;
 
-    // Ring 0 uses exact CSS edge-anchoring right beside the dot (0.62rem vertical / 0.68rem horizontal)
+    // Ring 0 uses exact CSS edge-anchoring right beside the proportional beacon halo
+    const ringClearY = 1.0 + m.scaleTier * 0.16;
+    const ringClearX = 0.62 + m.scaleTier * 0.14;
     const snugCandidates: { snug: SnugPlacement; box: Box }[] = [
       {
         snug: 'below',
-        box: makeCenteredBox(m.xPct, m.yPct + 1.15 + halfH, wPct, hPct),
+        box: makeCenteredBox(m.xPct, m.yPct + ringClearY + halfH, wPct, hPct),
       },
       {
         snug: 'above',
-        box: makeCenteredBox(m.xPct, m.yPct - 1.15 - halfH, wPct, hPct),
+        box: makeCenteredBox(m.xPct, m.yPct - ringClearY - halfH, wPct, hPct),
       },
       {
         snug: 'right',
-        box: makeCenteredBox(m.xPct + 0.72 + halfW, m.yPct, wPct, hPct),
+        box: makeCenteredBox(m.xPct + ringClearX + halfW, m.yPct, wPct, hPct),
       },
       {
         snug: 'left',
-        box: makeCenteredBox(m.xPct - 0.72 - halfW, m.yPct, wPct, hPct),
+        box: makeCenteredBox(m.xPct - ringClearX - halfW, m.yPct, wPct, hPct),
       },
     ];
 
-    const topMin = fullFrame ? 2.0 : 7.2;
-    const bottomMax = fullFrame ? 97.5 : 75.5;
+    const topMin = fullFrame ? 8.2 : 7.2;
+    const bottomMax = fullFrame ? 90.5 : 75.5;
     const fitsCleanly = (box: Box): boolean => {
       if (box.left < 1.5 || box.right > 98.5 || box.top < topMin || box.bottom > bottomMax) {
         return false;
@@ -350,9 +525,255 @@ export function computePlacedAlerts({
   return placed;
 }
 
+interface OutskirtCardPlacement {
+  marker: PlacedMarker;
+  anchorEdge: 'top' | 'bottom' | 'left' | 'right';
+  /** Card left edge in viewport % */
+  cardLeft: number;
+  /** Card vertical center in viewport % */
+  cardCenterY: number;
+  /** Card width in viewport % */
+  cardWidth: number;
+  /** Leader target point on card edge (viewport %) */
+  anchorX: number;
+  anchorY: number;
+  /** Elbow knee point between beacon and card edge */
+  elbowX: number;
+  elbowY: number;
+  /** Anchor dot offset along horizontal card edge (0..100%) when anchorEdge is top/bottom */
+  anchorDotXPct?: number;
+}
+
+const OUTSKIRT_MARGIN_X = 1.1;
+const FULLFRAME_TOP_LEFT_BOUND = 22.0; // Keep top-left clear for title badge
+const BROADCAST_TOP_LEFT_BOUND = 24.5; // Extra clearance for livemap.kmcd.dev + alert badge
+const TOP_ROW_RIGHT_BOUND = 78.0; // Keep top-right clear for music overlay
+const FULLFRAME_TOP_ROW_Y = 8.6;
+const FULLFRAME_BOTTOM_SHELF_Y = 86.0;
+const BROADCAST_TOP_ROW_Y = 5.4;
+const BROADCAST_BOTTOM_SHELF_Y = 78.4; // Sits snugly over Antarctica right above BroadcastDeck
+const CARD_HALF_H_PCT = 4.2; // Approx half-height of legible card in % at 16:9
+
+/**
+ * Solves a 1D non-overlapping horizontal row of cards clamped within [leftBound, rightBound]
+ * while keeping cards aligned as closely as possible to their geographic xPct.
+ */
+function solveHorizontalRow(
+  items: PlacedMarker[],
+  leftBound: number,
+  rightBound: number,
+  baseCardW: number,
+  baseGap: number,
+): { xs: number[]; cardW: number } {
+  const availW = rightBound - leftBound;
+  const neededW = items.length * baseCardW + Math.max(0, items.length - 1) * baseGap;
+  const scale = neededW > availW ? availW / neededW : 1;
+  const cardW = baseCardW * scale;
+  const minStep = (baseCardW + baseGap) * scale;
+  const halfW = cardW / 2;
+
+  const xs = items.map((m, idx) => {
+    const targetX = m.hasLocation ? m.xPct : rightBound - halfW - idx * 0.01;
+    return Math.max(leftBound + halfW, Math.min(rightBound - halfW, targetX));
+  });
+
+  // Forward pass: push right on horizontal overlap
+  for (let i = 1; i < xs.length; i++) {
+    if (xs[i] < xs[i - 1] + minStep) {
+      xs[i] = xs[i - 1] + minStep;
+    }
+  }
+
+  // Backward pass: clamp right edge and push left cleanly
+  const maxX = rightBound - halfW;
+  if (xs[xs.length - 1] > maxX) {
+    xs[xs.length - 1] = maxX;
+  }
+  for (let i = xs.length - 2; i >= 0; i--) {
+    if (xs[i] > xs[i + 1] - minStep) {
+      xs[i] = xs[i + 1] - minStep;
+    }
+  }
+
+  // Final left clamp
+  const minX = leftBound + halfW;
+  if (xs[0] < minX) {
+    xs[0] = minX;
+    for (let i = 1; i < xs.length; i++) {
+      if (xs[i] < xs[i - 1] + minStep) {
+        xs[i] = xs[i - 1] + minStep;
+      }
+    }
+  }
+
+  return { xs, cardW };
+}
+
+const MAX_TOP_ROW_CARDS = 3;
+const MAX_BOTTOM_ROW_CARDS = 5;
+const MAX_OUTSKIRT_CARDS = MAX_TOP_ROW_CARDS + MAX_BOTTOM_ROW_CARDS;
+
+/**
+ * Places rich alert callout cards into two land-free horizontal rows (up to 3 top + 5 bottom = 8 max):
+ *   - Top row (x = 22%..78%, y = 8.6%): holds northern alerts while avoiding top-left title & top-right music
+ *   - Bottom row (x = 1.1%..98.9%, y = 84.2%): sits over Antarctica & Southern Ocean below populated continents
+ * Prioritizes highest-impact alerts when more than 8 are active, sorts monotonically left-to-right
+ * so elbow leaders stay untangled, and prevents any overlap.
+ */
+function computeOutskirtCards(
+  markers: PlacedMarker[],
+  fullFrame: boolean,
+): OutskirtCardPlacement[] {
+  if (markers.length === 0) return [];
+
+  const topRowY = fullFrame ? FULLFRAME_TOP_ROW_Y : BROADCAST_TOP_ROW_Y;
+  const bottomShelfY = fullFrame ? FULLFRAME_BOTTOM_SHELF_Y : BROADCAST_BOTTOM_SHELF_Y;
+  const northCutoffY = fullFrame ? 36 : 31;
+
+  // Keep up to 8 highest-impact alerts so every card stays wide and broadcast-legible
+  const prioritized =
+    markers.length > MAX_OUTSKIRT_CARDS
+      ? [...markers]
+          .sort((a, b) => {
+            if (b.scaleTier !== a.scaleTier) return b.scaleTier - a.scaleTier;
+            if (a.severity !== b.severity) return a.severity === 'alert' ? -1 : 1;
+            return 0;
+          })
+          .slice(0, MAX_OUTSKIRT_CARDS)
+      : markers;
+
+  const located = prioritized.filter((m) => m.hasLocation);
+  const unlocated = prioritized.filter((m) => !m.hasLocation);
+
+  // Route up to 3 northern-hemisphere alerts to the top row; rest go to the bottom shelf
+  const northCandidates = located
+    .filter((m) => m.yPct < northCutoffY)
+    .sort((a, b) => a.yPct - b.yPct);
+  const topSet = new Set(northCandidates.slice(0, MAX_TOP_ROW_CARDS));
+
+  const topRow = located.filter((m) => topSet.has(m)).sort((a, b) => a.xPct - b.xPct);
+  const bottomLocated = located.filter((m) => !topSet.has(m)).sort((a, b) => a.xPct - b.xPct);
+
+  // Place unlocated alerts in the top row if space remains, otherwise append to the bottom shelf
+  const topUnlocated: PlacedMarker[] = [];
+  const bottomUnlocated: PlacedMarker[] = [];
+  for (const m of unlocated) {
+    if (topRow.length + topUnlocated.length < MAX_TOP_ROW_CARDS && bottomLocated.length >= 4) {
+      topUnlocated.push(m);
+    } else if (bottomLocated.length + bottomUnlocated.length < MAX_BOTTOM_ROW_CARDS) {
+      bottomUnlocated.push(m);
+    } else if (topRow.length + topUnlocated.length < MAX_TOP_ROW_CARDS) {
+      topUnlocated.push(m);
+    }
+  }
+
+  // If bottom row still exceeds 5 (e.g. 6 southern alerts, 1 northern), spill highest-latitude one up to top row
+  while (
+    bottomLocated.length + bottomUnlocated.length > MAX_BOTTOM_ROW_CARDS &&
+    topRow.length + topUnlocated.length < MAX_TOP_ROW_CARDS
+  ) {
+    const northernmostIdx = bottomLocated.reduce(
+      (best, cur, idx) => (cur.yPct < bottomLocated[best].yPct ? idx : best),
+      0,
+    );
+    const moved = bottomLocated.splice(northernmostIdx, 1)[0];
+    if (!moved) break;
+    topRow.push(moved);
+    topRow.sort((a, b) => a.xPct - b.xPct);
+  }
+
+  const finalTop = [...topRow, ...topUnlocated].slice(0, MAX_TOP_ROW_CARDS);
+  const finalBottom = [...bottomLocated, ...bottomUnlocated].slice(0, MAX_BOTTOM_ROW_CARDS);
+  const placements: OutskirtCardPlacement[] = [];
+
+  if (finalTop.length > 0) {
+    const topLeftBound = fullFrame ? FULLFRAME_TOP_LEFT_BOUND : BROADCAST_TOP_LEFT_BOUND;
+    const { xs, cardW } = solveHorizontalRow(
+      finalTop,
+      topLeftBound,
+      TOP_ROW_RIGHT_BOUND,
+      19.2,
+      1.0,
+    );
+    const halfW = cardW / 2;
+    const cardBottomY = topRowY + CARD_HALF_H_PCT;
+
+    for (let i = 0; i < finalTop.length; i++) {
+      const marker = finalTop[i];
+      const cx = xs[i];
+      const cardLeft = cx - halfW;
+      const cardRight = cx + halfW;
+      // Anchor along bottom edge as close to marker.xPct as possible for crisp, minimal-bend drops
+      const anchorX = marker.hasLocation
+        ? Math.max(cardLeft + 1.8, Math.min(cardRight - 1.8, marker.xPct))
+        : cx;
+      const anchorDotXPct = ((anchorX - cardLeft) / cardW) * 100;
+      const elbowY = Math.min(marker.yPct - 1.4, cardBottomY + 2.4);
+      placements.push({
+        marker,
+        anchorEdge: 'bottom',
+        cardLeft,
+        cardCenterY: topRowY,
+        cardWidth: cardW,
+        anchorX,
+        anchorY: cardBottomY,
+        elbowX: anchorX,
+        elbowY: Math.max(cardBottomY + 0.4, elbowY),
+        anchorDotXPct,
+      });
+    }
+  }
+
+  if (finalBottom.length > 0) {
+    const { xs, cardW } = solveHorizontalRow(
+      finalBottom,
+      OUTSKIRT_MARGIN_X,
+      100 - OUTSKIRT_MARGIN_X,
+      19.2,
+      1.0,
+    );
+    const halfW = cardW / 2;
+    const cardTopY = bottomShelfY - CARD_HALF_H_PCT;
+
+    for (let i = 0; i < finalBottom.length; i++) {
+      const marker = finalBottom[i];
+      const cx = xs[i];
+      const cardLeft = cx - halfW;
+      const cardRight = cx + halfW;
+      const anchorX = marker.hasLocation
+        ? Math.max(cardLeft + 1.8, Math.min(cardRight - 1.8, marker.xPct))
+        : cx;
+      const anchorDotXPct = ((anchorX - cardLeft) / cardW) * 100;
+      const elbowY = Math.max(marker.yPct + 1.5, cardTopY - 2.4);
+      placements.push({
+        marker,
+        anchorEdge: 'top',
+        cardLeft,
+        cardCenterY: bottomShelfY,
+        cardWidth: cardW,
+        anchorX,
+        anchorY: cardTopY,
+        elbowX: anchorX,
+        elbowY,
+        anchorDotXPct,
+      });
+    }
+  }
+
+  return placements;
+}
+
+interface ExitingAlertEntry {
+  marker: PlacedMarker;
+  outskirt?: OutskirtCardPlacement;
+}
+
+const ALERT_EXIT_MS = 650;
+
 /**
  * Projects ongoing Cloudflare Radar outages (red) and active live BGP alerts (amber)
- * onto the Mollweide map with snug dot-anchored placement and multi-ring collision avoidance.
+ * onto the Mollweide map with snug dot-anchored placement, or rich outskirt callout
+ * cards placed in land-free perimeter zones (top corners & Southern Ocean/Antarctica).
  */
 export function CloudflareOutageOverlay({
   outages,
@@ -364,24 +785,142 @@ export function CloudflareOutageOverlay({
   fullFrame = false,
   staticPins = false,
   showAllAlerts = false,
+  outskirtCards = false,
+  animateLifecycle = true,
 }: MapAlertsOverlayProps) {
-  const placed = computePlacedAlerts({
-    outages,
-    anomalies,
-    camera,
-    mapScale,
-    aspect,
-    yOffset,
-    fullFrame,
-    showAllAlerts,
-  });
-  if (placed.length === 0) return null;
+  const placed = useMemo(
+    () =>
+      computePlacedAlerts({
+        outages,
+        anomalies,
+        camera,
+        mapScale,
+        aspect,
+        yOffset,
+        fullFrame,
+        showAllAlerts,
+        outskirtCards,
+      }),
+    [anomalies, aspect, camera, fullFrame, mapScale, outages, outskirtCards, showAllAlerts, yOffset],
+  );
 
-  const hasLeaders = placed.some((m) => m.needsLeader && m.labelX !== null && m.labelY !== null);
+  const outskirtPlacements = useMemo(
+    () => (outskirtCards ? computeOutskirtCards(placed, fullFrame) : []),
+    [fullFrame, outskirtCards, placed],
+  );
+
+  const prevActiveRef = useRef<Map<string, ExitingAlertEntry>>(new Map());
+  const exitTimersRef = useRef<Map<string, number>>(new Map());
+  const [exitingMap, setExitingMap] = useState<Map<string, ExitingAlertEntry>>(() => new Map());
+
+  useEffect(() => {
+    if (!animateLifecycle) {
+      prevActiveRef.current = new Map();
+      return;
+    }
+
+    const outskirtById = new Map<string, OutskirtCardPlacement>();
+    for (const p of outskirtPlacements) {
+      outskirtById.set(p.marker.id, p);
+    }
+
+    const currActive = new Map<string, ExitingAlertEntry>();
+    for (const m of placed) {
+      currActive.set(m.id, { marker: m, outskirt: outskirtById.get(m.id) });
+    }
+
+    const prev = prevActiveRef.current;
+    const newlyGone: [string, ExitingAlertEntry][] = [];
+    for (const [id, entry] of prev) {
+      if (!currActive.has(id)) {
+        newlyGone.push([id, entry]);
+      }
+    }
+
+    const reappeared: string[] = [];
+    for (const id of currActive.keys()) {
+      if (exitTimersRef.current.has(id)) {
+        reappeared.push(id);
+      }
+    }
+
+    if (newlyGone.length > 0 || reappeared.length > 0) {
+      setExitingMap((old) => {
+        const next = new Map(old);
+        for (const id of reappeared) {
+          const t = exitTimersRef.current.get(id);
+          if (t !== undefined) window.clearTimeout(t);
+          exitTimersRef.current.delete(id);
+          next.delete(id);
+        }
+        for (const [id, entry] of newlyGone) {
+          const prevTimer = exitTimersRef.current.get(id);
+          if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+          next.set(id, entry);
+          const timerId = window.setTimeout(() => {
+            exitTimersRef.current.delete(id);
+            setExitingMap((cur) => {
+              if (!cur.has(id)) return cur;
+              const pruned = new Map(cur);
+              pruned.delete(id);
+              return pruned;
+            });
+          }, ALERT_EXIT_MS);
+          exitTimersRef.current.set(id, timerId);
+        }
+        return next;
+      });
+    }
+
+    prevActiveRef.current = currActive;
+  }, [animateLifecycle, outskirtPlacements, placed]);
+
+  useEffect(() => {
+    const timers = exitTimersRef.current;
+    return () => {
+      for (const t of timers.values()) {
+        window.clearTimeout(t);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const activeIds = useMemo(() => new Set(placed.map((m) => m.id)), [placed]);
+  const leavingEntries = useMemo(() => {
+    if (!animateLifecycle || exitingMap.size === 0) return [];
+    const list: ExitingAlertEntry[] = [];
+    for (const [id, entry] of exitingMap) {
+      if (!activeIds.has(id)) list.push(entry);
+    }
+    return list;
+  }, [activeIds, animateLifecycle, exitingMap]);
+
+  const renderMarkers: { marker: PlacedMarker; leaving: boolean }[] = [
+    ...placed.map((marker) => ({ marker, leaving: false })),
+    ...leavingEntries.map((entry) => ({ marker: entry.marker, leaving: true })),
+  ];
+
+  const renderOutskirts: { placement: OutskirtCardPlacement; leaving: boolean }[] = outskirtCards
+    ? [
+        ...outskirtPlacements.map((placement) => ({ placement, leaving: false })),
+        ...leavingEntries
+          .filter((e): e is { marker: PlacedMarker; outskirt: OutskirtCardPlacement } => Boolean(e.outskirt))
+          .map((e) => ({ placement: e.outskirt, leaving: true })),
+      ]
+    : [];
+
+  if (renderMarkers.length === 0) return null;
+
+  const hasLeaders =
+    outskirtCards ||
+    renderMarkers.some(({ marker: m }) => m.needsLeader && m.labelX !== null && m.labelY !== null);
+
+  const lifecycleClass = (leaving: boolean) =>
+    !animateLifecycle ? '' : leaving ? 'animate-alert-leave' : 'animate-alert-arrive';
 
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
-      {/* Hairline SVG leader connectors (only mounted when a crowded label is displaced) */}
+      {/* Hairline SVG leader connectors */}
       {hasLeaders && (
         <svg
           viewBox="0 0 100 100"
@@ -389,108 +928,332 @@ export function CloudflareOutageOverlay({
           className="absolute inset-0 w-full h-full"
           aria-hidden="true"
         >
-          {placed.map((m) => {
-            if (!m.needsLeader || m.labelX === null || m.labelY === null) return null;
-            const stroke =
-              m.severity === 'alert' ? 'rgba(255, 68, 68, 0.55)' : 'rgba(255, 176, 72, 0.50)';
-            return (
-              <line
-                key={`leader-${m.id}`}
-                x1={m.xPct}
-                y1={m.yPct}
-                x2={m.labelX}
-                y2={m.labelY}
-                stroke={stroke}
-                strokeWidth="1.5"
-                vectorEffect="non-scaling-stroke"
-              />
-            );
-          })}
+          {outskirtCards
+            ? renderOutskirts.map(({ placement: { marker: m, anchorX, anchorY, elbowX, elbowY }, leaving }) => {
+                if (!m.hasLocation) return null;
+                const isAlert = m.severity === 'alert';
+                const stroke = isAlert ? 'rgba(255, 68, 76, 0.72)' : 'rgba(255, 174, 72, 0.68)';
+                const points = `${m.xPct},${m.yPct} ${elbowX},${elbowY} ${anchorX},${anchorY}`;
+                return (
+                  <g key={`outskirt-leader-${m.id}`} className={lifecycleClass(leaving)}>
+                    <polyline
+                      points={points}
+                      fill="none"
+                      stroke="rgba(3, 6, 12, 0.85)"
+                      strokeWidth="3.0"
+                      strokeLinejoin="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <polyline
+                      points={points}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth="1.4"
+                      strokeLinejoin="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </g>
+                );
+              })
+            : renderMarkers.map(({ marker: m, leaving }) => {
+                if (!m.hasLocation || !m.needsLeader || m.labelX === null || m.labelY === null) return null;
+                const stroke =
+                  m.severity === 'alert' ? 'rgba(255, 68, 68, 0.55)' : 'rgba(255, 176, 72, 0.50)';
+                return (
+                  <line
+                    key={`leader-${m.id}`}
+                    className={lifecycleClass(leaving)}
+                    x1={m.xPct}
+                    y1={m.yPct}
+                    x2={m.labelX}
+                    y2={m.labelY}
+                    stroke={stroke}
+                    strokeWidth="1.5"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              })}
         </svg>
       )}
 
-      {/* Beacon dots */}
-      {placed.map((m) => {
+      {/* Proportional-scale beacon halos & dots (located alerts only) */}
+      {renderMarkers.map(({ marker: m, leaving }) => {
+        if (!m.hasLocation) return null;
         const isAlert = m.severity === 'alert';
         const dotBg = isAlert ? '#ff1f1f' : '#ffa033';
-        const ringBorder = isAlert ? 'rgba(255, 36, 36, 0.68)' : 'rgba(255, 160, 51, 0.62)';
-        const glow = isAlert ? 'rgba(255, 31, 31, 0.9)' : 'rgba(255, 160, 51, 0.8)';
+        const ringBorder = isAlert ? 'rgba(255, 42, 42, 0.72)' : 'rgba(255, 162, 54, 0.65)';
+        const haloFill = isAlert ? 'rgba(255, 30, 38, 0.14)' : 'rgba(255, 152, 40, 0.12)';
+        const glow = isAlert ? 'rgba(255, 31, 31, 0.92)' : 'rgba(255, 160, 51, 0.82)';
+        const outerRem = [1.05, 1.45, 2.0, 2.65][m.scaleTier - 1];
+        const innerRem = [0, 0, 1.25, 1.68][m.scaleTier - 1];
+        const dotRem = [0.40, 0.46, 0.52, 0.58][m.scaleTier - 1];
 
         return (
           <div
             key={`dot-${m.id}`}
-            className="absolute -translate-x-1/2 -translate-y-1/2"
+            className={`absolute -translate-x-1/2 -translate-y-1/2 ${lifecycleClass(leaving)}`}
             style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
           >
             <div className="relative flex items-center justify-center">
-              {staticPins ? (
+              {m.scaleTier >= 3 && (
                 <span
-                  className="absolute w-[1.15rem] h-[1.15rem] rounded-full border opacity-65"
-                  style={{ borderColor: ringBorder }}
-                />
-              ) : (
-                <span
-                  className="absolute w-[1.5rem] h-[1.5rem] rounded-full border animate-ping"
-                  style={{ borderColor: ringBorder, animationDuration: '1.9s' }}
+                  className="absolute rounded-full"
+                  style={{
+                    width: `${outerRem}rem`,
+                    height: `${outerRem}rem`,
+                    backgroundColor: haloFill,
+                    boxShadow: `0 0 ${m.scaleTier === 4 ? 18 : 12}px ${haloFill}`,
+                  }}
                 />
               )}
+              {staticPins ? (
+                <>
+                  <span
+                    className="absolute rounded-full border"
+                    style={{
+                      width: `${outerRem}rem`,
+                      height: `${outerRem}rem`,
+                      borderColor: ringBorder,
+                      opacity: m.scaleTier >= 3 ? 0.72 : 0.62,
+                    }}
+                  />
+                  {innerRem > 0 && (
+                    <span
+                      className="absolute rounded-full border opacity-55"
+                      style={{
+                        width: `${innerRem}rem`,
+                        height: `${innerRem}rem`,
+                        borderColor: ringBorder,
+                      }}
+                    />
+                  )}
+                </>
+              ) : (
+                <>
+                  <span
+                    className="absolute rounded-full border animate-ping"
+                    style={{
+                      width: `${outerRem}rem`,
+                      height: `${outerRem}rem`,
+                      borderColor: ringBorder,
+                      animationDuration: m.scaleTier >= 3 ? '2.2s' : '1.85s',
+                    }}
+                  />
+                  {innerRem > 0 && (
+                    <span
+                      className="absolute rounded-full border opacity-60"
+                      style={{
+                        width: `${innerRem}rem`,
+                        height: `${innerRem}rem`,
+                        borderColor: ringBorder,
+                      }}
+                    />
+                  )}
+                </>
+              )}
               <span
-                className="w-[0.44rem] h-[0.44rem] rounded-full border border-[#ffe8e2]"
-                style={{ backgroundColor: dotBg, boxShadow: `0 0 12px ${glow}` }}
+                className="rounded-full border border-[#ffe8e2]"
+                style={{
+                  width: `${dotRem}rem`,
+                  height: `${dotRem}rem`,
+                  backgroundColor: dotBg,
+                  boxShadow: `0 0 12px ${glow}`,
+                }}
               />
             </div>
           </div>
         );
       })}
 
-      {/* Non-overlapping label pills */}
-      {placed.map((m) => {
-        if (!m.snug && (m.labelX === null || m.labelY === null)) return null;
-        const isAlert = m.severity === 'alert';
-        const pillBorder = isAlert ? 'rgba(255, 42, 42, 0.65)' : 'rgba(255, 160, 51, 0.52)';
-        const subColor = isAlert ? '#ff6b6b' : '#ffd08f';
+      {/* Outskirt rich callout cards (timelapse/snapshot) OR snug in-map pills (live broadcast) */}
+      {outskirtCards
+        ? renderOutskirts.map(({ placement: { marker: m, anchorEdge, cardLeft, cardCenterY, cardWidth, anchorDotXPct }, leaving }) => {
+            const isAlert = m.severity === 'alert';
+            const accentHex = isAlert ? '#ff4650' : '#ffaa38';
+            const borderCol = isAlert ? 'rgba(255, 60, 70, 0.62)' : 'rgba(255, 168, 58, 0.56)';
+            const subColor = isAlert ? '#ff7a82' : '#ffd08a';
 
-        const posStyle: React.CSSProperties = m.snug
-          ? {
-              left: `${m.xPct}%`,
-              top: `${m.yPct}%`,
-              transform:
-                m.snug === 'below'
-                  ? 'translate(-50%, 0.62rem)'
-                  : m.snug === 'above'
-                    ? 'translate(-50%, calc(-100% - 0.62rem))'
-                    : m.snug === 'right'
-                      ? 'translate(0.68rem, -50%)'
-                      : 'translate(calc(-100% - 0.68rem), -50%)',
-            }
-          : {
-              left: `${m.labelX}%`,
-              top: `${m.labelY}%`,
-              transform: 'translate(-50%, -50%)',
-            };
+            const anchorDotStyle: React.CSSProperties =
+              anchorEdge === 'top'
+                ? {
+                    backgroundColor: accentHex,
+                    boxShadow: `0 0 8px ${accentHex}`,
+                    top: '-0.18rem',
+                    left: `${anchorDotXPct ?? 50}%`,
+                    transform: 'translateX(-50%)',
+                  }
+                : anchorEdge === 'bottom'
+                  ? {
+                      backgroundColor: accentHex,
+                      boxShadow: `0 0 8px ${accentHex}`,
+                      bottom: '-0.18rem',
+                      left: `${anchorDotXPct ?? 50}%`,
+                      transform: 'translateX(-50%)',
+                    }
+                  : anchorEdge === 'right'
+                    ? {
+                        backgroundColor: accentHex,
+                        boxShadow: `0 0 8px ${accentHex}`,
+                        top: '50%',
+                        right: '-0.18rem',
+                        transform: 'translateY(-50%)',
+                      }
+                    : {
+                        backgroundColor: accentHex,
+                        boxShadow: `0 0 8px ${accentHex}`,
+                        top: '50%',
+                        left: '-0.18rem',
+                        transform: 'translateY(-50%)',
+                      };
 
-        return (
-          <div
-            key={`label-${m.id}`}
-            className="absolute inline-flex items-center gap-[0.26rem] whitespace-nowrap rounded-[0.24rem] px-[0.38rem] py-[0.14rem] bg-[#060c18]/92 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border"
-            style={{
-              borderColor: pillBorder,
-              ...posStyle,
-            }}
-          >
-            <span className="font-display font-bold text-[0.58rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none">
-              {m.title}
-            </span>
-            <span className="text-[#829ab4] text-[0.5rem] leading-none">·</span>
-            <span
-              className="font-mono-num text-[0.5rem] font-semibold tracking-[0.04em] leading-none"
-              style={{ color: subColor }}
-            >
-              {m.subtitle}
-            </span>
-          </div>
-        );
-      })}
+            return (
+              <div
+                key={`outskirt-card-${m.id}`}
+                className={`absolute rounded-[0.44rem] border bg-[#050b16]/94 px-[0.72rem] py-[0.52rem] backdrop-blur-md ${lifecycleClass(leaving)}`}
+                style={{
+                  top: `${cardCenterY}%`,
+                  left: `${cardLeft}%`,
+                  width: `${cardWidth}%`,
+                  transform: 'translateY(-50%)',
+                  borderColor: borderCol,
+                  boxShadow: '0 10px 26px rgba(0, 0, 0, 0.78)',
+                }}
+              >
+                {/* Leader anchor dot on card perimeter edge (located alerts only) */}
+                {m.hasLocation && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute h-[0.38rem] w-[0.38rem] rounded-full border border-[#eef6ff]/80"
+                    style={anchorDotStyle}
+                  />
+                )}
+
+                {/* Top header: scale meter + location + alert type + scale tag */}
+                <div className="flex items-center justify-between gap-[0.36rem] min-w-0">
+                  <div className="flex items-center gap-[0.34rem] min-w-0">
+                    <span
+                      className="inline-flex items-end gap-[0.08rem] h-[0.66rem] shrink-0"
+                      aria-hidden="true"
+                    >
+                      {[0.28, 0.40, 0.53, 0.66].map((barH, idx) => (
+                        <span
+                          key={idx}
+                          className="inline-block w-[0.12rem] rounded-[0.04rem]"
+                          style={{
+                            height: `${barH}rem`,
+                            backgroundColor:
+                              idx < m.scaleTier ? accentHex : 'rgba(130, 154, 180, 0.25)',
+                          }}
+                        />
+                      ))}
+                    </span>
+                    <span className="font-display font-bold text-[0.86rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none truncate">
+                      {m.title}
+                    </span>
+                    <span className="text-[#6f89a8] text-[0.68rem] leading-none shrink-0">·</span>
+                    <span
+                      className="font-mono-num text-[0.68rem] font-semibold tracking-[0.04em] uppercase leading-none truncate"
+                      style={{ color: subColor }}
+                    >
+                      {m.subtitle}
+                    </span>
+                  </div>
+
+                  {m.scaleTag && (
+                    <span className="rounded bg-[#0f1d31]/92 border border-[#6ea2d6]/30 px-[0.34rem] py-[0.10rem] font-mono-num text-[0.58rem] font-semibold tracking-[0.04em] text-[#ddebfa] leading-none shrink-0">
+                      {m.scaleTag}
+                    </span>
+                  )}
+                </div>
+
+                {/* Middle line: target network / scope / IP impact */}
+                <div className="mt-[0.32rem] font-mono-num text-[0.64rem] text-[#d6e5f5] leading-[1.3] truncate">
+                  {m.detailLine}
+                </div>
+
+                {/* Bottom line: detection source & method */}
+                <div className="mt-[0.28rem] flex items-center justify-between gap-[0.3rem] border-t border-[#7aa8d8]/18 pt-[0.26rem] min-w-0">
+                  <span className="font-mono-num text-[0.56rem] uppercase tracking-[0.05em] text-[#8db0d4] truncate">
+                    {m.sourceLabel} · {m.detectionText}
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        : renderMarkers.map(({ marker: m, leaving }) => {
+            if (!m.hasLocation || (!m.snug && (m.labelX === null || m.labelY === null))) return null;
+            const isAlert = m.severity === 'alert';
+            const pillBorder = isAlert ? 'rgba(255, 42, 42, 0.68)' : 'rgba(255, 160, 51, 0.54)';
+            const subColor = isAlert ? '#ff6b6b' : '#ffd08f';
+            const barActive = isAlert ? '#ff424c' : '#ffad42';
+            const vOff = 0.56 + m.scaleTier * 0.14;
+            const hOff = 0.62 + m.scaleTier * 0.14;
+
+            const posStyle: React.CSSProperties = m.snug
+              ? {
+                  left: `${m.xPct}%`,
+                  top: `${m.yPct}%`,
+                  transform:
+                    m.snug === 'below'
+                      ? `translate(-50%, ${vOff.toFixed(2)}rem)`
+                      : m.snug === 'above'
+                        ? `translate(-50%, calc(-100% - ${vOff.toFixed(2)}rem))`
+                        : m.snug === 'right'
+                          ? `translate(${hOff.toFixed(2)}rem, -50%)`
+                          : `translate(calc(-100% - ${hOff.toFixed(2)}rem), -50%)`,
+                }
+              : {
+                  left: `${m.labelX}%`,
+                  top: `${m.labelY}%`,
+                  transform: 'translate(-50%, -50%)',
+                };
+
+            return (
+              <div
+                key={`label-${m.id}`}
+                className={`absolute inline-flex items-center gap-[0.3rem] whitespace-nowrap rounded-[0.28rem] px-[0.46rem] py-[0.20rem] bg-[#060c18]/92 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border ${lifecycleClass(leaving)}`}
+                style={{
+                  borderColor: pillBorder,
+                  ...posStyle,
+                }}
+              >
+                {/* 4-bar outage scale meter */}
+                <span
+                  className="inline-flex items-end gap-[0.07rem] h-[0.58rem] mr-[0.04rem]"
+                  aria-hidden="true"
+                >
+                  {[0.24, 0.35, 0.46, 0.58].map((barH, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-block w-[0.10rem] rounded-[0.04rem]"
+                      style={{
+                        height: `${barH}rem`,
+                        backgroundColor: idx < m.scaleTier ? barActive : 'rgba(130, 154, 180, 0.25)',
+                      }}
+                    />
+                  ))}
+                </span>
+                <span className="font-display font-bold text-[0.72rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none">
+                  {m.title}
+                </span>
+                <span className="text-[#829ab4] text-[0.60rem] leading-none">·</span>
+                <span
+                  className="font-mono-num text-[0.60rem] font-semibold tracking-[0.04em] leading-none"
+                  style={{ color: subColor }}
+                >
+                  {m.subtitle}
+                </span>
+                {m.scaleTag && (
+                  <>
+                    <span className="text-[#627b96] text-[0.54rem] leading-none">·</span>
+                    <span className="font-mono-num text-[0.56rem] font-semibold tracking-[0.04em] text-[#d6e6f7] leading-none">
+                      {m.scaleTag}
+                    </span>
+                  </>
+                )}
+              </div>
+            );
+          })}
     </div>
   );
 }

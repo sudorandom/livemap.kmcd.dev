@@ -98,6 +98,7 @@ function readConfigFromUrl(): ViewerConfig {
       solar,
       cities,
       legend: parseBool('legend', true),
+      stressAlerts: parseBool('stress', false),
     };
   } else if (modeRaw === 'snapshot' || parseBool('snapshot', false)) {
     const winRaw = Number.parseInt(params.get('window') ?? '', 10);
@@ -115,6 +116,7 @@ function readConfigFromUrl(): ViewerConfig {
       download: parseBool('download', false),
       refreshSeconds,
       solarTimeIso: params.get('time'),
+      stressAlerts: parseBool('stress', false),
     };
   }
 
@@ -472,7 +474,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
       {/* Full-bleed GPU WebGL2 Elevation, Bathymetry, Submarine Cables, Pulses & Bloom Canvas */}
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {/* Active Cloudflare Radar Outages & Live BGP Alert Map Beacons */}
+      {/* Active Cloudflare Radar Outages & Live BGP Alert Outskirt Cards */}
       {!hideUi && effectiveMapLens === 'live' && (
         <CloudflareOutageOverlay
           outages={telemetry.cloudflareOutages}
@@ -480,7 +482,9 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
-          showAllAlerts={activeSlide === 'disruptions' || activeSlide === 'warnings'}
+          showAllAlerts={true}
+          outskirtCards={true}
+          animateLifecycle={true}
         />
       )}
 

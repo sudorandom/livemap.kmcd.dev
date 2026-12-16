@@ -830,27 +830,27 @@ uniform float u_yOffset;
 uniform float u_time;
 
 vec3 rampAnnouncements(float t) {
-  vec3 c0 = vec3(0.02, 0.22, 0.56); // Deep twilight cobalt
-  vec3 c1 = vec3(0.05, 0.48, 0.84); // Clean electric blue
-  vec3 c2 = vec3(0.10, 0.72, 0.96); // Saturated glacial cyan
-  vec3 c3 = vec3(0.22, 0.84, 1.00); // Crisp cyan core (never whiteout)
+  vec3 c0 = vec3(0.01, 0.16, 0.42); // Deep muted cobalt
+  vec3 c1 = vec3(0.03, 0.34, 0.68); // Restrained ocean blue
+  vec3 c2 = vec3(0.07, 0.50, 0.82); // Clean steel-cyan
+  vec3 c3 = vec3(0.11, 0.62, 0.90); // Controlled cyan peak
   if (t < 0.35) return mix(c0, c1, t / 0.35);
   if (t < 0.75) return mix(c1, c2, (t - 0.35) / 0.40);
   return mix(c2, c3, (t - 0.75) / 0.25);
 }
 
 vec3 rampTurbulence(float t) {
-  vec3 c0 = vec3(0.78, 0.28, 0.02); // Saturated burnt orange
-  vec3 c1 = vec3(0.98, 0.50, 0.05); // Vibrant amber-orange
-  vec3 c2 = vec3(1.00, 0.72, 0.14); // Warm golden amber
+  vec3 c0 = vec3(0.56, 0.18, 0.02); // Deep burnt amber
+  vec3 c1 = vec3(0.84, 0.36, 0.04); // Rich copper-orange
+  vec3 c2 = vec3(0.95, 0.48, 0.07); // Controlled glowing amber (never pastel yellow)
   if (t < 0.50) return mix(c0, c1, t / 0.50);
   return mix(c1, c2, (t - 0.50) / 0.50);
 }
 
 vec3 rampErrors(float t) {
-  vec3 c0 = vec3(0.70, 0.02, 0.07); // Deep crimson
-  vec3 c1 = vec3(0.98, 0.10, 0.12); // Vivid alert scarlet
-  vec3 c2 = vec3(1.00, 0.26, 0.16); // Focused scarlet core
+  vec3 c0 = vec3(0.68, 0.02, 0.06); // Deep crimson
+  vec3 c1 = vec3(0.96, 0.08, 0.10); // Focused alert scarlet
+  vec3 c2 = vec3(1.00, 0.18, 0.12); // Bold crimson peak
   if (t < 0.50) return mix(c0, c1, t / 0.50);
   return mix(c1, c2, (t - 0.50) / 0.50);
 }
@@ -869,33 +869,33 @@ void main() {
   }
 
   vec4 raw = texture(u_heatTex, v_uv);
-  float base = 1.0 - exp(-pow(max(raw.r, 0.0), 0.88) * 1.35);
-  float turb = 1.0 - exp(-pow(max(raw.g, 0.0), 0.86) * 1.85);
-  float crit = 1.0 - exp(-pow(max(raw.b, 0.0), 0.86) * 2.10);
+  // Balanced HDR compression with a restrained max-brightness ceiling so dense live continents never wash out
+  float base = 1.0 - exp(-max(raw.r, 0.0) * 1.15);
+  float turb = 1.0 - exp(-max(raw.g, 0.0) * 1.35);
+  float crit = 1.0 - exp(-max(raw.b, 0.0) * 1.90);
   float _t = u_time * 0.0;
 
   float totalHeat = max(base, max(turb, crit)) + _t;
-  // Clean outer falloff keeps neighboring metro areas crisp and readable
-  float mask = pow(smoothstep(0.04, 0.62, totalHeat), 1.06) * globeMask;
+  float mask = smoothstep(0.025, 0.26, totalHeat) * globeMask;
   if (mask < 0.002) {
     outColor = vec4(0.0);
     return;
   }
 
-  // Layer saturated ramps (blue announcements -> amber turbulence -> crimson errors) without muddy RGB cancellation
+  // Dark-glass luminance caps keep continents readable while letting flap storms and crimson outages stand out
   vec3 col = rampAnnouncements(base);
-  float lum = 0.24 + 0.44 * pow(base, 1.04);
+  float lum = 0.14 + 0.34 * pow(base, 1.05);
 
-  float turbBlend = smoothstep(0.10, 0.50, turb);
-  col = mix(col, rampTurbulence(turb), turbBlend * 0.92);
-  lum = max(lum, 0.34 + 0.54 * turb);
+  float turbBlend = smoothstep(0.14, 0.58, turb);
+  col = mix(col, rampTurbulence(turb), turbBlend * 0.90);
+  lum = max(lum, (0.20 + 0.38 * pow(turb, 1.05)) * smoothstep(0.08, 0.44, turb));
 
-  float critBlend = smoothstep(0.08, 0.40, crit);
+  float critBlend = smoothstep(0.08, 0.38, crit);
   col = mix(col, rampErrors(crit), critBlend * 0.96);
-  lum = max(lum, 0.42 + 0.62 * crit);
+  lum = max(lum, (0.36 + 0.46 * crit) * smoothstep(0.04, 0.30, crit));
 
   vec3 finalRgb = col * lum * mask;
-  float opacity = clamp(mask * (0.34 + 0.34 * totalHeat) + critBlend * 0.26, 0.0, 0.84);
+  float opacity = clamp(mask * (0.32 + 0.30 * totalHeat) + critBlend * 0.28, 0.0, 0.78);
   outColor = vec4(finalRgb, opacity);
 }
 `;

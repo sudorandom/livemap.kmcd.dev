@@ -68,6 +68,8 @@ export interface CriticalAnomalyItem {
   asn?: number;
   asnCount?: number;
   countryCode?: string;
+  impactedIpv4Ips?: number;
+  impactedIpv6Prefixes?: number;
 }
 
 export interface RateHistoryPoint {
@@ -598,6 +600,8 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
     asn: alert.asn || undefined,
     asnCount: alert.asnCount || 1,
     countryCode: countryCode || undefined,
+    impactedIpv4Ips: alert.impactedIpv4Ips > 0n ? Number(alert.impactedIpv4Ips) : undefined,
+    impactedIpv6Prefixes: alert.impactedIpv6Prefixes > 0 ? alert.impactedIpv6Prefixes : undefined,
   };
 }
 

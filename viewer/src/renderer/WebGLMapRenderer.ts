@@ -1321,10 +1321,11 @@ export class WebGLMapRenderer {
     }
 
     // Pass 2c & 2d: Living GPU Fluid-Fire Thermal Simulation (Snapshot / Timelapse Mode)
-    // Ping-pong HDR FBOs (up to 1080p) advect, diffuse, and cool crisp city-scale liquid fire
+    // Ping-pong HDR FBOs preserve exact viewport aspect ratio (capped within 1920x1080) so heat locks pixel-exact onto cities
     if (this.aggregateCount > 0) {
-      const hw = Math.max(1, Math.min(pulseFbo.width, 1920));
-      const hh = Math.max(1, Math.min(pulseFbo.height, 1080));
+      const heatScale = Math.min(1, 1920 / Math.max(1, pulseFbo.width), 1080 / Math.max(1, pulseFbo.height));
+      const hw = Math.max(1, Math.round(pulseFbo.width * heatScale));
+      const hh = Math.max(1, Math.round(pulseFbo.height * heatScale));
       if (!this.heatFboA || !this.heatFboB || this.heatFboA.width !== hw || this.heatFboA.height !== hh) {
         if (this.heatFboA) {
           gl.deleteFramebuffer(this.heatFboA.fb);
@@ -1471,7 +1472,7 @@ export class WebGLMapRenderer {
     gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
     gl.uniform1i(this.compLocs.u_bloomTex, 2);
 
-    gl.uniform1f(this.compLocs.u_bloomIntensity, this.aggregateCount > 0 ? 0.19 : 0.58);
+    gl.uniform1f(this.compLocs.u_bloomIntensity, this.aggregateCount > 0 ? 0.13 : 0.58);
     // BGP pulses are faded to 0 in Pass 2 on choropleths/backbone; cable flow pulses pass through at full bloom
     gl.uniform1f(this.compLocs.u_pulseDim, 1.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

@@ -51,8 +51,6 @@ function readPinnedSlide(): SlideId | null {
 
 const UNIQUE_SLIDE_ORDER: SlideId[] = [
   'states',
-  'disruptions',
-  'warnings',
   'flappiest',
   'countries',
   'rpki',
@@ -60,13 +58,7 @@ const UNIQUE_SLIDE_ORDER: SlideId[] = [
   'backbone',
 ];
 
-const CORE_CYCLE: SlideId[] = [
-  'states',
-  'disruptions',
-  'warnings',
-  'flappiest',
-  'countries',
-];
+const CORE_CYCLE: SlideId[] = ['states', 'flappiest', 'countries'];
 
 const SLOW_STRUCTURAL_SLIDES = new Set<SlideId>(['rpki', 'ipv6', 'backbone']);
 
@@ -1006,11 +998,14 @@ export function BroadcastDeck({
     maxPrependedPath !== null ||
     (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
 
+  const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
+
   const availableSet = useMemo(() => {
     const s = new Set<SlideId>();
     if (hasStatesReady) s.add('states');
-    if (hasDisruptions) s.add('disruptions');
-    if (hasWarnings) s.add('warnings');
+    // Alerts now live permanently as outskirt cards on the map; only include alert slides if explicitly URL-pinned
+    if (pinnedSlide === 'disruptions' && hasDisruptions) s.add('disruptions');
+    if (pinnedSlide === 'warnings' && hasWarnings) s.add('warnings');
     if (hasFlappiest) s.add('flappiest');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
@@ -1020,6 +1015,7 @@ export function BroadcastDeck({
     if (s.size === 0) s.add('states');
     return s;
   }, [
+    pinnedSlide,
     hasStatesReady,
     hasDisruptions,
     hasWarnings,
@@ -1045,7 +1041,6 @@ export function BroadcastDeck({
   coreAvailableCountRef.current = coreAvailableCount;
   const prevLiveForTransitionRef = useRef(hasStatesReady);
 
-  const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
   const [manualMode, setManualMode] = useState(false);
   const lastHandledWarningRef = useRef(0);
   const lastManualAdvanceAtRef = useRef(0);
@@ -1515,16 +1510,12 @@ export function BroadcastDeck({
     }
   }, [hasStatesReady, pinnedSlide, manualMode, phase, queue, availableSet, startTransition]);
 
-  // Smoothly transition to BGP Alerts when a brand-new live BGP anomaly arrives (skip in demo, manual mode, or right after 'n')
+  // Track latest anomaly timestamp without hijacking the lower deck (alerts display as live outskirt cards on the map)
   useEffect(() => {
-    if (pinnedSlide || manualMode || isDemo || !hasWarnings || phase !== 'idle') return;
-    if (lastAnomalyAddedAtMs <= 0 || lastAnomalyAddedAtMs <= lastHandledWarningRef.current) return;
-    lastHandledWarningRef.current = lastAnomalyAddedAtMs;
-    if (Date.now() - lastManualAdvanceAtRef.current < 30_000) return;
-    if (queue[0]?.slide !== 'warnings' && queue[0]?.slide !== 'disruptions') {
-      startTransition('warnings');
+    if (lastAnomalyAddedAtMs > lastHandledWarningRef.current) {
+      lastHandledWarningRef.current = lastAnomalyAddedAtMs;
     }
-  }, [pinnedSlide, manualMode, isDemo, hasWarnings, lastAnomalyAddedAtMs, phase, queue, startTransition]);
+  }, [lastAnomalyAddedAtMs]);
 
   // Steady-state slide timer: fires right as the active pill's progress fill reaches the end
   useEffect(() => {

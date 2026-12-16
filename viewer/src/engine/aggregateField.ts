@@ -73,10 +73,6 @@ export function buildHeatmapSplats(
     if (ev.count <= 0 || (ev.lat === 0 && ev.lon === 0)) continue;
     const ch = channelForClassification(ev.classification);
     addCell(ev.lat, ev.lon, ch, ev.count);
-    // Anomalies also contribute slightly to the underlying base routing heat field
-    if (ch > 0) {
-      addCell(ev.lat, ev.lon, 0, Math.max(1, Math.round(ev.count * 0.45)));
-    }
   }
 
   // Ensure every active Cloudflare outage and located BGP alert produces a clear crimson thermal peak
@@ -131,21 +127,26 @@ export function buildHeatmapSplats(
     }
   }
 
+  // Adapt splat gain to active cell density so 4,500-cell real live feeds and 400-cell demo feeds
+  // both sit in the same balanced dynamic range without saturating dense continents
+  const densityScale = Math.min(1.0, Math.pow(900 / Math.max(900, cells.size), 0.35));
+
   const splats: HeatmapSplatPoint[] = [];
   for (const cell of cells.values()) {
     const lat = cell.sumLat / cell.count;
     const lon = cell.sumLon / cell.count;
     const { mx, my } = projectMollweide(lat, lon);
     const norm = Math.min(1, Math.log1p(cell.count) / maxLogByChannel[cell.channel]);
-    const shaped = Math.pow(norm, 0.88);
+    // Power curve keeps low-volume background towns subtle so major hubs and storms stand out
+    const shaped = Math.pow(norm, 1.25);
 
     if (cell.channel === 0) {
       splats.push({
         mx,
         my,
-        radius: 0.014 + 0.018 * shaped,
-        softness: 0.56,
-        baseWeight: 0.36 + 0.62 * shaped,
+        radius: 0.0105 + 0.0135 * shaped,
+        softness: 0.62,
+        baseWeight: (0.14 + 0.68 * shaped) * densityScale,
         turbulenceWeight: 0,
         criticalWeight: 0,
       });
@@ -153,21 +154,21 @@ export function buildHeatmapSplats(
       splats.push({
         mx,
         my,
-        radius: 0.012 + 0.016 * shaped,
-        softness: 0.64,
+        radius: 0.0095 + 0.0125 * shaped,
+        softness: 0.68,
         baseWeight: 0,
-        turbulenceWeight: 0.46 + 0.74 * shaped,
+        turbulenceWeight: (0.16 + 0.82 * shaped) * densityScale,
         criticalWeight: 0,
       });
     } else {
       splats.push({
         mx,
         my,
-        radius: 0.014 + 0.018 * shaped,
+        radius: 0.0125 + 0.0145 * shaped,
         softness: 0.70,
         baseWeight: 0,
         turbulenceWeight: 0,
-        criticalWeight: 0.72 + 0.92 * shaped,
+        criticalWeight: 0.55 + 0.85 * shaped,
       });
     }
   }
@@ -225,7 +226,6 @@ export function buildSmoothedTimelapseFrames(
       if (ev.count <= 0 || (ev.lat === 0 && ev.lon === 0)) continue;
       const ch = channelForClassification(ev.classification);
       addCell(ev.lat, ev.lon, ch, ev.count);
-      if (ch > 0) addCell(ev.lat, ev.lon, 0, Math.max(1, Math.round(ev.count * 0.45)));
     }
 
     const ensureCritical = (lat: number, lon: number, boost: number) => {
@@ -290,6 +290,11 @@ export function buildSmoothedTimelapseFrames(
     quantile(logSamples[2], 0.985, 3.4),
   ];
 
+  // Sequence-wide density scale so live multi-thousand-cell feeds keep crisp continental relief
+  const avgCellsPerFrame =
+    rawMaps.reduce((acc, m) => acc + m.size, 0) / Math.max(1, rawMaps.length);
+  const densityScale = Math.min(1.0, Math.pow(900 / Math.max(900, avgCellsPerFrame), 0.35));
+
   // Pass 2: Convert each frame into normalized heat source splats at stable geographic positions
   const keyedFrames: KeyedHeatmapFrame[] = [];
   for (const cells of rawMaps) {
@@ -298,16 +303,16 @@ export function buildSmoothedTimelapseFrames(
       const pos = stablePos.get(key);
       if (!pos) continue;
       const norm = Math.min(1.15, Math.log1p(cell.count) / normCeil[cell.channel]);
-      const shaped = Math.pow(Math.min(1, norm), 0.85);
-      const boost = Math.max(0, norm - 1) * 0.45;
+      const shaped = Math.pow(Math.min(1, norm), 1.25);
+      const boost = Math.max(0, norm - 1) * 0.34;
 
       if (cell.channel === 0) {
         frameMap.set(key, {
           mx: pos.mx,
           my: pos.my,
-          radius: 0.014 + 0.018 * shaped,
-          softness: 0.56,
-          baseWeight: 0.36 + 0.62 * shaped + boost * 0.32,
+          radius: 0.0105 + 0.0135 * shaped,
+          softness: 0.62,
+          baseWeight: (0.14 + 0.68 * shaped + boost * 0.28) * densityScale,
           turbulenceWeight: 0,
           criticalWeight: 0,
         });
@@ -315,21 +320,21 @@ export function buildSmoothedTimelapseFrames(
         frameMap.set(key, {
           mx: pos.mx,
           my: pos.my,
-          radius: 0.012 + 0.016 * shaped,
-          softness: 0.64,
+          radius: 0.0095 + 0.0125 * shaped,
+          softness: 0.68,
           baseWeight: 0,
-          turbulenceWeight: 0.46 + 0.74 * shaped + boost * 0.38,
+          turbulenceWeight: (0.16 + 0.82 * shaped + boost * 0.32) * densityScale,
           criticalWeight: 0,
         });
       } else {
         frameMap.set(key, {
           mx: pos.mx,
           my: pos.my,
-          radius: 0.014 + 0.018 * shaped,
+          radius: 0.0125 + 0.0145 * shaped,
           softness: 0.70,
           baseWeight: 0,
           turbulenceWeight: 0,
-          criticalWeight: 0.72 + 0.92 * shaped + boost * 0.42,
+          criticalWeight: 0.55 + 0.85 * shaped + boost * 0.34,
         });
       }
     }

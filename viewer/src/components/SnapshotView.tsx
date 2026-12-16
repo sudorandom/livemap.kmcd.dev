@@ -31,6 +31,7 @@ export interface SnapshotConfig {
   download: boolean;
   refreshSeconds: number;
   solarTimeIso: string | null;
+  stressAlerts?: boolean;
 }
 
 export function SnapshotView({ config }: { config: SnapshotConfig }) {
@@ -139,7 +140,7 @@ export function SnapshotView({ config }: { config: SnapshotConfig }) {
     const loadOnce = async () => {
       try {
         const nextBundle = config.demo
-          ? buildDemoSnapshotBundle(config.windowSeconds)
+          ? buildDemoSnapshotBundle(config.windowSeconds, Boolean(config.stressAlerts))
           : await fetchSnapshotBundle(config.endpoint, config.windowSeconds, ac.signal);
         if (ac.signal.aborted) return;
         bundleRef.current = nextBundle;
@@ -170,7 +171,7 @@ export function SnapshotView({ config }: { config: SnapshotConfig }) {
       ac.abort();
       if (timerId !== null) window.clearInterval(timerId);
     };
-  }, [config.demo, config.endpoint, config.refreshSeconds, config.windowSeconds]);
+  }, [config.demo, config.endpoint, config.refreshSeconds, config.stressAlerts, config.windowSeconds]);
 
   const placedMarkers = useMemo(() => {
     if (!bundle) return [];
@@ -282,6 +283,8 @@ export function SnapshotView({ config }: { config: SnapshotConfig }) {
           fullFrame={true}
           staticPins={true}
           showAllAlerts={true}
+          outskirtCards={true}
+          animateLifecycle={false}
         />
       )}
     </div>

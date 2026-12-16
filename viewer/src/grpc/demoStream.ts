@@ -87,6 +87,8 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
     lat: 43.3,
     lon: 5.37,
     shortLabel: 'Marseille',
+    impactedIpv4Ips: 14_300,
+    impactedIpv6Prefixes: 18,
   },
   {
     classification: Classification.ROUTE_LEAK,
@@ -105,6 +107,7 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
     lat: -23.55,
     lon: -46.63,
     shortLabel: 'Sao Paulo',
+    impactedIpv4Ips: 24_600,
   },
   {
     classification: Classification.HIJACK,
@@ -123,6 +126,7 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
     lat: 35.68,
     lon: 139.69,
     shortLabel: 'Tokyo',
+    impactedIpv4Ips: 1_024,
   },
   {
     classification: Classification.OUTAGE,
@@ -136,6 +140,8 @@ const DEMO_ANOMALIES: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'>[] = [
     lat: 39.04,
     lon: -77.49,
     shortLabel: 'Ashburn',
+    impactedIpv4Ips: 8_200,
+    impactedIpv6Prefixes: 12,
   },
   {
     classification: Classification.ROUTE_LEAK,
@@ -721,7 +727,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-export function buildDemoSnapshotBundle(windowSeconds = 300): SnapshotBundle {
+export function buildDemoSnapshotBundle(windowSeconds = 300, stressAlerts = false): SnapshotBundle {
   const rand = mulberry32(20261216);
   const scale = Math.max(0.2, windowSeconds / 300);
   const events: ActivityAggregatePoint[] = [];
@@ -774,11 +780,13 @@ export function buildDemoSnapshotBundle(windowSeconds = 300): SnapshotBundle {
   }
 
   const nowMs = Date.now();
-  const anomalies: CriticalAnomalyItem[] = DEMO_ANOMALIES.slice(0, 3).map((a, idx) => ({
-    ...a,
-    id: `demo-snap-alert-${idx}`,
-    timestampMs: nowMs - idx * 90_000,
-  }));
+  const anomalies: CriticalAnomalyItem[] = DEMO_ANOMALIES.slice(0, stressAlerts ? 4 : 3).map(
+    (a, idx) => ({
+      ...a,
+      id: `demo-snap-alert-${idx}`,
+      timestampMs: nowMs - idx * 90_000,
+    }),
+  );
 
   const cloudflareOutages = [
     {
@@ -825,6 +833,41 @@ export function buildDemoSnapshotBundle(windowSeconds = 300): SnapshotBundle {
     },
   ];
 
+  if (stressAlerts) {
+    cloudflareOutages.push(
+      {
+        id: 'demo-cf-4',
+        source: 'ANNOTATION',
+        outageCause: 'CABLE_CUT',
+        outageType: 'REGIONAL',
+        scope: 'West Africa coastal fiber',
+        description: 'WACS subsea fiber disruption impacting regional transit',
+        locations: ['NG'],
+        asns: [29465],
+        asName: 'MTN Nigeria',
+        startDate: new Date(nowMs - 2.1 * 3600 * 1000).toISOString(),
+        endDate: '',
+        ongoing: true,
+      },
+      {
+        id: 'demo-cf-5',
+        source: 'ANNOTATION',
+        outageCause: 'TECHNICAL_PROBLEM',
+        outageType: 'NETWORK',
+        scope: 'Global transit backbone',
+        description: 'Multi-region control-plane disruption with no single country scope',
+        locations: [],
+        asns: [174],
+        asName: 'Cogent Communications',
+        startDate: new Date(nowMs - 0.8 * 3600 * 1000).toISOString(),
+        endDate: '',
+        ongoing: true,
+      },
+    );
+    events.push({ lat: 9.08, lon: 8.68, classification: Classification.OUTAGE, count: Math.round(74 * scale) });
+    events.push({ lat: 39.04, lon: -77.49, classification: Classification.OUTAGE, count: Math.round(68 * scale) });
+  }
+
   return {
     windowSeconds,
     timestampSec: Math.floor(nowMs / 1000),
@@ -852,7 +895,11 @@ interface DemoTurbulenceEpisode {
  *   - Multi-minute localized flap/path-hunting/DDoS episodes & regional corridor ripples
  *   - Evolving outages, route leaks, and hijacks synced to alert callouts
  */
-export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): SnapshotBundle[] {
+export function buildDemoHistoryFrames(
+  hours = 24,
+  bucketSeconds = 300,
+  stressAlerts = false,
+): SnapshotBundle[] {
   const totalSec = Math.max(600, Math.round(hours * 3600));
   const stepSec = Math.max(60, bucketSeconds);
   const frameCount = Math.min(1440, Math.max(12, Math.floor(totalSec / stepSec)));
@@ -1020,7 +1067,7 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
     const cloudflareOutages = [];
     const tsMs = tsSec * 1000;
 
-    if (progress >= 0.04 && progress <= 0.68) {
+    if (stressAlerts || (progress >= 0.04 && progress <= 0.68)) {
       cloudflareOutages.push({
         id: 'demo-cf-sd',
         source: 'ANNOTATION',
@@ -1037,7 +1084,7 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
       });
       events.push({ lat: 12.9, lon: 30.2, classification: Classification.OUTAGE, count: Math.round(80 * scale) });
     }
-    if (progress >= 0.18 && progress <= 0.85) {
+    if (stressAlerts || (progress >= 0.18 && progress <= 0.85)) {
       cloudflareOutages.push({
         id: 'demo-cf-ye',
         source: 'ANNOTATION',
@@ -1054,7 +1101,7 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
       });
       events.push({ lat: 15.6, lon: 48.5, classification: Classification.OUTAGE, count: Math.round(70 * scale) });
     }
-    if (progress >= 0.44) {
+    if (stressAlerts || progress >= 0.44) {
       cloudflareOutages.push({
         id: 'demo-cf-ua',
         source: 'TRAFFIC_ANOMALY',
@@ -1071,13 +1118,48 @@ export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): Snapsho
       });
       events.push({ lat: 48.4, lon: 31.2, classification: Classification.OUTAGE, count: Math.round(68 * scale) });
     }
-    if (progress >= 0.12 && progress <= 0.42) {
+    if (stressAlerts || (progress >= 0.12 && progress <= 0.42)) {
       anomalies.push({ ...DEMO_ANOMALIES[1], id: 'demo-tl-br', timestampMs: tsMs });
       events.push({ lat: -23.55, lon: -46.63, classification: Classification.ROUTE_LEAK, count: Math.round(90 * scale) });
     }
-    if (progress >= 0.56 && progress <= 0.88) {
+    if (stressAlerts || (progress >= 0.56 && progress <= 0.88)) {
       anomalies.push({ ...DEMO_ANOMALIES[2], id: 'demo-tl-jp', timestampMs: tsMs });
       events.push({ lat: 35.68, lon: 139.69, classification: Classification.HIJACK, count: Math.round(60 * scale) });
+    }
+    if (stressAlerts) {
+      anomalies.push({ ...DEMO_ANOMALIES[3], id: 'demo-tl-us', timestampMs: tsMs });
+      cloudflareOutages.push(
+        {
+          id: 'demo-cf-ng',
+          source: 'ANNOTATION',
+          outageCause: 'CABLE_CUT',
+          outageType: 'REGIONAL',
+          scope: 'West Africa coastal fiber',
+          description: '',
+          locations: ['NG'],
+          asns: [29465],
+          asName: 'MTN Nigeria',
+          startDate: new Date(startSec * 1000).toISOString(),
+          endDate: '',
+          ongoing: true,
+        },
+        {
+          id: 'demo-cf-global',
+          source: 'ANNOTATION',
+          outageCause: 'TECHNICAL_PROBLEM',
+          outageType: 'NETWORK',
+          scope: 'Global transit backbone',
+          description: '',
+          locations: [],
+          asns: [174],
+          asName: 'Cogent Communications',
+          startDate: new Date(startSec * 1000).toISOString(),
+          endDate: '',
+          ongoing: true,
+        },
+      );
+      events.push({ lat: 39.04, lon: -77.49, classification: Classification.OUTAGE, count: Math.round(68 * scale) });
+      events.push({ lat: 9.08, lon: 8.68, classification: Classification.OUTAGE, count: Math.round(74 * scale) });
     }
 
     frames.push({

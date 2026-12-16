@@ -5,12 +5,17 @@ import {
   sampleCubicBSplineHeatmapFrames,
   type KeyedHeatmapFrame,
 } from '../engine/aggregateField';
+import {
+  analyzeTimelapseHistory,
+  findActiveMilestone,
+} from '../engine/timelapseInsights';
 import { buildDemoHistoryFrames } from '../grpc/demoStream';
 import { fetchActivityHistory, type SnapshotBundle } from '../grpc/liveMapClient';
 import { GLOBAL_CAMERA } from '../renderer/mollweide';
 import { WebGLMapRenderer } from '../renderer/WebGLMapRenderer';
 import { CloudflareOutageOverlay, computePlacedAlerts } from './CloudflareOutageOverlay';
 import { TimelapseLegend } from './TimelapseLegend';
+import { TimelapseMomentBanner } from './TimelapseMomentBanner';
 
 const TIMELAPSE_MAP_SCALE = 0.85;
 const TIMELAPSE_Y_OFFSET = 0.0;
@@ -26,6 +31,7 @@ export interface TimelapseConfig {
   solar: boolean;
   cities: boolean;
   legend: boolean;
+  stressAlerts?: boolean;
 }
 
 export function TimelapseView({ config }: { config: TimelapseConfig }) {
@@ -134,7 +140,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
     const load = async () => {
       try {
         const list = demoMode
-          ? buildDemoHistoryFrames(config.hours, config.bucketSeconds)
+          ? buildDemoHistoryFrames(config.hours, config.bucketSeconds, Boolean(config.stressAlerts))
           : await fetchActivityHistory(
               config.endpoint,
               { hours: config.hours, bucketSeconds: config.bucketSeconds },
@@ -155,7 +161,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
 
     void load();
     return () => ac.abort();
-  }, [config.bucketSeconds, config.endpoint, config.hours, demoMode]);
+  }, [config.bucketSeconds, config.endpoint, config.hours, config.stressAlerts, demoMode]);
 
   // Smooth 60fps fluid-fire replay loop syncing C2 B-spline heat sources + GPU advection + solar terminator
   useEffect(() => {
@@ -226,6 +232,16 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
 
   const activeFrame = frames[activeIndex] ?? null;
 
+  const insights = useMemo(
+    () => analyzeTimelapseHistory(frames, config.bucketSeconds),
+    [frames, config.bucketSeconds],
+  );
+
+  const activeMilestone = useMemo(
+    () => findActiveMilestone(insights.milestones, activeIndex, speedFps),
+    [insights.milestones, activeIndex, speedFps],
+  );
+
   const placedMarkers = useMemo(() => {
     if (!activeFrame) return [];
     return computePlacedAlerts({
@@ -274,6 +290,11 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
         setDemoMode((v) => !v);
       } else if (key === 'l') {
         setShowLegend((v) => !v);
+      } else if (key === 'm' && insights.milestones.length > 0) {
+        const next =
+          insights.milestones.find((ms) => ms.frameIndex > Math.round(playheadRef.current)) ??
+          insights.milestones[0];
+        seekTo(next.frameIndex);
       } else if (e.key === ']') {
         setSpeedFps((s) => Math.min(30, Math.round(s * 1.5)));
       } else if (e.key === '[') {
@@ -305,14 +326,20 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
           fullFrame={true}
           staticPins={true}
           showAllAlerts={true}
+          outskirtCards={true}
+          animateLifecycle={true}
         />
       )}
+
+      {showLegend && <TimelapseMomentBanner active={activeMilestone} />}
 
       {activeFrame && showLegend && (
         <TimelapseLegend
           timestampSec={activeFrame.timestampSec}
-          bucketSeconds={config.bucketSeconds}
           demoMode={demoMode}
+          insights={insights}
+          activeIndex={activeIndex}
+          totalFrames={frames.length}
         />
       )}
 
