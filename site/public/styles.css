@@ -277,6 +277,13 @@ button:focus-visible {
   gap: 0.72rem;
 }
 
+.page-lead {
+  margin: 0;
+  font-size: 0.98rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
 .stage-frame {
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -797,8 +804,13 @@ button:focus-visible {
   }
 
   .page {
-    padding: 0 0.9rem 2.25rem;
+    padding: 0.65rem 0.9rem 2.25rem;
     gap: 1.85rem;
+  }
+
+  .page-lead {
+    font-size: 0.88rem;
+    line-height: 1.4;
   }
 
   /* Full-bleed edge-to-edge 16:9 broadcast stage on phones */

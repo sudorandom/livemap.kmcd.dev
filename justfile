@@ -1,21 +1,10 @@
 check:
 	cargo fmt --all -- --check
 	cargo clippy -- -D warnings -A clippy::collapsible_if
-	just web-check
 	just viewer-check
 
 test:
 	cargo test
-
-web-install:
-	cd web && mise exec -- pnpm install
-
-web-check:
-	cd web && mise exec -- pnpm run astro sync
-	cd web && mise exec -- pnpm run check
-
-web-dev:
-	cd web && mise exec -- pnpm run dev
 
 viewer-install:
 	cd viewer && mise exec -- pnpm install
@@ -35,8 +24,8 @@ snapshot out="snapshots" window="300" endpoint="http://127.0.0.1:50051":
 collector:
 	RUST_BACKTRACE=1 cargo run --release --bin bgp-collector -- --mmdb ./assets/dbip-city-lite-2026-03.mmdb
 
-indexer:
-	RUST_LOG=info RUST_BACKTRACE=1 cargo run --bin bgp-indexer -- ./web/public/data
+indexer out="data":
+	RUST_LOG=info RUST_BACKTRACE=1 cargo run --bin bgp-indexer -- "{{out}}"
 
 fauxrpc:
 	fauxrpc run \

@@ -26,10 +26,8 @@ jobs:
       with:
         install: true
 
-    - name: Install web and viewer dependencies
-      run: |
-        just web-install
-        just viewer-install
+    - name: Install viewer dependencies
+      run: just viewer-install
 
     - name: Cache Rust dependencies
       uses: Swatinem/rust-cache@v2

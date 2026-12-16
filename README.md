@@ -6,7 +6,7 @@ A real-time BGP visualization platform designed for 1080p and 4K live streaming.
 
 - **Collector (`src/` - Rust):** Consumes live BGP streams from RIPE RIS Live (WebSocket) and RouteViews (Kafka), runs real-time anomaly classification, RPKI validation, and Cloudflare Radar outage polling, and serves Connect, gRPC, and gRPC-Web (with CORS) via `connectrpc` on port `50051`.
 - **Live Stream Viewer (`viewer/` - Vite + React + TypeScript + WebGL2):** Non-interactive broadcast display connecting via the Connect protocol (`@connectrpc/connect-web`). Renders real-time land topography, ocean bathymetry, a solar day/night terminator, submarine cables from `map.kmcd.dev`, up to 32,768 GPU-instanced additive pulses in a single draw call, and separable optical bloom.
-- **Guide Site (`web/` - Astro):** Companion interactive BGP explainer and report card at `bgp.kmcd.dev`.
+- **Landing Site (`site/` - Cloudflare Pages):** Stream landing page at `livemap.kmcd.dev` with live YouTube status checks and map captures.
 
 ## Key Features
 

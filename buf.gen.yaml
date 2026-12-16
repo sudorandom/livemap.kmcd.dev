@@ -3,8 +3,5 @@ managed:
   enabled: true
 plugins:
   - local: protoc-gen-es
-    out: web/src/gen
-    opt: target=ts
-  - local: protoc-gen-es
     out: viewer/src/gen
     opt: target=ts
