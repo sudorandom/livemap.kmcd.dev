@@ -93,6 +93,7 @@ message GetSummaryResponse {
     repeated SourceStats source_stats = 30;
     repeated CountryNetworkStats country_network_stats = 31;
     repeated PeeringHubStats peering_hubs = 32;
+    repeated RegionalBackboneStats regional_backbone = 33;
 }
 
 message SourceStats {
@@ -126,6 +127,15 @@ message PeeringHubStats {
     float capacity_tbps = 6;
     uint32 member_count = 7;
     uint32 facility_count = 8;
+}
+
+message RegionalBackboneStats {
+    string region = 1;
+    float peering_capacity_tbps = 2;
+    uint32 peering_members = 3;
+    uint32 facility_count = 4;
+    uint32 submarine_cables = 5;
+    uint32 landing_points = 6;
 }
 
 message PrependingStats {

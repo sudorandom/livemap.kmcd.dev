@@ -483,10 +483,11 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         />
       )}
 
-      {/* Top Regional Peering Hub Callouts (Internet Backbone lens) */}
+      {/* Regional Public Peering & Subsea Cable Callouts (Internet Backbone lens) */}
       {!hideUi && (
         <PeeringHubsOverlay
           hubs={telemetry.peeringHubs}
+          regionalBackbone={telemetry.regionalBackbone}
           visible={isBackboneLens}
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}

@@ -14,13 +14,13 @@ const SCREENSHOTS = [
     id: 'internet-backbone',
     src: '/screenshots/internet-backbone.jpg',
     title: 'Internet Backbone & IXPs',
-    caption: 'Major regional peering hubs, cable capacity corridors, and top Tier-1 transit providers.',
+    caption: 'Regional public peering capacity, submarine cable interconnects, and major IXP hubs.',
   },
   {
     id: 'regional-volatility',
     src: '/screenshots/regional-volatility.jpg',
     title: 'Regional Volatility',
-    caption: 'Country-level routing churn paired with active Cloudflare Radar outage beacons.',
+    caption: 'Country-level routing churn highlighting the most volatile regions and major networks.',
   },
   {
     id: 'rpki-security',

@@ -115,6 +115,15 @@ export interface PeeringHubItem {
   facilityCount: number;
 }
 
+export interface RegionalBackboneItem {
+  region: string;
+  peeringCapacityTbps: number;
+  peeringMembers: number;
+  facilityCount: number;
+  submarineCables: number;
+  landingPoints: number;
+}
+
 export interface UpstreamTransitItem {
   asn: number;
   asName: string;
@@ -161,6 +170,7 @@ export interface TelemetrySnapshot {
   volatileCountries: VolatileCountryItem[];
   countryNetworkStats: CountryNetworkStatItem[];
   peeringHubs: PeeringHubItem[];
+  regionalBackbone: RegionalBackboneItem[];
   upstreamTransits: UpstreamTransitItem[];
   maxPrependedPath: MaxPrependInfo | null;
   largestOrgName: string;
@@ -217,6 +227,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     volatileCountries: [],
     countryNetworkStats: [],
     peeringHubs: [],
+    regionalBackbone: [],
     upstreamTransits: [],
     maxPrependedPath: null,
     largestOrgName: '',
@@ -430,6 +441,17 @@ export function mapSummaryResponse(
             facilityCount: h.facilityCount,
           }))
         : prev.peeringHubs,
+    regionalBackbone:
+      resp.regionalBackbone.length > 0
+        ? resp.regionalBackbone.map((r) => ({
+            region: r.region,
+            peeringCapacityTbps: r.peeringCapacityTbps,
+            peeringMembers: r.peeringMembers,
+            facilityCount: r.facilityCount,
+            submarineCables: r.submarineCables,
+            landingPoints: r.landingPoints,
+          }))
+        : prev.regionalBackbone,
     upstreamTransits: resp.topUpstreamTransits.slice(0, 5).map((u) => ({
       asn: u.asn,
       asName: u.asName,

@@ -204,9 +204,19 @@ button:focus-visible {
   background: rgba(95, 212, 255, 0.16);
 }
 
+.nav-link-icon {
+  padding: 0.42rem 0.5rem;
+}
+
 .icon {
   width: 0.95rem;
   height: 0.95rem;
+  flex-shrink: 0;
+}
+
+.icon-github {
+  width: 1.12rem;
+  height: 1.12rem;
   flex-shrink: 0;
 }
 

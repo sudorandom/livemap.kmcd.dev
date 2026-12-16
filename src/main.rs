@@ -590,6 +590,21 @@ impl LiveMapTrait for LiveMapServiceImpl {
                     ..Default::default()
                 })
                 .collect(),
+            regional_backbone: self
+                .state
+                .city_ips
+                .get_regional_backbone()
+                .into_iter()
+                .map(|r| livemap_proto::RegionalBackboneStats {
+                    region: r.region,
+                    peering_capacity_tbps: r.peering_capacity_tbps as f32,
+                    peering_members: r.peering_members,
+                    facility_count: r.facility_count,
+                    submarine_cables: r.submarine_cables,
+                    landing_points: r.landing_points,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         }))
     }

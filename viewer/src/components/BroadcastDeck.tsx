@@ -150,9 +150,9 @@ const SLIDE_META: Record<
   },
   backbone: {
     title: 'Internet Backbone',
-    dot: '#c285ff',
+    dot: '#5fd4ff',
     explainer:
-      'A handful of Tier-1 carriers link the core internet through settlement-free peering. Operators also repeat their ASN in a path to steer traffic away.',
+      'Submarine fiber cables carry international traffic between continents, where public internet exchanges (IXPs) interconnect thousands of networks.',
     liveDurationMs: 24_000,
   },
 };
@@ -939,6 +939,7 @@ export function BroadcastDeck({
     countryNetworkStats,
     ipv4PrefixCount,
     ipv6PrefixCount,
+    regionalBackbone,
     upstreamTransits,
     maxPrependedPath,
     largestOrgName,
@@ -1000,6 +1001,7 @@ export function BroadcastDeck({
   }, [countryNetworkStats]);
   const hasIpv6 = topIpv6Countries.length > 0 && ipv4PrefixCount + ipv6PrefixCount > 0;
   const hasBackbone =
+    regionalBackbone.length > 0 ||
     upstreamTransits.length > 0 ||
     maxPrependedPath !== null ||
     (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
@@ -2047,92 +2049,176 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'backbone' && (
-              <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center h-full">
-                <div className="pr-[1.2rem] flex flex-col justify-center gap-[0.3rem] min-w-0">
-                  <div className="font-mono-num text-[0.64rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase">
-                    Top Upstream Transits
-                  </div>
-                  {upstreamTransits.slice(0, 3).map((t) => {
-                    const maxTransitPct = Math.max(1, upstreamTransits[0]?.percentage ?? 1);
-                    const barWidth = Math.max(
-                      10,
-                      Math.min(100, (t.percentage / maxTransitPct) * 100),
-                    );
-                    return (
-                      <div key={t.asn} className="space-y-[0.12rem] min-w-0">
-                        <div className="flex items-baseline justify-between gap-[0.45rem] text-[0.78rem]">
-                          <span className="text-[#f4f8fd] font-semibold leading-[1.18] line-clamp-2 break-words min-w-0">
-                            {t.asName || `AS${t.asn}`}
-                            <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
-                              AS{t.asn}
-                            </span>
+              regionalBackbone.length > 0 ? (
+                (() => {
+                  const regions = regionalBackbone.slice(0, 6);
+                  const maxTbps = Math.max(1, ...regions.map((r) => r.peeringCapacityTbps));
+                  const maxCables = Math.max(1, ...regions.map((r) => r.submarineCables));
+                  return (
+                    <div className="flex flex-col justify-center h-full gap-[0.24rem]">
+                      <div className="flex items-center justify-between gap-[0.8rem]">
+                        <span className="font-mono-num text-[0.6rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase leading-none">
+                          Regional Peering &amp; Subsea Interconnects
+                        </span>
+                        <div className="flex items-center gap-[0.85rem] font-mono-num text-[0.58rem] tracking-[0.04em] uppercase leading-none">
+                          <span className="inline-flex items-center gap-[0.28rem] text-[#8be3ff]">
+                            <span className="w-[0.45rem] h-[0.18rem] rounded-full bg-[#4bd5ff]" />
+                            Public Peering
                           </span>
-                          <span className="font-mono-num text-[0.74rem] font-semibold text-[#d4a6ff] shrink-0">
-                            {t.percentage.toFixed(1)}%
+                          <span className="inline-flex items-center gap-[0.28rem] text-[#c5a4ff]">
+                            <span className="w-[0.45rem] h-[0.18rem] rounded-full bg-[#9a75ff]" />
+                            Subsea Cables
                           </span>
-                        </div>
-                        <div className="h-[0.24rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-[width] duration-700"
-                            style={{
-                              width: `${barWidth}%`,
-                              background: 'linear-gradient(90deg, #8b4dff 0%, #cfa0ff 100%)',
-                            }}
-                          />
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
 
-                <div className="pl-[1.2rem] flex flex-col justify-center gap-[0.52rem] min-w-0">
-                  {maxPrependedPath && (
-                    <div className="min-w-0">
-                      <div className="flex items-baseline justify-between gap-[0.45rem]">
-                        <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
-                          Longest AS-Path Prepend
-                        </span>
-                        <span className="font-mono-num text-[0.72rem] font-bold text-[#ffda85] shrink-0">
-                          {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
-                        </span>
+                      <div className="grid grid-cols-2 gap-x-[1.35rem] gap-y-[0.24rem] items-center">
+                        {regions.map((r) => {
+                          const peerWidth = Math.max(
+                            6,
+                            Math.min(100, (r.peeringCapacityTbps / maxTbps) * 100),
+                          );
+                          const cableWidth = Math.max(
+                            6,
+                            Math.min(100, (r.submarineCables / maxCables) * 100),
+                          );
+                          const tbpsLabel =
+                            r.peeringCapacityTbps >= 100
+                              ? `${Math.round(r.peeringCapacityTbps).toLocaleString('en-US')} Tbps`
+                              : `${r.peeringCapacityTbps.toFixed(1)} Tbps`;
+                          return (
+                            <div key={r.region} className="space-y-[0.09rem] min-w-0">
+                              <div className="flex items-baseline justify-between gap-[0.4rem] leading-tight">
+                                <span className="text-[0.76rem] font-semibold text-[#f4f8fd] truncate">
+                                  {r.region}
+                                </span>
+                                <div className="flex items-baseline gap-[0.38rem] font-mono-num shrink-0">
+                                  <span className="text-[0.7rem] font-bold text-[#7ce0ff]">
+                                    {tbpsLabel}
+                                  </span>
+                                  <span className="text-[0.6rem] text-[#6d85a0]">·</span>
+                                  <span className="text-[0.66rem] font-semibold text-[#c9abff]">
+                                    {r.submarineCables} cables
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="space-y-[0.08rem]">
+                                <div className="h-[0.18rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full transition-[width] duration-700"
+                                    style={{
+                                      width: `${peerWidth}%`,
+                                      background:
+                                        'linear-gradient(90deg, #1b9ad6 0%, #6ce4ff 100%)',
+                                    }}
+                                  />
+                                </div>
+                                <div className="h-[0.14rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full transition-[width] duration-700"
+                                    style={{
+                                      width: `${cableWidth}%`,
+                                      background:
+                                        'linear-gradient(90deg, #6e45e2 0%, #c6a0ff 100%)',
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                      <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
-                        {maxPrependedPath.asName ? (
-                          <>
-                            {maxPrependedPath.asName}{' '}
-                            <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] whitespace-nowrap">
-                              AS{maxPrependedPath.asn}
+                    </div>
+                  );
+                })()
+              ) : (
+                <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center h-full">
+                  <div className="pr-[1.2rem] flex flex-col justify-center gap-[0.3rem] min-w-0">
+                    <div className="font-mono-num text-[0.64rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase">
+                      Top Upstream Transits
+                    </div>
+                    {upstreamTransits.slice(0, 3).map((t) => {
+                      const maxTransitPct = Math.max(1, upstreamTransits[0]?.percentage ?? 1);
+                      const barWidth = Math.max(
+                        10,
+                        Math.min(100, (t.percentage / maxTransitPct) * 100),
+                      );
+                      return (
+                        <div key={t.asn} className="space-y-[0.12rem] min-w-0">
+                          <div className="flex items-baseline justify-between gap-[0.45rem] text-[0.78rem]">
+                            <span className="text-[#f4f8fd] font-semibold leading-[1.18] line-clamp-2 break-words min-w-0">
+                              {t.asName || `AS${t.asn}`}
+                              <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
+                                AS{t.asn}
+                              </span>
                             </span>
-                          </>
-                        ) : (
-                          `AS${maxPrependedPath.asn}`
+                            <span className="font-mono-num text-[0.74rem] font-semibold text-[#d4a6ff] shrink-0">
+                              {t.percentage.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="h-[0.24rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-[width] duration-700"
+                              style={{
+                                width: `${barWidth}%`,
+                                background: 'linear-gradient(90deg, #8b4dff 0%, #cfa0ff 100%)',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pl-[1.2rem] flex flex-col justify-center gap-[0.52rem] min-w-0">
+                    {maxPrependedPath && (
+                      <div className="min-w-0">
+                        <div className="flex items-baseline justify-between gap-[0.45rem]">
+                          <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                            Longest AS-Path Prepend
+                          </span>
+                          <span className="font-mono-num text-[0.72rem] font-bold text-[#ffda85] shrink-0">
+                            {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
+                          </span>
+                        </div>
+                        <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
+                          {maxPrependedPath.asName ? (
+                            <>
+                              {maxPrependedPath.asName}{' '}
+                              <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] whitespace-nowrap">
+                                AS{maxPrependedPath.asn}
+                              </span>
+                            </>
+                          ) : (
+                            `AS${maxPrependedPath.asn}`
+                          )}
+                        </div>
+                        {maxPrependedPath.prefix && (
+                          <div className="font-mono-num text-[0.72rem] leading-[1.2] text-[#9edfff] break-all mt-[0.06rem]">
+                            {maxPrependedPath.prefix}
+                          </div>
                         )}
                       </div>
-                      {maxPrependedPath.prefix && (
-                        <div className="font-mono-num text-[0.72rem] leading-[1.2] text-[#9edfff] break-all mt-[0.06rem]">
-                          {maxPrependedPath.prefix}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    )}
 
-                  {largestOrgName && largestOrgIpv4Count > 0n && (
-                    <div className="min-w-0">
-                      <div className="flex items-baseline justify-between gap-[0.45rem]">
-                        <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
-                          Largest IPv4 Holder
-                        </span>
-                        <span className="font-mono-num text-[0.72rem] font-bold text-[#6ce0ff] shrink-0">
-                          {formatShortNumber(largestOrgIpv4Count)} IPs
-                        </span>
+                    {largestOrgName && largestOrgIpv4Count > 0n && (
+                      <div className="min-w-0">
+                        <div className="flex items-baseline justify-between gap-[0.45rem]">
+                          <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                            Largest IPv4 Holder
+                          </span>
+                          <span className="font-mono-num text-[0.72rem] font-bold text-[#6ce0ff] shrink-0">
+                            {formatShortNumber(largestOrgIpv4Count)} IPs
+                          </span>
+                        </div>
+                        <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
+                          {largestOrgName}
+                        </div>
                       </div>
-                      <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
-                        {largestOrgName}
-                      </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
+              )
             )}
           </div>
         </div>

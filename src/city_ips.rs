@@ -15,11 +15,13 @@ pub const CITY_MAP_HEIGHT: usize = 2048;
 
 const META_URL: &str = "https://data.map.kmcd.dev/city-dominance/meta.json";
 const TILE_BASE_URL: &str = "https://data.map.kmcd.dev/city-dominance";
+const ALL_CABLES_URL: &str = "https://data.map.kmcd.dev/all_cables.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const CACHE_FILENAME: &str = "city-ips.png";
 const PEERING_CACHE_FILENAME: &str = "peering-cities.png";
 const PEERING_HUBS_FILENAME: &str = "peering-hubs.json";
+const REGIONAL_BACKBONE_FILENAME: &str = "regional-backbone.json";
 
 const TILE_BANDS: [&str; 4] = ["S2", "S1", "N1", "N2"];
 const TILE_COLS: [&str; 4] = ["W2", "W1", "E0", "E1"];
@@ -29,6 +31,7 @@ pub struct CityIpsCache {
     png: Arc<RwLock<Option<Bytes>>>,
     peering_png: Arc<RwLock<Option<Bytes>>>,
     peering_hubs: Arc<RwLock<Vec<PeeringHubLabel>>>,
+    regional_backbone: Arc<RwLock<Vec<RegionalBackboneSummary>>>,
 }
 
 impl CityIpsCache {
@@ -59,6 +62,14 @@ impl CityIpsCache {
     pub fn set_peering_hubs(&self, hubs: Vec<PeeringHubLabel>) {
         *self.peering_hubs.write() = hubs;
     }
+
+    pub fn get_regional_backbone(&self) -> Vec<RegionalBackboneSummary> {
+        self.regional_backbone.read().clone()
+    }
+
+    pub fn set_regional_backbone(&self, regions: Vec<RegionalBackboneSummary>) {
+        *self.regional_backbone.write() = regions;
+    }
 }
 
 #[derive(Deserialize)]
@@ -82,6 +93,8 @@ struct RawPeeringCityRecord {
     #[serde(default)]
     country: String,
     #[serde(default)]
+    country_name: String,
+    #[serde(default)]
     region: String,
     coordinates: Option<[f64; 2]>,
     #[serde(default)]
@@ -90,6 +103,36 @@ struct RawPeeringCityRecord {
     physical_capacity_tbps: f64,
     #[serde(default)]
     facility_count: f64,
+}
+
+#[derive(Deserialize)]
+struct RawCableFeature {
+    #[serde(default)]
+    properties: RawCableProperties,
+}
+
+#[derive(Deserialize, Default)]
+struct RawCableProperties {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    is_planned: bool,
+    #[serde(default)]
+    landing_points: Vec<RawLandingPoint>,
+}
+
+#[derive(Deserialize)]
+struct RawLandingPoint {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    country: String,
+    lat: Option<f64>,
+    lng: Option<f64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -103,6 +146,17 @@ pub struct PeeringHubLabel {
     pub capacity_tbps: f64,
     pub member_count: u32,
     pub facility_count: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionalBackboneSummary {
+    pub region: String,
+    pub peering_capacity_tbps: f64,
+    pub peering_members: u32,
+    pub facility_count: u32,
+    pub submarine_cables: u32,
+    pub landing_points: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -132,18 +186,31 @@ fn load_cached_png(path: &Path) -> Option<(Bytes, Duration)> {
     Some((Bytes::from(data), age))
 }
 
-fn load_cached_hubs(path: &Path) -> Option<(Vec<PeeringHubLabel>, Duration)> {
+fn load_cached_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
     let age = SystemTime::now()
         .duration_since(modified)
         .unwrap_or(Duration::ZERO);
     let data = std::fs::read(path).ok()?;
-    let hubs: Vec<PeeringHubLabel> = serde_json::from_slice(&data).ok()?;
+    let parsed: T = serde_json::from_slice(&data).ok()?;
+    Some((parsed, age))
+}
+
+fn load_cached_hubs(path: &Path) -> Option<(Vec<PeeringHubLabel>, Duration)> {
+    let (hubs, age) = load_cached_json::<Vec<PeeringHubLabel>>(path)?;
     if hubs.is_empty() {
         return None;
     }
     Some((hubs, age))
+}
+
+fn load_cached_regional_backbone(path: &Path) -> Option<(Vec<RegionalBackboneSummary>, Duration)> {
+    let (regions, age) = load_cached_json::<Vec<RegionalBackboneSummary>>(path)?;
+    if regions.is_empty() {
+        return None;
+    }
+    Some((regions, age))
 }
 
 fn save_cached_file(path: &Path, data: &[u8]) -> Result<()> {
@@ -416,15 +483,140 @@ fn select_regional_peering_hubs(records: &[RawPeeringCityRecord]) -> Vec<Peering
     picked.into_iter().map(|(hub, _)| hub).collect()
 }
 
+fn fallback_region_for_geo(lat: f64, lon: f64) -> &'static str {
+    if lon < -30.0 {
+        if lat >= 12.0 {
+            "North America"
+        } else {
+            "South America"
+        }
+    } else if (lon >= 110.0 && lat < -10.0) || (lon >= 150.0 && lat < 25.0) {
+        "Oceania"
+    } else if (-25.0..=52.0).contains(&lon) && lat < 36.0 {
+        "Africa"
+    } else if (-25.0..=45.0).contains(&lon) && lat >= 36.0 {
+        "Europe"
+    } else {
+        "Asia"
+    }
+}
+
+fn aggregate_regional_backbone(
+    records: &[RawPeeringCityRecord],
+    cables: &[RawCableFeature],
+) -> Vec<RegionalBackboneSummary> {
+    use std::collections::{HashMap, HashSet};
+
+    const REGIONS: [&str; 6] = [
+        "Europe",
+        "Asia",
+        "North America",
+        "South America",
+        "Africa",
+        "Oceania",
+    ];
+
+    let mut peering_tbps: HashMap<&str, f64> = HashMap::new();
+    let mut peering_members: HashMap<&str, f64> = HashMap::new();
+    let mut facilities: HashMap<&str, f64> = HashMap::new();
+    let mut country_to_region: HashMap<String, &str> = HashMap::new();
+
+    for r in records {
+        let Some(&region_static) = REGIONS.iter().find(|&&name| name == r.region) else {
+            continue;
+        };
+        if !r.country_name.is_empty() {
+            country_to_region.insert(r.country_name.to_lowercase(), region_static);
+        }
+        *peering_tbps.entry(region_static).or_insert(0.0) += r.physical_capacity_tbps.max(0.0);
+        *peering_members.entry(region_static).or_insert(0.0) += r.member_count.max(0.0);
+        *facilities.entry(region_static).or_insert(0.0) += r.facility_count.max(0.0);
+    }
+
+    let mut cable_sets: HashMap<&str, HashSet<String>> = HashMap::new();
+    let mut lp_sets: HashMap<&str, HashSet<String>> = HashMap::new();
+
+    for feat in cables {
+        let props = &feat.properties;
+        if props.is_planned {
+            continue;
+        }
+        let cable_id = if !props.id.is_empty() {
+            props.id.as_str()
+        } else if !props.name.is_empty() {
+            props.name.as_str()
+        } else {
+            continue;
+        };
+        let mut touched: HashSet<&str> = HashSet::new();
+        for lp in &props.landing_points {
+            let region = country_to_region
+                .get(&lp.country.to_lowercase())
+                .copied()
+                .or_else(|| Some(fallback_region_for_geo(lp.lat?, lp.lng?)));
+            let Some(reg) = region else {
+                continue;
+            };
+            touched.insert(reg);
+            let lp_key = if !lp.id.is_empty() {
+                lp.id.clone()
+            } else {
+                lp.name.clone()
+            };
+            if !lp_key.is_empty() {
+                lp_sets.entry(reg).or_default().insert(lp_key);
+            }
+        }
+        for reg in touched {
+            cable_sets
+                .entry(reg)
+                .or_default()
+                .insert(cable_id.to_string());
+        }
+    }
+
+    let mut out: Vec<RegionalBackboneSummary> = REGIONS
+        .iter()
+        .map(|&reg| RegionalBackboneSummary {
+            region: reg.to_string(),
+            peering_capacity_tbps: (peering_tbps.get(reg).copied().unwrap_or(0.0) * 10.0).round()
+                / 10.0,
+            peering_members: peering_members.get(reg).copied().unwrap_or(0.0).round() as u32,
+            facility_count: facilities.get(reg).copied().unwrap_or(0.0).round() as u32,
+            submarine_cables: cable_sets.get(reg).map_or(0, HashSet::len) as u32,
+            landing_points: lp_sets.get(reg).map_or(0, HashSet::len) as u32,
+        })
+        .collect();
+
+    out.sort_by(|a, b| b.peering_capacity_tbps.total_cmp(&a.peering_capacity_tbps));
+    out
+}
+
+async fn fetch_all_cables(client: &reqwest::Client) -> Vec<RawCableFeature> {
+    let Ok(resp) = client.get(ALL_CABLES_URL).send().await else {
+        return Vec::new();
+    };
+    let Ok(resp) = resp.error_for_status() else {
+        return Vec::new();
+    };
+    let Ok(bytes) = resp.bytes().await else {
+        return Vec::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
 async fn fetch_peering_cities(
     client: &reqwest::Client,
     year: u32,
-) -> Result<(Vec<PeeringCityPoint>, f64, Vec<PeeringHubLabel>)> {
+) -> Result<(
+    Vec<PeeringCityPoint>,
+    f64,
+    Vec<PeeringHubLabel>,
+    Vec<RegionalBackboneSummary>,
+)> {
     let url = format!("{TILE_BASE_URL}/{year}.json");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
+    let (resp_res, cables) = tokio::join!(client.get(&url).send(), fetch_all_cables(client));
+    let resp = resp_res
         .with_context(|| format!("fetch {url}"))?
         .error_for_status()
         .with_context(|| format!("status for {url}"))?;
@@ -433,6 +625,7 @@ async fn fetch_peering_cities(
         serde_json::from_slice(&bytes).with_context(|| format!("parse {url}"))?;
 
     let hubs = select_regional_peering_hubs(&records);
+    let regional_backbone = aggregate_regional_backbone(&records, &cables);
 
     let mut points = Vec::with_capacity(records.len());
     let mut max_score = 100.0_f64;
@@ -458,7 +651,7 @@ async fn fetch_peering_cities(
         }
         points.push(PeeringCityPoint { lon, lat, score });
     }
-    Ok((points, max_score, hubs))
+    Ok((points, max_score, hubs, regional_backbone))
 }
 
 /// Rasterize map.kmcd.dev peering cities onto a 4096x2048 equirectangular RGB PNG.
@@ -610,6 +803,7 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
     let cache_path: PathBuf = Path::new(&db_dir).join(CACHE_FILENAME);
     let peering_cache_path: PathBuf = Path::new(&db_dir).join(PEERING_CACHE_FILENAME);
     let hubs_cache_path: PathBuf = Path::new(&db_dir).join(PEERING_HUBS_FILENAME);
+    let regional_cache_path: PathBuf = Path::new(&db_dir).join(REGIONAL_BACKBONE_FILENAME);
 
     let mut min_remaining: Option<Duration> = None;
     if let Some((png_bytes, age)) = load_cached_png(&cache_path) {
@@ -648,6 +842,16 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
     } else {
         min_remaining = None;
     }
+    if let Some((regions, age)) = load_cached_regional_backbone(&regional_cache_path) {
+        cache.set_regional_backbone(regions);
+        let rem = REFRESH_INTERVAL.saturating_sub(age);
+        min_remaining = Some(match min_remaining {
+            Some(prev) => prev.min(rem),
+            None => rem,
+        });
+    } else {
+        min_remaining = None;
+    }
 
     let initial_delay = min_remaining.unwrap_or(Duration::from_secs(2));
 
@@ -677,10 +881,18 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
                     let raster_res = tokio::task::spawn_blocking(move || {
                         let city_png = rasterize_cities_png(&cities, max_ips)?;
                         let peering_bundle = match peering_res {
-                            Ok((peering_pts, max_score, hubs)) => {
+                            Ok((peering_pts, max_score, hubs, regional)) => {
                                 let png = rasterize_peering_cities_png(&peering_pts, max_score)?;
                                 let hubs_json = serde_json::to_vec(&hubs)?;
-                                Some((peering_pts.len(), png, hubs, hubs_json))
+                                let regional_json = serde_json::to_vec(&regional)?;
+                                Some((
+                                    peering_pts.len(),
+                                    png,
+                                    hubs,
+                                    hubs_json,
+                                    regional,
+                                    regional_json,
+                                ))
                             }
                             Err(e) => {
                                 warn!("Failed to fetch peering cities JSON: {}", e);
@@ -690,7 +902,14 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
                         Ok::<
                             (
                                 Vec<u8>,
-                                Option<(usize, Vec<u8>, Vec<PeeringHubLabel>, Vec<u8>)>,
+                                Option<(
+                                    usize,
+                                    Vec<u8>,
+                                    Vec<PeeringHubLabel>,
+                                    Vec<u8>,
+                                    Vec<RegionalBackboneSummary>,
+                                    Vec<u8>,
+                                )>,
                             ),
                             anyhow::Error,
                         >((city_png, peering_bundle))
@@ -705,7 +924,9 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
                             let kb = png_vec.len() / 1024;
                             cache.set_png(Bytes::from(png_vec));
 
-                            if let Some((p_count, p_vec, hubs, hubs_vec)) = peering_opt {
+                            if let Some((p_count, p_vec, hubs, hubs_vec, regional, regional_vec)) =
+                                peering_opt
+                            {
                                 if let Err(e) = save_cached_png(&peering_cache_path, &p_vec) {
                                     warn!(
                                         "Failed to persist peering cities PNG to {:?}: {}",
@@ -718,10 +939,19 @@ pub fn spawn_city_ips_refresh_task(cache: CityIpsCache, db_dir: String) {
                                         hubs_cache_path, e
                                     );
                                 }
+                                if let Err(e) =
+                                    save_cached_file(&regional_cache_path, &regional_vec)
+                                {
+                                    warn!(
+                                        "Failed to persist regional backbone cache to {:?}: {}",
+                                        regional_cache_path, e
+                                    );
+                                }
                                 let p_kb = p_vec.len() / 1024;
                                 let hub_count = hubs.len();
                                 cache.set_peering_png(Bytes::from(p_vec));
                                 cache.set_peering_hubs(hubs);
+                                cache.set_regional_backbone(regional);
                                 info!(
                                     "Refreshed map.kmcd.dev rasters (year {}: {} IP cities {} KB, {} peering cities {} KB, {} hubs)",
                                     year, count, kb, p_count, p_kb, hub_count

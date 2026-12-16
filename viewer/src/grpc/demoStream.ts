@@ -12,6 +12,7 @@ import {
   type CountryNetworkStatItem,
   type CriticalAnomalyItem,
   type PeeringHubItem,
+  type RegionalBackboneItem,
   type SnapshotBundle,
   type TelemetrySnapshot,
 } from './liveMapClient';
@@ -283,6 +284,15 @@ const DEMO_PEERING_HUBS: PeeringHubItem[] = [
   { city: 'Hong Kong', country: 'HK', region: 'Asia', lat: 22.3, lon: 114.2, capacityTbps: 76.5, memberCount: 180, facilityCount: 55 },
   { city: 'New Delhi', country: 'IN', region: 'Asia', lat: 28.6139, lon: 77.2089, capacityTbps: 16.5, memberCount: 142, facilityCount: 16 },
   { city: 'Sydney', country: 'AU', region: 'Oceania', lat: -33.8678, lon: 151.21, capacityTbps: 35.2, memberCount: 18, facilityCount: 15 },
+];
+
+const DEMO_REGIONAL_BACKBONE: RegionalBackboneItem[] = [
+  { region: 'Europe', peeringCapacityTbps: 2107.4, peeringMembers: 10536, facilityCount: 1871, submarineCables: 293, landingPoints: 552 },
+  { region: 'Asia', peeringCapacityTbps: 627.2, peeringMembers: 8016, facilityCount: 906, submarineCables: 236, landingPoints: 494 },
+  { region: 'North America', peeringCapacityTbps: 545.1, peeringMembers: 10542, facilityCount: 1600, submarineCables: 206, landingPoints: 488 },
+  { region: 'South America', peeringCapacityTbps: 412.9, peeringMembers: 5472, facilityCount: 541, submarineCables: 55, landingPoints: 130 },
+  { region: 'Africa', peeringCapacityTbps: 100.2, peeringMembers: 1915, facilityCount: 163, submarineCables: 82, landingPoints: 125 },
+  { region: 'Oceania', peeringCapacityTbps: 85.3, peeringMembers: 392, facilityCount: 149, submarineCables: 81, landingPoints: 143 },
 ];
 
 export class DemoStreamRunner {
@@ -630,6 +640,7 @@ export class DemoStreamRunner {
         ],
         countryNetworkStats: DEMO_COUNTRY_NETWORK_STATS,
         peeringHubs: DEMO_PEERING_HUBS,
+        regionalBackbone: DEMO_REGIONAL_BACKBONE,
         upstreamTransits: [
           { asn: 3356, asName: 'LEVEL3 / LUMEN', routeCount: 412_000, percentage: 18.4 },
           { asn: 174, asName: 'COGENT-174', routeCount: 368_000, percentage: 14.9 },

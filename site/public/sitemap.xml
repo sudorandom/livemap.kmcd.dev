@@ -15,12 +15,12 @@
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/internet-backbone.jpg</image:loc>
       <image:title>Internet Backbone &amp; IXPs</image:title>
-      <image:caption>Major regional peering hubs, cable capacity corridors, and top Tier-1 transit providers.</image:caption>
+      <image:caption>Regional public peering capacity, submarine cable interconnects, and major IXP hubs.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/regional-volatility.jpg</image:loc>
       <image:title>Regional Volatility</image:title>
-      <image:caption>Country-level routing churn paired with active Cloudflare Radar outage beacons.</image:caption>
+      <image:caption>Country-level routing churn highlighting the most volatile regions and major networks.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/rpki-security.jpg</image:loc>

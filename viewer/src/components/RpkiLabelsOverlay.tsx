@@ -1,7 +1,11 @@
 import { COUNTRY_CENTROIDS } from '../engine/countryCentroids';
 import type { CountryNetworkStatItem } from '../grpc/liveMapClient';
 import type { CameraState } from '../renderer/mollweide';
-import { CountryLabelsOverlay, type CountryLabelSpec } from './CountryLabelsOverlay';
+import {
+  CountryLabelsOverlay,
+  MAJOR_COUNTRY_CODES,
+  type CountryLabelSpec,
+} from './CountryLabelsOverlay';
 
 interface RpkiLabelsOverlayProps {
   countryStats: CountryNetworkStatItem[];
@@ -12,8 +16,9 @@ interface RpkiLabelsOverlayProps {
 }
 
 /**
- * Highlights the top 5 highest and bottom 5 lowest RPKI valid share countries
- * (among countries with >= 50 routed prefixes) on the RPKI Route Security lens.
+ * Highlights top highest and bottom lowest RPKI valid-share countries
+ * alongside major internet economies (US, JP, CN, IN, DE, FR, NL, BR, GB, AU)
+ * on the RPKI Route Security lens.
  */
 export function RpkiLabelsOverlay({
   countryStats,
@@ -24,30 +29,29 @@ export function RpkiLabelsOverlay({
 }: RpkiLabelsOverlayProps) {
   if (!visible || countryStats.length === 0) return null;
 
-  const eligible: { code: string; validPct: number }[] = [];
+  const byCode = new Map<string, { code: string; total: number; validPct: number }>();
   for (const c of countryStats) {
     const code = c.countryCode.toUpperCase();
     if (!COUNTRY_CENTROIDS[code]) continue;
     const total = c.rpkiValid + c.rpkiInvalid + c.rpkiNotFound;
-    if (total < 50) continue;
-    eligible.push({
+    if (total < 10) continue;
+    byCode.set(code, {
       code,
+      total,
       validPct: (c.rpkiValid / total) * 100,
     });
   }
 
+  const eligible = Array.from(byCode.values()).filter((c) => c.total >= 50);
   if (eligible.length === 0) return null;
 
-  const sortedDesc = [...eligible].sort((a, b) => b.validPct - a.validPct);
-  const topFive = sortedDesc.slice(0, 5);
-  const bottomFive = [...eligible]
-    .sort((a, b) => a.validPct - b.validPct)
-    .slice(0, 5);
+  const topLeaders = [...eligible].sort((a, b) => b.validPct - a.validPct).slice(0, 4);
+  const bottomLaggards = [...eligible].sort((a, b) => a.validPct - b.validPct).slice(0, 4);
 
   const items: CountryLabelSpec[] = [];
   const seen = new Set<string>();
 
-  for (const c of topFive) {
+  for (const c of topLeaders) {
     seen.add(c.code);
     items.push({
       code: c.code,
@@ -56,13 +60,25 @@ export function RpkiLabelsOverlay({
     });
   }
 
-  for (const c of bottomFive) {
+  for (const c of bottomLaggards) {
     if (seen.has(c.code)) continue;
     seen.add(c.code);
     items.push({
       code: c.code,
       subtitle: `${c.validPct.toFixed(1)}%`,
       tone: 'rose',
+    });
+  }
+
+  for (const code of MAJOR_COUNTRY_CODES) {
+    if (seen.has(code)) continue;
+    const stat = byCode.get(code);
+    if (!stat) continue;
+    seen.add(code);
+    items.push({
+      code,
+      subtitle: `${stat.validPct.toFixed(1)}%`,
+      tone: stat.validPct >= 60 ? 'emerald' : 'amber',
     });
   }
 
