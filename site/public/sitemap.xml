@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset
+  xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+  xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
+>
+  <url>
+    <loc>https://livemap.kmcd.dev/</loc>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/live-pulses.jpg</image:loc>
+      <image:title>Live BGP Pulses</image:title>
+      <image:caption>Real-time routing chatter, link flaps, and crimson route leaks over submarine cables.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/internet-backbone.jpg</image:loc>
+      <image:title>Internet Backbone &amp; IXPs</image:title>
+      <image:caption>Major regional peering hubs, cable capacity corridors, and top Tier-1 transit providers.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/regional-volatility.jpg</image:loc>
+      <image:title>Regional Volatility</image:title>
+      <image:caption>Country-level routing churn paired with active Cloudflare Radar outage beacons.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/rpki-security.jpg</image:loc>
+      <image:title>RPKI Route Security</image:title>
+      <image:caption>Global share of cryptographically signed IPv4 and IPv6 prefixes across each country.</image:caption>
+    </image:image>
+  </url>
+</urlset>

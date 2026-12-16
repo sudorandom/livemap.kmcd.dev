@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>livemap.kmcd.dev | Live Global BGP Map</title>
+    <meta
+      name="description"
+      content="Real-time 4K global BGP routing map streaming live internet updates, hijacks, route leaks, link flaps, and outages from RIPE RIS Live, RouteViews, and Cloudflare Radar."
+    />
+    <meta name="author" content="Kevin McDonald" />
+    <meta
+      name="keywords"
+      content="BGP, live internet map, global routing, RIPE RIS Live, RouteViews, Cloudflare Radar, RPKI, submarine cables, internet outages, route leaks, BGP hijacks"
+    />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta name="application-name" content="livemap.kmcd.dev" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#03060c" />
+    <link rel="canonical" href="https://livemap.kmcd.dev/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link
+      rel="alternate"
+      type="application/atom+xml"
+      title="livemap.kmcd.dev YouTube Streams"
+      href="https://www.youtube.com/feeds/videos.xml?channel_id=UCA9eO4Gt-Ua6lAEGzWQHQFA"
+    />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="livemap.kmcd.dev" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://livemap.kmcd.dev/" />
+    <meta property="og:title" content="livemap.kmcd.dev | Live Global BGP Map" />
+    <meta
+      property="og:description"
+      content="Watch global internet routing updates, BGP hijacks, route leaks, link flaps, and verified outages unfold live in 4K."
+    />
+    <meta property="og:image" content="https://livemap.kmcd.dev/screenshots/live-pulses.jpg" />
+    <meta
+      property="og:image:secure_url"
+      content="https://livemap.kmcd.dev/screenshots/live-pulses.jpg"
+    />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1920" />
+    <meta property="og:image:height" content="1080" />
+    <meta
+      property="og:image:alt"
+      content="Real-time 4K global BGP routing map showing live routing pulses, submarine cables, and outage alerts."
+    />
+
+    <!-- Twitter / X -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:url" content="https://livemap.kmcd.dev/" />
+    <meta name="twitter:title" content="livemap.kmcd.dev | Live Global BGP Map" />
+    <meta
+      name="twitter:description"
+      content="Watch global internet routing updates, BGP hijacks, route leaks, link flaps, and verified outages unfold live in 4K."
+    />
+    <meta name="twitter:image" content="https://livemap.kmcd.dev/screenshots/live-pulses.jpg" />
+    <meta
+      name="twitter:image:alt"
+      content="Real-time 4K global BGP routing map showing live routing pulses, submarine cables, and outage alerts."
+    />
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Person",
+            "@id": "https://livemap.kmcd.dev/#author",
+            "name": "Kevin McDonald",
+            "url": "https://kmcd.dev/",
+            "sameAs": [
+              "https://kmcd.dev/",
+              "https://github.com/sudorandom",
+              "https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA"
+            ]
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://livemap.kmcd.dev/#website",
+            "url": "https://livemap.kmcd.dev/",
+            "name": "livemap.kmcd.dev",
+            "alternateName": "Live Global BGP Map",
+            "description": "Real-time 4K global BGP routing map streaming live updates from RIPE RIS Live, RouteViews, and Cloudflare Radar.",
+            "inLanguage": "en-US",
+            "publisher": {
+              "@id": "https://livemap.kmcd.dev/#author"
+            }
+          },
+          {
+            "@type": "WebPage",
+            "@id": "https://livemap.kmcd.dev/#webpage",
+            "url": "https://livemap.kmcd.dev/",
+            "name": "livemap.kmcd.dev | Live Global BGP Map",
+            "description": "Watch global internet routing updates, BGP hijacks, route leaks, link flaps, and verified outages unfold live in 4K.",
+            "inLanguage": "en-US",
+            "isPartOf": {
+              "@id": "https://livemap.kmcd.dev/#website"
+            },
+            "author": {
+              "@id": "https://livemap.kmcd.dev/#author"
+            },
+            "primaryImageOfPage": {
+              "@type": "ImageObject",
+              "url": "https://livemap.kmcd.dev/screenshots/live-pulses.jpg",
+              "width": 1920,
+              "height": 1080,
+              "caption": "Real-time global BGP routing map showing live routing chatter, link flaps, route leaks, and submarine cables."
+            },
+            "about": [
+              "Border Gateway Protocol (BGP)",
+              "Internet routing",
+              "Submarine communications cables",
+              "RPKI route security",
+              "Internet outages"
+            ],
+            "relatedLink": [
+              "https://bgp.kmcd.dev/",
+              "https://map.kmcd.dev/",
+              "https://kmcd.dev/posts/live-internet-map/",
+              "https://github.com/sudorandom/livemap.kmcd.dev"
+            ]
+          },
+          {
+            "@type": "ImageGallery",
+            "@id": "https://livemap.kmcd.dev/#captures",
+            "name": "Global BGP Map Views and 4K Captures",
+            "url": "https://livemap.kmcd.dev/#captures-heading",
+            "isPartOf": {
+              "@id": "https://livemap.kmcd.dev/#webpage"
+            },
+            "associatedMedia": [
+              {
+                "@type": "ImageObject",
+                "name": "Live BGP Pulses",
+                "contentUrl": "https://livemap.kmcd.dev/screenshots/live-pulses.jpg",
+                "width": 1920,
+                "height": 1080,
+                "description": "Real-time routing chatter, link flaps, and crimson route leaks over submarine cables."
+              },
+              {
+                "@type": "ImageObject",
+                "name": "Internet Backbone & IXPs",
+                "contentUrl": "https://livemap.kmcd.dev/screenshots/internet-backbone.jpg",
+                "width": 1920,
+                "height": 1080,
+                "description": "Major regional peering hubs, cable capacity corridors, and top Tier-1 transit providers."
+              },
+              {
+                "@type": "ImageObject",
+                "name": "Regional Volatility",
+                "contentUrl": "https://livemap.kmcd.dev/screenshots/regional-volatility.jpg",
+                "width": 1920,
+                "height": 1080,
+                "description": "Country-level routing churn paired with active Cloudflare Radar outage beacons."
+              },
+              {
+                "@type": "ImageObject",
+                "name": "RPKI Route Security",
+                "contentUrl": "https://livemap.kmcd.dev/screenshots/rpki-security.jpg",
+                "width": 1920,
+                "height": 1080,
+                "description": "Global share of cryptographically signed IPv4 and IPv6 prefixes across each country."
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <a href="/" class="brand-link">
+            <span id="status-dot" class="status-dot is-checking" aria-hidden="true"></span>
+            <span class="brand-name">livemap.kmcd.dev</span>
+          </a>
+          <span id="status-pill" class="status-pill is-checking" role="status" aria-live="polite">
+            CHECKING
+          </span>
+        </div>
+
+        <nav class="top-nav" aria-label="Primary links">
+          <a
+            id="youtube-channel-link"
+            href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="nav-link nav-link-primary"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+            <span>YouTube</span>
+          </a>
+          <a href="https://bgp.kmcd.dev/" target="_blank" rel="noopener noreferrer" class="nav-link">
+            BGP Guide
+          </a>
+          <a href="https://map.kmcd.dev/" target="_blank" rel="noopener noreferrer" class="nav-link">
+            Cables &amp; IXPs
+          </a>
+          <a
+            href="https://github.com/sudorandom/livemap.kmcd.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="nav-link"
+          >
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div id="live-alert-banner" class="live-banner" hidden>
+        <div class="live-banner-copy">
+          <span class="status-dot is-live" aria-hidden="true"></span>
+          <span>The live 4K broadcast just went on air.</span>
+        </div>
+        <button id="switch-to-live-btn" type="button" class="btn btn-live">
+          Switch to Live Stream
+        </button>
+      </div>
+
+      <section class="stage-section" aria-label="Broadcast viewer">
+        <div id="stage-frame" class="stage-frame hud-panel">
+          <div id="stage-media" class="stage-media">
+            <img
+              src="/screenshots/live-pulses.jpg"
+              alt="Live global BGP map showing active routing pulses and submarine cables"
+              class="stage-poster"
+            />
+            <div class="stage-overlay">
+              <div class="stage-overlay-inner">
+                <div class="stage-overlay-text">
+                  <h1 class="stage-heading">Real-Time Global BGP Map</h1>
+                  <p id="stage-overlay-copy" class="stage-copy">
+                    Checking live stream status on YouTube.
+                  </p>
+                </div>
+                <div id="stage-overlay-actions" class="stage-actions">
+                  <a
+                    href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA/live"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn btn-primary"
+                  >
+                    Open on YouTube
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-bar">
+          <div class="stage-meta">
+            <span id="stage-mode-tag" class="mono-tag">4K STREAM</span>
+            <p id="stage-caption" class="stage-caption">
+              Global BGP updates from RIPE RIS Live, RouteViews, and Cloudflare Radar.
+            </p>
+          </div>
+          <div id="stage-bar-actions" class="stage-bar-actions">
+            <a
+              id="stage-watch-link"
+              href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA/live"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="bar-link"
+            >
+              Open in YouTube
+              <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 17L17 7" />
+                <path d="M7 7h10v10" />
+              </svg>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section id="recordings-section" class="content-section" aria-labelledby="recordings-heading">
+        <div class="section-head">
+          <h2 id="recordings-heading" class="section-title">Recent Broadcasts</h2>
+          <a
+            href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA/streams"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="section-link"
+          >
+            All past streams on YouTube
+          </a>
+        </div>
+        <div id="recordings-grid" class="media-grid">
+          <div class="media-skeleton" aria-hidden="true"></div>
+          <div class="media-skeleton" aria-hidden="true"></div>
+          <div class="media-skeleton" aria-hidden="true"></div>
+        </div>
+        <p id="recordings-empty" class="section-empty" hidden>
+          Past recordings could not be loaded right now. Browse archived streams directly on the
+          <a
+            href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA/streams"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-link"
+          >
+            YouTube channel
+          </a>.
+        </p>
+      </section>
+
+      <section class="content-section" aria-labelledby="screenshots-heading">
+        <div class="section-head">
+          <h2 id="screenshots-heading" class="section-title">Map Views &amp; Captures</h2>
+          <p class="section-note">Select any frame to inspect it full-size in the viewer above.</p>
+        </div>
+        <div id="screenshots-grid" class="media-grid media-grid-4"></div>
+      </section>
+
+      <section class="content-section" aria-labelledby="legend-heading">
+        <div class="section-head">
+          <h2 id="legend-heading" class="section-title">Reading the Map</h2>
+          <p class="section-note">
+            Pulses classify live BGP announcements and withdrawals as routers redraw paths worldwide.
+          </p>
+        </div>
+
+        <div class="legend-strip hud-panel">
+          <div class="legend-item">
+            <div class="legend-label-row">
+              <svg class="legend-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                <polygon points="9,1.5 16.5,9 9,16.5 1.5,9" fill="none" stroke="#ff475c" stroke-width="1.8" />
+                <circle cx="9" cy="9" r="2.2" fill="#ff475c" />
+              </svg>
+              <span class="legend-name is-critical">Critical Events</span>
+            </div>
+            <p class="legend-desc">
+              Possible BGP hijacks, route leaks, bogons, and sustained prefix outages.
+            </p>
+          </div>
+
+          <div class="legend-item">
+            <div class="legend-label-row">
+              <svg class="legend-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                <circle cx="9" cy="9" r="6.5" fill="none" stroke="#ffa033" stroke-width="1.8" />
+                <circle cx="9" cy="9" r="2.2" fill="#ffa033" />
+              </svg>
+              <span class="legend-name is-flap">Link Flaps</span>
+            </div>
+            <p class="legend-desc">
+              Prefixes bouncing up and down from bad configs or unstable links.
+            </p>
+          </div>
+
+          <div class="legend-item">
+            <div class="legend-label-row">
+              <svg class="legend-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                <polygon points="9,2.2 16,14.8 2,14.8" fill="none" stroke="#c285ff" stroke-width="1.7" />
+                <circle cx="9" cy="10.8" r="1.8" fill="#c285ff" />
+              </svg>
+              <span class="legend-name is-hunting">Path Hunting &amp; DDoS</span>
+            </div>
+            <p class="legend-desc">
+              Routers testing backup paths after a drop, or steering traffic to scrubbing centers.
+            </p>
+          </div>
+
+          <div class="legend-item">
+            <div class="legend-label-row">
+              <svg class="legend-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                <circle cx="9" cy="9" r="6.2" fill="none" stroke="#5fd4ff" stroke-width="1.5" opacity="0.85" />
+                <circle cx="9" cy="9" r="2" fill="#5fd4ff" />
+              </svg>
+              <span class="legend-name is-discovery">Normal Chatter</span>
+            </div>
+            <p class="legend-desc">
+              Routine routing table discovery and neighbor updates across 80,000+ networks.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <p class="footer-credit">
+          Telemetry from RIPE NCC RIS Live, RouteViews, Cloudflare Radar, and map.kmcd.dev.
+        </p>
+        <div class="footer-links">
+          <a href="https://bgp.kmcd.dev/" target="_blank" rel="noopener noreferrer">bgp.kmcd.dev</a>
+          <a href="https://map.kmcd.dev/" target="_blank" rel="noopener noreferrer">map.kmcd.dev</a>
+          <a href="https://kmcd.dev/posts/live-internet-map/" target="_blank" rel="noopener noreferrer">Writeup</a>
+          <a href="https://github.com/sudorandom/livemap.kmcd.dev" target="_blank" rel="noopener noreferrer">Source</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
