@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
+import { Ipv6LabelsOverlay } from './components/Ipv6LabelsOverlay';
 import { PeeringHubsOverlay } from './components/PeeringHubsOverlay';
+import { RpkiLabelsOverlay } from './components/RpkiLabelsOverlay';
+import { SnapshotView, type SnapshotConfig } from './components/SnapshotView';
+import { TimelapseView, type TimelapseConfig } from './components/TimelapseView';
+import { VolatilityLabelsOverlay } from './components/VolatilityLabelsOverlay';
 import { buildChoroplethPalette, type MapLens } from './engine/choropleth';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import { DemoStreamRunner } from './grpc/demoStream';
@@ -26,6 +31,8 @@ interface ViewerConfig {
   hudBlur: boolean;
   initialLensOverride: MapLens | 'auto';
   pinnedFromUrl: boolean;
+  snapshot: SnapshotConfig | null;
+  timelapse: TimelapseConfig | null;
 }
 
 function readConfigFromUrl(): ViewerConfig {
@@ -38,7 +45,7 @@ function readConfigFromUrl(): ViewerConfig {
   const parseBool = (key: string, fallback = false): boolean => {
     const v = params.get(key);
     if (v === null) return fallback;
-    return v === '1' || v === 'true' || v === 'yes';
+    return v === '' || v === '1' || v === 'true' || v === 'yes';
   };
 
   const smoothingRaw = Number.parseFloat(params.get('smoothing') ?? '');
@@ -64,24 +71,81 @@ function readConfigFromUrl(): ViewerConfig {
       ? lensRaw
       : 'auto';
   const pinnedFromUrl = params.has('slide') || params.has('lens');
+  const endpoint = params.get('endpoint') || envEndpoint;
+  const solar = parseBool('solar', true);
+  const cities = parseBool('cities', true);
+
+  const modeRaw = (params.get('mode') || '').toLowerCase();
+  let snapshot: SnapshotConfig | null = null;
+  let timelapse: TimelapseConfig | null = null;
+  if (modeRaw === 'timelapse' || modeRaw === 'replay') {
+    const hoursRaw = Number.parseFloat(params.get('hours') ?? '');
+    const hours = Number.isFinite(hoursRaw) && hoursRaw > 0 && hoursRaw <= 72 ? hoursRaw : 24;
+    const bucketRaw = Number.parseInt(params.get('bucket') ?? params.get('window') ?? '', 10);
+    const bucketSeconds =
+      Number.isFinite(bucketRaw) && bucketRaw >= 60 && bucketRaw <= 3600 ? bucketRaw : 300;
+    const speedRaw = Number.parseFloat(params.get('speed') ?? params.get('fps') ?? '');
+    const framesPerSecond =
+      Number.isFinite(speedRaw) && speedRaw >= 0.5 && speedRaw <= 60 ? speedRaw : 6;
+    timelapse = {
+      endpoint,
+      demo: isDemo,
+      hours,
+      bucketSeconds,
+      framesPerSecond,
+      loop: parseBool('loop', true),
+      autoplay: parseBool('autoplay', true),
+      solar,
+      cities,
+    };
+  } else if (modeRaw === 'snapshot' || parseBool('snapshot', false)) {
+    const winRaw = Number.parseInt(params.get('window') ?? '', 10);
+    const windowSeconds =
+      Number.isFinite(winRaw) && winRaw >= 10 && winRaw <= 300 ? winRaw : 300;
+    const refreshRaw = Number.parseInt(params.get('refresh') ?? '', 10);
+    const refreshSeconds =
+      Number.isFinite(refreshRaw) && refreshRaw >= 10 ? refreshRaw : 0;
+    snapshot = {
+      endpoint,
+      demo: isDemo,
+      windowSeconds,
+      solar,
+      cities,
+      download: parseBool('download', false),
+      refreshSeconds,
+      solarTimeIso: params.get('time'),
+    };
+  }
 
   return {
-    endpoint: params.get('endpoint') || envEndpoint,
+    endpoint,
     demo: isDemo,
     hideUi: parseBool('hideUi', false),
     minimalUi: parseBool('minimalUi', false),
-    solar: parseBool('solar', true),
-    cities: parseBool('cities', true),
+    solar,
+    cities,
     smoothingSec,
     targetFps,
     hudBlur: parseBool('blur', false),
     initialLensOverride,
     pinnedFromUrl,
+    snapshot,
+    timelapse,
   };
 }
 
 export function App() {
   const initialConfig = useMemo(() => readConfigFromUrl(), []);
+  if (initialConfig.timelapse) {
+    return <TimelapseView config={initialConfig.timelapse} />;
+  }
+  if (initialConfig.snapshot) {
+    return <SnapshotView config={initialConfig.snapshot} />;
+  }
+  return <BroadcastApp initialConfig={initialConfig} />;
+}
+
+function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGLMapRenderer | null>(null);
@@ -408,7 +472,7 @@ export function App() {
       <canvas ref={canvasRef} className="block w-full h-full" />
 
       {/* Active Cloudflare Radar Outages & Live BGP Alert Map Beacons */}
-      {!hideUi && !isBackboneLens && (
+      {!hideUi && effectiveMapLens === 'live' && (
         <CloudflareOutageOverlay
           outages={telemetry.cloudflareOutages}
           anomalies={telemetry.anomalies}
@@ -424,6 +488,39 @@ export function App() {
         <PeeringHubsOverlay
           hubs={telemetry.peeringHubs}
           visible={isBackboneLens}
+          camera={GLOBAL_CAMERA}
+          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+          aspect={aspect}
+        />
+      )}
+
+      {/* IPv6 Adoption Country Callouts (IPv6 Adoption lens) */}
+      {!hideUi && (
+        <Ipv6LabelsOverlay
+          countryStats={telemetry.countryNetworkStats}
+          visible={effectiveMapLens === 'ipv6'}
+          camera={GLOBAL_CAMERA}
+          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+          aspect={aspect}
+        />
+      )}
+
+      {/* RPKI Route Security Top & Bottom Country Callouts (RPKI lens) */}
+      {!hideUi && (
+        <RpkiLabelsOverlay
+          countryStats={telemetry.countryNetworkStats}
+          visible={effectiveMapLens === 'rpki'}
+          camera={GLOBAL_CAMERA}
+          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+          aspect={aspect}
+        />
+      )}
+
+      {/* Regional Volatility Country Callouts (Volatility lens) */}
+      {!hideUi && (
+        <VolatilityLabelsOverlay
+          volatileCountries={telemetry.volatileCountries}
+          visible={effectiveMapLens === 'volatility'}
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}

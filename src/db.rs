@@ -1,11 +1,13 @@
 use crate::classifier::ClassificationType;
-use crate::livemap_proto::Alert;
-use buffa::Message;
+use crate::livemap_proto::{ActivityFrame, AggregatedEvent, Alert, GeoData as ProtoGeoData};
+use buffa::{Message, MessageField};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use ipnet::IpNet;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::params;
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -132,7 +134,11 @@ impl Db {
                      data BLOB
                  );
                  CREATE INDEX IF NOT EXISTS idx_recent_alerts_ts ON recent_alerts(timestamp);
-                 CREATE INDEX IF NOT EXISTS idx_recent_alerts_score ON recent_alerts(classification, anomaly_score);"
+                 CREATE INDEX IF NOT EXISTS idx_recent_alerts_score ON recent_alerts(classification, anomaly_score);
+                 CREATE TABLE IF NOT EXISTS activity_history (
+                     ts INTEGER PRIMARY KEY,
+                     data BLOB NOT NULL
+                 );"
             );
 
             log::info!("Db::new: Schema batch complete. Running ALTER TABLE migrations...");
@@ -1003,8 +1009,172 @@ impl Db {
                 "DELETE FROM asn_flap_streaks WHERE last_flap_ts < ?1",
                 [day_ago],
             );
+            let three_days_ago = now - 72 * 3600;
+            let _ = conn.execute(
+                "DELETE FROM activity_history WHERE ts < ?1",
+                [three_days_ago],
+            );
         }
         self.checkpoint_truncate();
+    }
+
+    pub fn record_activity_frame(&self, frame: &ActivityFrame) {
+        let raw = frame.encode_to_vec();
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        if encoder.write_all(&raw).is_err() {
+            return;
+        }
+        let Ok(compressed) = encoder.finish() else {
+            return;
+        };
+        if let Ok(conn) = self.pool.get() {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO activity_history (ts, data) VALUES (?1, ?2)",
+                params![frame.timestamp, compressed],
+            );
+        }
+    }
+
+    pub fn get_activity_history(
+        &self,
+        start_ts: i64,
+        end_ts: i64,
+        bucket_seconds: u32,
+    ) -> Vec<ActivityFrame> {
+        let bucket = bucket_seconds.clamp(60, 3600) as i64;
+        let mut raw_frames: Vec<ActivityFrame> = Vec::new();
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare(
+                "SELECT data FROM activity_history WHERE ts >= ?1 AND ts <= ?2 ORDER BY ts ASC LIMIT 4320",
+            )
+            && let Ok(mut rows) = stmt.query(params![start_ts, end_ts])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                let Ok(blob) = row.get::<_, Vec<u8>>(0) else {
+                    continue;
+                };
+                let mut decoder = GzDecoder::new(blob.as_slice());
+                let mut buf = Vec::new();
+                if decoder.read_to_end(&mut buf).is_err() {
+                    continue;
+                }
+                if let Ok(frame) = ActivityFrame::decode_from_slice(&buf) {
+                    raw_frames.push(frame);
+                }
+            }
+        }
+
+        if bucket <= 60 {
+            if raw_frames.len() > 1440 {
+                let start = raw_frames.len() - 1440;
+                return raw_frames.split_off(start);
+            }
+            return raw_frames;
+        }
+
+        // Merge consecutive 1-minute frames into bucket_seconds windows on the fly
+        let mut merged: Vec<ActivityFrame> = Vec::new();
+        let mut cur_bucket_id: Option<i64> = None;
+        let mut cur_ts: i64 = 0;
+        let mut cur_events: HashMap<(i32, i32, i32), u32> = HashMap::new();
+        let mut cur_alerts: HashMap<String, Alert> = HashMap::new();
+        let mut cur_outages: HashMap<String, crate::livemap_proto::CloudflareOutage> =
+            HashMap::new();
+
+        let flush = |merged: &mut Vec<ActivityFrame>,
+                     ts: i64,
+                     bucket_secs: u32,
+                     events_map: &mut HashMap<(i32, i32, i32), u32>,
+                     alerts_map: &mut HashMap<String, Alert>,
+                     outages_map: &mut HashMap<String, crate::livemap_proto::CloudflareOutage>| {
+            let events = events_map
+                .drain()
+                .map(|((lat_h, lon_h, class_i32), count)| AggregatedEvent {
+                    geo: MessageField::some(ProtoGeoData {
+                        lat: lat_h as f32 * 0.5,
+                        lon: lon_h as f32 * 0.5,
+                        ..Default::default()
+                    }),
+                    classification: buffa::EnumValue::from(class_i32),
+                    count,
+                    ..Default::default()
+                })
+                .collect();
+            merged.push(ActivityFrame {
+                timestamp: ts,
+                window_seconds: bucket_secs,
+                events,
+                alerts: alerts_map.drain().map(|(_, a)| a).collect(),
+                cloudflare_outages: outages_map.drain().map(|(_, o)| o).collect(),
+                ..Default::default()
+            });
+        };
+
+        for frame in raw_frames {
+            let bid = frame.timestamp.div_euclid(bucket);
+            if let Some(prev_bid) = cur_bucket_id
+                && prev_bid != bid
+            {
+                flush(
+                    &mut merged,
+                    cur_ts,
+                    bucket as u32,
+                    &mut cur_events,
+                    &mut cur_alerts,
+                    &mut cur_outages,
+                );
+            }
+            cur_bucket_id = Some(bid);
+            cur_ts = frame.timestamp;
+
+            for ev in frame.events {
+                if ev.count == 0 {
+                    continue;
+                }
+                let Some(geo) = ev.geo.as_option() else {
+                    continue;
+                };
+                let lat_h = (geo.lat * 2.0).round() as i32;
+                let lon_h = (geo.lon * 2.0).round() as i32;
+                let key = (lat_h, lon_h, ev.classification.to_i32());
+                let entry = cur_events.entry(key).or_insert(0);
+                *entry = entry.saturating_add(ev.count);
+            }
+            for alert in frame.alerts {
+                let key = format!(
+                    "{}:{}:{}:{}:{}",
+                    alert.alert_type.to_i32(),
+                    alert.classification.to_i32(),
+                    alert.asn,
+                    alert.country,
+                    alert.organization
+                );
+                cur_alerts
+                    .entry(key)
+                    .and_modify(|existing| {
+                        if alert.anomaly_score > existing.anomaly_score {
+                            *existing = alert.clone();
+                        }
+                    })
+                    .or_insert(alert);
+            }
+            for outage in frame.cloudflare_outages {
+                cur_outages.insert(outage.id.clone(), outage);
+            }
+        }
+
+        if cur_bucket_id.is_some() {
+            flush(
+                &mut merged,
+                cur_ts,
+                bucket as u32,
+                &mut cur_events,
+                &mut cur_alerts,
+                &mut cur_outages,
+            );
+        }
+
+        merged
     }
 
     pub fn checkpoint_truncate(&self) {
@@ -1300,5 +1470,53 @@ mod tests {
         assert_eq!(s3.flappiest_networks[0].leader_since, t2 + 250);
         assert_eq!(s3.flappiest_networks[1].asn, 100);
         assert_eq!(s3.flappiest_networks[1].leader_since, 0);
+    }
+
+    #[tokio::test]
+    async fn test_activity_history_record_and_merge() {
+        use crate::livemap_proto::{Classification as ProtoClass, CloudflareOutage};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let db = Db::new(path.to_str().unwrap(), None);
+
+        let make_frame = |ts: i64, count: u32, outage_id: &str| ActivityFrame {
+            timestamp: ts,
+            window_seconds: 60,
+            events: vec![AggregatedEvent {
+                geo: MessageField::some(ProtoGeoData {
+                    lat: 40.5,
+                    lon: -74.0,
+                    ..Default::default()
+                }),
+                classification: ProtoClass::Discovery.into(),
+                count,
+                ..Default::default()
+            }],
+            alerts: Vec::new(),
+            cloudflare_outages: vec![CloudflareOutage {
+                id: outage_id.to_string(),
+                ongoing: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // Two frames in the same 5-minute bucket (t=300, t=360) and one in the next (t=600)
+        db.record_activity_frame(&make_frame(300, 15, "cf-1"));
+        db.record_activity_frame(&make_frame(360, 25, "cf-1"));
+        db.record_activity_frame(&make_frame(600, 10, "cf-2"));
+
+        // 1-minute resolution returns all 3 frames
+        let raw = db.get_activity_history(0, 1000, 60);
+        assert_eq!(raw.len(), 3);
+
+        // 5-minute bucket merges t=300+360 -> count 40, dedups cf-1, and keeps t=600 separate
+        let merged = db.get_activity_history(0, 1000, 300);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].events[0].count, 40);
+        assert_eq!(merged[0].cloudflare_outages.len(), 1);
+        assert_eq!(merged[1].events[0].count, 10);
     }
 }

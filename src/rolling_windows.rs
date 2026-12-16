@@ -241,3 +241,81 @@ pub struct AggregationKey {
     pub lon_q: i32,
     pub classification: ClassificationType,
 }
+
+const ACTIVITY_BUCKET_SECS: i64 = 10;
+const ACTIVITY_RING_SLOTS: usize = 32; // Covers up to 310s of 10-second buckets
+pub const ACTIVITY_DEFAULT_WINDOW_SECS: u32 = 300;
+pub const ACTIVITY_MIN_WINDOW_SECS: u32 = 10;
+pub const ACTIVITY_MAX_WINDOW_SECS: u32 = 300;
+
+#[derive(Default, Clone)]
+struct ActivityBucket {
+    bucket_id: i64,
+    counts: HashMap<AggregationKey, u32>,
+}
+
+/// Lightweight 10-second bucketed ring buffer for rolling 1m-5m spatial BGP activity aggregates.
+pub struct RollingActivityRing {
+    buckets: Vec<ActivityBucket>,
+}
+
+impl Default for RollingActivityRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RollingActivityRing {
+    pub fn new() -> Self {
+        Self {
+            buckets: vec![ActivityBucket::default(); ACTIVITY_RING_SLOTS],
+        }
+    }
+
+    pub fn record_batch(&mut self, now_sec: i64, batch: &HashMap<AggregationKey, u32>) {
+        if batch.is_empty() {
+            return;
+        }
+        let bucket_id = now_sec.div_euclid(ACTIVITY_BUCKET_SECS);
+        let idx = (bucket_id as usize) & (ACTIVITY_RING_SLOTS - 1);
+        let slot = &mut self.buckets[idx];
+        if slot.bucket_id != bucket_id {
+            slot.counts.clear();
+            slot.bucket_id = bucket_id;
+        }
+        for (key, &count) in batch {
+            if count == 0 || (key.lat_q == 0 && key.lon_q == 0) {
+                continue;
+            }
+            let entry = slot.counts.entry(key.clone()).or_insert(0);
+            *entry = entry.saturating_add(count);
+        }
+    }
+
+    pub fn snapshot(
+        &self,
+        now_sec: i64,
+        requested_window_secs: u32,
+    ) -> (u32, Vec<(AggregationKey, u32)>) {
+        let window_secs = if requested_window_secs == 0 {
+            ACTIVITY_DEFAULT_WINDOW_SECS
+        } else {
+            requested_window_secs.clamp(ACTIVITY_MIN_WINDOW_SECS, ACTIVITY_MAX_WINDOW_SECS)
+        };
+        let current_bucket = now_sec.div_euclid(ACTIVITY_BUCKET_SECS);
+        let min_bucket = (now_sec - window_secs as i64).div_euclid(ACTIVITY_BUCKET_SECS);
+
+        let mut merged: HashMap<AggregationKey, u32> = HashMap::new();
+        for slot in &self.buckets {
+            if slot.bucket_id == 0 || slot.bucket_id < min_bucket || slot.bucket_id > current_bucket
+            {
+                continue;
+            }
+            for (key, &count) in &slot.counts {
+                let entry = merged.entry(key.clone()).or_insert(0);
+                *entry = entry.saturating_add(count);
+            }
+        }
+        (window_secs, merged.into_iter().collect())
+    }
+}

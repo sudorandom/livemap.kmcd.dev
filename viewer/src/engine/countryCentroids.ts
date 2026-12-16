@@ -58,6 +58,7 @@ export function geoToViewportPercent(
   camera: CameraState,
   mapScale: number,
   aspect: number,
+  yOffset = 0.13,
 ): { xPct: number; yPct: number } | null {
   const { mx, my } = projectMollweide(lat, lon);
   const halfH = 1 / mapScale;
@@ -67,9 +68,9 @@ export function geoToViewportPercent(
   const camRelY = (my - camera.cy) * camera.zoom;
 
   const ndcX = camRelX / halfW;
-  const ndcY = camRelY / halfH + 0.13; // Matches MAP_FRAG 0.565 vertical map center
+  const ndcY = camRelY / halfH + yOffset;
 
-  if (ndcX < -0.96 || ndcX > 0.96 || ndcY < -0.92 || ndcY > 0.94) {
+  if (ndcX < -0.96 || ndcX > 0.96 || ndcY < -0.96 || ndcY > 0.96) {
     return null;
   }
 

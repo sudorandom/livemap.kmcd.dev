@@ -7,12 +7,15 @@ import {
 } from '../grpc/liveMapClient';
 import type { CameraState } from '../renderer/mollweide';
 
-interface MapAlertsOverlayProps {
+export interface MapAlertsOverlayProps {
   outages: CloudflareOutageItem[];
   anomalies: CriticalAnomalyItem[];
   camera: CameraState;
   mapScale: number;
   aspect: number;
+  yOffset?: number;
+  fullFrame?: boolean;
+  staticPins?: boolean;
   showAllAlerts?: boolean;
 }
 
@@ -61,7 +64,7 @@ interface RawMarker {
   yPct: number;
 }
 
-interface PlacedMarker extends RawMarker {
+export interface PlacedMarker extends RawMarker {
   snug: SnugPlacement | null;
   labelX: number | null;
   labelY: number | null;
@@ -151,18 +154,16 @@ function makeCenteredBox(cx: number, cy: number, w: number, h: number): Box {
   };
 }
 
-/**
- * Projects ongoing Cloudflare Radar outages (red) and active live BGP alerts (amber)
- * onto the Mollweide map with snug dot-anchored placement and multi-ring collision avoidance.
- */
-export function CloudflareOutageOverlay({
+export function computePlacedAlerts({
   outages,
   anomalies,
   camera,
   mapScale,
   aspect,
+  yOffset = 0.13,
+  fullFrame = false,
   showAllAlerts = false,
-}: MapAlertsOverlayProps) {
+}: Omit<MapAlertsOverlayProps, 'staticPins'>): PlacedMarker[] {
   const maxMarkers = showAllAlerts ? Number.POSITIVE_INFINITY : 5;
   const rawMarkers: RawMarker[] = [];
 
@@ -201,7 +202,7 @@ export function CloudflareOutageOverlay({
     }
 
     if (seenCfKeys.has(dedupKey)) continue;
-    const pos = geoToViewportPercent(lat, lon, camera, mapScale, aspect);
+    const pos = geoToViewportPercent(lat, lon, camera, mapScale, aspect, yOffset);
     if (!pos) continue;
     seenCfKeys.add(dedupKey);
     rawMarkers.push({
@@ -222,7 +223,7 @@ export function CloudflareOutageOverlay({
     const title = a.shortLabel || a.detailValue;
     const dedupKey = `${Math.round(a.lat * 2)},${Math.round(a.lon * 2)}:${title}:${a.typeLabel}`;
     if (seenBgpKeys.has(dedupKey)) continue;
-    const pos = geoToViewportPercent(a.lat, a.lon, camera, mapScale, aspect);
+    const pos = geoToViewportPercent(a.lat, a.lon, camera, mapScale, aspect, yOffset);
     if (!pos) continue;
     seenBgpKeys.add(dedupKey);
     rawMarkers.push({
@@ -235,13 +236,15 @@ export function CloudflareOutageOverlay({
     });
   }
 
-  if (rawMarkers.length === 0) return null;
+  if (rawMarkers.length === 0) return [];
 
   // Reserve HUD zones and marker dots separately so a marker never collides with its own dot
-  const occupiedLabelBoxes: Box[] = [
-    // Top-left broadcast badge
-    { left: 0, right: 27, top: 0, bottom: 7.5 },
-  ];
+  const occupiedLabelBoxes: Box[] = fullFrame
+    ? []
+    : [
+        // Top-left broadcast badge
+        { left: 0, right: 27, top: 0, bottom: 7.5 },
+      ];
   const dotBoxes: { ownerId: string; box: Box }[] = rawMarkers.map((m) => ({
     ownerId: m.id,
     box: {
@@ -280,8 +283,10 @@ export function CloudflareOutageOverlay({
       },
     ];
 
+    const topMin = fullFrame ? 2.0 : 7.2;
+    const bottomMax = fullFrame ? 97.5 : 75.5;
     const fitsCleanly = (box: Box): boolean => {
-      if (box.left < 1.5 || box.right > 98.5 || box.top < 7.2 || box.bottom > 75.5) {
+      if (box.left < 1.5 || box.right > 98.5 || box.top < topMin || box.bottom > bottomMax) {
         return false;
       }
       const hitsLabel = occupiedLabelBoxes.some((b) => boxesOverlap(box, b, 0.35, 0.3));
@@ -349,6 +354,35 @@ export function CloudflareOutageOverlay({
       needsLeader: false,
     };
   });
+  return placed;
+}
+
+/**
+ * Projects ongoing Cloudflare Radar outages (red) and active live BGP alerts (amber)
+ * onto the Mollweide map with snug dot-anchored placement and multi-ring collision avoidance.
+ */
+export function CloudflareOutageOverlay({
+  outages,
+  anomalies,
+  camera,
+  mapScale,
+  aspect,
+  yOffset = 0.13,
+  fullFrame = false,
+  staticPins = false,
+  showAllAlerts = false,
+}: MapAlertsOverlayProps) {
+  const placed = computePlacedAlerts({
+    outages,
+    anomalies,
+    camera,
+    mapScale,
+    aspect,
+    yOffset,
+    fullFrame,
+    showAllAlerts,
+  });
+  if (placed.length === 0) return null;
 
   const hasLeaders = placed.some((m) => m.needsLeader && m.labelX !== null && m.labelY !== null);
 
@@ -396,10 +430,17 @@ export function CloudflareOutageOverlay({
             style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
           >
             <div className="relative flex items-center justify-center">
-              <span
-                className="absolute w-[1.5rem] h-[1.5rem] rounded-full border animate-ping"
-                style={{ borderColor: ringBorder, animationDuration: '1.9s' }}
-              />
+              {staticPins ? (
+                <span
+                  className="absolute w-[1.15rem] h-[1.15rem] rounded-full border opacity-65"
+                  style={{ borderColor: ringBorder }}
+                />
+              ) : (
+                <span
+                  className="absolute w-[1.5rem] h-[1.5rem] rounded-full border animate-ping"
+                  style={{ borderColor: ringBorder, animationDuration: '1.9s' }}
+                />
+              )}
               <span
                 className="w-[0.44rem] h-[0.44rem] rounded-full border border-[#ffe8e2]"
                 style={{ backgroundColor: dotBg, boxShadow: `0 0 12px ${glow}` }}

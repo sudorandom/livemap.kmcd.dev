@@ -29,6 +29,9 @@ viewer-build:
 viewer:
 	cd viewer && mise exec -- pnpm run dev
 
+snapshot out="snapshots" window="300" endpoint="http://127.0.0.1:50051":
+	node viewer/scripts/snapshot.mjs --endpoint "{{endpoint}}" --window "{{window}}" --out "{{out}}"
+
 collector:
 	RUST_BACKTRACE=1 cargo run --release --bin bgp-collector -- --mmdb ./assets/dbip-city-lite-2026-03.mmdb
 

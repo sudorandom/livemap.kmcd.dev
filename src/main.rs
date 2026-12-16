@@ -58,12 +58,14 @@ use connectrpc::{
 };
 use http::{HeaderName, HeaderValue, Method};
 use livemap_proto::{
-    AggregatedEvent, Alert, AlertType, Classification as ProtoClassification, ClassificationCount,
-    GeoData as ProtoGeoData, GetCloudflareOutagesRequest, GetCloudflareOutagesResponse,
-    GetRecentAlertsRequest, GetRecentAlertsResponse, GetSummaryRequest, GetSummaryResponse,
-    LiveMapService as LiveMapTrait, LiveMapServiceExt, RPKIStatus, StateTransition,
-    StreamAlertsRequest, StreamAlertsResponse, StreamStateTransitionsRequest,
-    StreamStateTransitionsResponse, SubscribeEventsRequest, SubscribeEventsResponse,
+    ActivityFrame, AggregatedEvent, Alert, AlertType, Classification as ProtoClassification,
+    ClassificationCount, GeoData as ProtoGeoData, GetActivityAggregateRequest,
+    GetActivityAggregateResponse, GetActivityHistoryRequest, GetActivityHistoryResponse,
+    GetCloudflareOutagesRequest, GetCloudflareOutagesResponse, GetRecentAlertsRequest,
+    GetRecentAlertsResponse, GetSummaryRequest, GetSummaryResponse, LiveMapService as LiveMapTrait,
+    LiveMapServiceExt, RPKIStatus, StateTransition, StreamAlertsRequest, StreamAlertsResponse,
+    StreamStateTransitionsRequest, StreamStateTransitionsResponse, SubscribeEventsRequest,
+    SubscribeEventsResponse,
 };
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -81,6 +83,34 @@ fn map_classification(c: ClassificationType) -> ProtoClassification {
         ClassificationType::Discovery => ProtoClassification::Discovery,
         ClassificationType::MinorRouteLeak => ProtoClassification::MinorRouteLeak,
     }
+}
+
+fn bin_activity_events(entries: &[(AggregationKey, u32)]) -> Vec<AggregatedEvent> {
+    let mut binned: HashMap<(i32, i32, ProtoClassification), u32> = HashMap::new();
+    for (k, count) in entries {
+        if *count == 0 || (k.lat_q == 0 && k.lon_q == 0) {
+            continue;
+        }
+        // Quantize from 0.1 deg (lat_q) to 0.5 deg cells so stored 1m frames stay tiny (~2-5 KB gzipped)
+        let lat_h = ((k.lat_q as f32 / 10.0) * 2.0).round() as i32;
+        let lon_h = ((k.lon_q as f32 / 10.0) * 2.0).round() as i32;
+        let class = map_classification(k.classification);
+        let entry = binned.entry((lat_h, lon_h, class)).or_insert(0);
+        *entry = entry.saturating_add(*count);
+    }
+    binned
+        .into_iter()
+        .map(|((lat_h, lon_h, class), count)| AggregatedEvent {
+            geo: MessageField::some(ProtoGeoData {
+                lat: lat_h as f32 * 0.5,
+                lon: lon_h as f32 * 0.5,
+                ..Default::default()
+            }),
+            classification: class.into(),
+            count,
+            ..Default::default()
+        })
+        .collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,6 +162,7 @@ struct AppState {
     country_network_stats: RwLock<Vec<livemap_proto::CountryNetworkStats>>,
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
     city_ips: city_ips::CityIpsCache,
+    activity_ring: RwLock<RollingActivityRing>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -299,6 +330,114 @@ impl LiveMapTrait for LiveMapServiceImpl {
             configured,
             updated_at,
             last_error_at,
+            ..Default::default()
+        }))
+    }
+
+    async fn get_activity_aggregate(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, GetActivityAggregateRequest>,
+    ) -> ServiceResult<GetActivityAggregateResponse> {
+        let now = Utc::now().timestamp();
+        let (window_seconds, entries) = self
+            .state
+            .activity_ring
+            .read()
+            .snapshot(now, req.window_seconds);
+        let events = entries
+            .into_iter()
+            .map(|(k, count)| AggregatedEvent {
+                geo: MessageField::some(ProtoGeoData {
+                    lat: k.lat_q as f32 / 10.0,
+                    lon: k.lon_q as f32 / 10.0,
+                    ..Default::default()
+                }),
+                classification: map_classification(k.classification).into(),
+                count,
+                ..Default::default()
+            })
+            .collect();
+        Ok(Response::new(GetActivityAggregateResponse {
+            window_seconds,
+            timestamp: now,
+            events,
+            ..Default::default()
+        }))
+    }
+
+    async fn get_activity_history(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, GetActivityHistoryRequest>,
+    ) -> ServiceResult<GetActivityHistoryResponse> {
+        let now = Utc::now().timestamp();
+        let end_ts = if req.end_ts > 0 { req.end_ts } else { now };
+        let start_ts = if req.start_ts > 0 {
+            req.start_ts
+        } else {
+            end_ts.saturating_sub(24 * 3600)
+        };
+        let bucket_seconds = if req.bucket_seconds == 0 {
+            300
+        } else {
+            req.bucket_seconds.clamp(60, 3600)
+        };
+
+        let db_opt = self.classifier.state_db.clone();
+        let mut frames = if let Some(db) = db_opt {
+            tokio::task::spawn_blocking(move || {
+                db.get_activity_history(start_ts, end_ts, bucket_seconds)
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        // If the collector just started and hasn't flushed a 1m frame yet, include the live ring snapshot
+        if frames.is_empty() {
+            let (win_secs, entries) = self
+                .state
+                .activity_ring
+                .read()
+                .snapshot(now, bucket_seconds.min(300));
+            let events = bin_activity_events(&entries);
+            let ongoing_cf: Vec<_> = self
+                .state
+                .cloudflare_cache
+                .read()
+                .outages
+                .iter()
+                .filter(|o| o.ongoing)
+                .cloned()
+                .collect();
+            let recent_alerts = self
+                .classifier
+                .state_db
+                .as_ref()
+                .map(|db| {
+                    db.get_recent_alerts()
+                        .into_iter()
+                        .filter(|a| now - a.timestamp <= 900)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !events.is_empty() || !ongoing_cf.is_empty() || !recent_alerts.is_empty() {
+                frames.push(ActivityFrame {
+                    timestamp: now,
+                    window_seconds: win_secs,
+                    events,
+                    alerts: recent_alerts,
+                    cloudflare_outages: ongoing_cf,
+                    ..Default::default()
+                });
+            }
+        }
+
+        Ok(Response::new(GetActivityHistoryResponse {
+            bucket_seconds,
+            frames,
             ..Default::default()
         }))
     }
@@ -1751,6 +1890,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         country_network_stats: RwLock::new(initial_country_net_stats),
         cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache::default())),
         city_ips: city_ips::CityIpsCache::new(),
+        activity_ring: RwLock::new(RollingActivityRing::new()),
     });
 
     let cf_token = args
@@ -1763,6 +1903,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         classifier.clone(),
     );
     city_ips::spawn_city_ips_refresh_task(app_state.city_ips.clone(), args.db_dir.clone());
+
+    // Record compact 1-minute spatial activity + alert snapshots into SQLite for timelapse replay
+    {
+        let hist_state = app_state.clone();
+        let hist_db = db.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            // Skip immediate t=0 tick so we record after the first full minute of live data
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let now = Utc::now().timestamp();
+                let (_, entries) = hist_state.activity_ring.read().snapshot(now, 60);
+                let events = bin_activity_events(&entries);
+                if events.is_empty() {
+                    continue;
+                }
+                let ongoing_cf: Vec<_> = hist_state
+                    .cloudflare_cache
+                    .read()
+                    .outages
+                    .iter()
+                    .filter(|o| o.ongoing)
+                    .cloned()
+                    .collect();
+                let db_for_io = hist_db.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let recent_alerts: Vec<_> = db_for_io
+                        .get_recent_alerts()
+                        .into_iter()
+                        .filter(|a| now - a.timestamp <= 600)
+                        .collect();
+                    let frame = ActivityFrame {
+                        timestamp: now,
+                        window_seconds: 60,
+                        events,
+                        alerts: recent_alerts,
+                        cloudflare_outages: ongoing_cf,
+                        ..Default::default()
+                    };
+                    db_for_io.record_activity_frame(&frame);
+                })
+                .await;
+            }
+        });
+    }
     let workers = BgpWorkerPool::new(
         2,
         classifier.clone(),
@@ -3087,6 +3273,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     last_emitted_transitions.retain(|_, v| now_tick - *v < 3600); // 1 hour window
 
                     if !aggregate_buffer.is_empty() {
+                        s_ingest
+                            .activity_ring
+                            .write()
+                            .record_batch(now_tick, &aggregate_buffer);
                         let events = aggregate_buffer.drain().map(|(k, count)| AggregatedEvent {
                             geo: MessageField::some(ProtoGeoData {
                                 lat: k.lat_q as f32 / 10.0,
@@ -3340,6 +3530,7 @@ mod connect_rpc_tests {
                 last_error_at: 0,
             })),
             city_ips: city_ips::CityIpsCache::new(),
+            activity_ring: RwLock::new(RollingActivityRing::new()),
         });
         let classifier = Arc::new(Classifier::new(16, None, None));
         (state, classifier)

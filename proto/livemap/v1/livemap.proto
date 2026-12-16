@@ -259,6 +259,8 @@ service LiveMapService {
     rpc GetRecentAlerts(GetRecentAlertsRequest) returns (GetRecentAlertsResponse);
     rpc GetFlappiestNetworks(GetFlappiestNetworksRequest) returns (GetFlappiestNetworksResponse);
     rpc GetCloudflareOutages(GetCloudflareOutagesRequest) returns (GetCloudflareOutagesResponse);
+    rpc GetActivityAggregate(GetActivityAggregateRequest) returns (GetActivityAggregateResponse);
+    rpc GetActivityHistory(GetActivityHistoryRequest) returns (GetActivityHistoryResponse);
 }
 
 message CloudflareOutage {
@@ -296,4 +298,33 @@ message GetFlappiestNetworksRequest {
 
 message GetFlappiestNetworksResponse {
     repeated FlappiestNetworkStats flappiest_networks = 1;
+}
+
+message GetActivityAggregateRequest {
+    uint32 window_seconds = 1;
+}
+
+message GetActivityAggregateResponse {
+    uint32 window_seconds = 1;
+    int64 timestamp = 2;
+    repeated AggregatedEvent events = 3;
+}
+
+message ActivityFrame {
+    int64 timestamp = 1;
+    uint32 window_seconds = 2;
+    repeated AggregatedEvent events = 3;
+    repeated Alert alerts = 4;
+    repeated CloudflareOutage cloudflare_outages = 5;
+}
+
+message GetActivityHistoryRequest {
+    int64 start_ts = 1;
+    int64 end_ts = 2;
+    uint32 bucket_seconds = 3;
+}
+
+message GetActivityHistoryResponse {
+    uint32 bucket_seconds = 1;
+    repeated ActivityFrame frames = 2;
 }

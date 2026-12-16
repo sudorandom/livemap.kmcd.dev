@@ -1,0 +1,333 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildSmoothedTimelapseFrames,
+  exportSnapshotPng,
+  morphKeyedHeatmapFrames,
+  type KeyedHeatmapFrame,
+} from '../engine/aggregateField';
+import { buildDemoHistoryFrames } from '../grpc/demoStream';
+import { fetchActivityHistory, type SnapshotBundle } from '../grpc/liveMapClient';
+import { GLOBAL_CAMERA } from '../renderer/mollweide';
+import { WebGLMapRenderer } from '../renderer/WebGLMapRenderer';
+import { CloudflareOutageOverlay, computePlacedAlerts } from './CloudflareOutageOverlay';
+
+const TIMELAPSE_MAP_SCALE = 0.85;
+const TIMELAPSE_Y_OFFSET = 0.0;
+
+export interface TimelapseConfig {
+  endpoint: string;
+  demo: boolean;
+  hours: number;
+  bucketSeconds: number;
+  framesPerSecond: number;
+  loop: boolean;
+  autoplay: boolean;
+  solar: boolean;
+  cities: boolean;
+}
+
+export function TimelapseView({ config }: { config: TimelapseConfig }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<WebGLMapRenderer | null>(null);
+  const splatCacheRef = useRef<KeyedHeatmapFrame[]>([]);
+  const playheadRef = useRef(0);
+  const playingRef = useRef(config.autoplay);
+  const speedRef = useRef(config.framesPerSecond);
+
+  const [demoMode, setDemoMode] = useState(config.demo);
+  const [frames, setFrames] = useState<SnapshotBundle[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [assetsReady, setAssetsReady] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [playing, setPlaying] = useState(config.autoplay);
+  const [speedFps, setSpeedFps] = useState(config.framesPerSecond);
+  const [aspect, setAspect] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth / Math.max(1, window.innerHeight) : 16 / 9,
+  );
+
+  useEffect(() => {
+    playingRef.current = playing;
+  }, [playing]);
+
+  useEffect(() => {
+    speedRef.current = speedFps;
+  }, [speedFps]);
+
+  // Initialize centered WebGL2 renderer
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    let renderer: WebGLMapRenderer;
+    try {
+      renderer = new WebGLMapRenderer(canvas, {
+        mapScale: TIMELAPSE_MAP_SCALE,
+        yOffset: TIMELAPSE_Y_OFFSET,
+        preserveDrawingBuffer: true,
+      });
+    } catch (err) {
+      setError(`WebGL2 unavailable: ${String(err)}`);
+      return;
+    }
+
+    rendererRef.current = renderer;
+    renderer.setCamera(GLOBAL_CAMERA.cx, GLOBAL_CAMERA.cy, GLOBAL_CAMERA.zoom);
+    renderer.setSolarEnabled(config.solar);
+    renderer.setCityIpsEnabled(config.cities);
+
+    const handleResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      renderer.resize(w, h, window.devicePixelRatio || 1);
+      setAspect(w / Math.max(1, h));
+      renderer.render(0);
+    };
+
+    handleResize();
+    window.addEventListener('resize', handleResize);
+
+    let cancelled = false;
+    const base = config.endpoint.replace(/\/+$/, '');
+    const loadCityIps = async () => {
+      if (!config.cities) return;
+      if (!config.demo) {
+        try {
+          await renderer.loadCityIpsTexture(`${base}/assets/city-ips.png`);
+          return;
+        } catch {
+          // Fallback to bundled texture
+        }
+      }
+      await renderer.loadCityIpsTexture('/assets/city-ips.png').catch(() => {});
+    };
+
+    void Promise.allSettled([
+      renderer.loadElevationTexture('/assets/earth-relief.png'),
+      renderer.loadCountryIdTexture('/assets/country-ids.png'),
+      renderer.loadSubmarineCables('/assets/cables.bin'),
+      loadCityIps(),
+    ]).then(() => {
+      if (cancelled) return;
+      renderer.render(0);
+      setAssetsReady(true);
+    });
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('resize', handleResize);
+      rendererRef.current = null;
+      renderer.dispose();
+    };
+  }, [config.cities, config.demo, config.endpoint, config.solar]);
+
+  // Load stored history frames from collector (or synthetic 24h history in demo mode)
+  useEffect(() => {
+    const ac = new AbortController();
+    setLoading(true);
+    setError(null);
+
+    const load = async () => {
+      try {
+        const list = demoMode
+          ? buildDemoHistoryFrames(config.hours, config.bucketSeconds)
+          : await fetchActivityHistory(
+              config.endpoint,
+              { hours: config.hours, bucketSeconds: config.bucketSeconds },
+              ac.signal,
+            );
+        if (ac.signal.aborted) return;
+        splatCacheRef.current = buildSmoothedTimelapseFrames(list);
+        playheadRef.current = 0;
+        setFrames(list);
+        setActiveIndex(0);
+        setLoading(false);
+      } catch (err) {
+        if (ac.signal.aborted) return;
+        setError(`Failed to load activity history: ${String(err)}`);
+        setLoading(false);
+      }
+    };
+
+    void load();
+    return () => ac.abort();
+  }, [config.bucketSeconds, config.endpoint, config.hours, demoMode]);
+
+  // Smooth interpolated 60fps replay loop syncing heatmap splats + solar day/night terminator
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || !assetsReady || frames.length === 0) return;
+
+    let rafId = 0;
+    let lastMs = performance.now();
+    let lastRenderedIdx = -1;
+
+    const drawAt = (pos: number) => {
+      const maxIdx = frames.length - 1;
+      const clamped = Math.max(0, Math.min(maxIdx, pos));
+      const idxA = Math.floor(clamped);
+      const idxB = Math.min(maxIdx, idxA + 1);
+      const frac = clamped - idxA;
+
+      const frameA = frames[idxA];
+      const frameB = frames[idxB];
+      const tsFloat = frameA.timestampSec + (frameB.timestampSec - frameA.timestampSec) * frac;
+
+      // Update solar terminator continuously every frame so the day/night shadow glides with zero stutter
+      renderer.updateSolarPosition(new Date(tsFloat * 1000));
+
+      const emptyFrame: KeyedHeatmapFrame = new Map();
+      const splatsA = splatCacheRef.current[idxA] ?? emptyFrame;
+      const splatsB = splatCacheRef.current[idxB] ?? splatsA;
+      renderer.setHeatmapSplats(morphKeyedHeatmapFrames(splatsA, splatsB, frac));
+      renderer.render(0);
+
+      const nearestIdx = Math.round(clamped);
+      if (nearestIdx !== lastRenderedIdx) {
+        lastRenderedIdx = nearestIdx;
+        setActiveIndex(nearestIdx);
+      }
+    };
+
+    drawAt(playheadRef.current);
+
+    const tick = (nowMs: number) => {
+      const dtSec = Math.min(0.1, (nowMs - lastMs) / 1000);
+      lastMs = nowMs;
+
+      if (playingRef.current && frames.length > 1) {
+        let next = playheadRef.current + dtSec * speedRef.current;
+        const maxIdx = frames.length - 1;
+        if (next >= maxIdx) {
+          if (config.loop) {
+            next = next % maxIdx;
+          } else {
+            next = maxIdx;
+            playingRef.current = false;
+            setPlaying(false);
+          }
+        }
+        playheadRef.current = next;
+        drawAt(next);
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [assetsReady, config.loop, frames]);
+
+  const activeFrame = frames[activeIndex] ?? null;
+
+  const placedMarkers = useMemo(() => {
+    if (!activeFrame) return [];
+    return computePlacedAlerts({
+      outages: activeFrame.cloudflareOutages,
+      anomalies: activeFrame.anomalies,
+      camera: GLOBAL_CAMERA,
+      mapScale: TIMELAPSE_MAP_SCALE,
+      aspect,
+      yOffset: TIMELAPSE_Y_OFFSET,
+      fullFrame: true,
+      showAllAlerts: true,
+    });
+  }, [activeFrame, aspect]);
+
+  const seekTo = (idx: number) => {
+    if (frames.length === 0) return;
+    const clamped = Math.max(0, Math.min(frames.length - 1, idx));
+    playheadRef.current = clamped;
+    setActiveIndex(clamped);
+    const frame = frames[clamped];
+    const renderer = rendererRef.current;
+    if (renderer) {
+      renderer.updateSolarPosition(new Date(frame.timestampSec * 1000));
+      const frameMap = splatCacheRef.current[clamped];
+      renderer.setHeatmapSplats(frameMap ? Array.from(frameMap.values()) : []);
+      renderer.render(0);
+    }
+  };
+
+  // Keyboard controls: Space play/pause, Left/Right step, [ / ] speed, D toggle demo, P save frame PNG
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else if (e.key === 'ArrowRight') {
+        setPlaying(false);
+        seekTo(Math.round(playheadRef.current) + 1);
+      } else if (e.key === 'ArrowLeft') {
+        setPlaying(false);
+        seekTo(Math.round(playheadRef.current) - 1);
+      } else if (key === 'd') {
+        setDemoMode((v) => !v);
+      } else if (e.key === ']') {
+        setSpeedFps((s) => Math.min(30, Math.round(s * 1.5)));
+      } else if (e.key === '[') {
+        setSpeedFps((s) => Math.max(1, Math.round(s / 1.5)));
+      } else if (key === 'p' || key === 's') {
+        const canvas = canvasRef.current;
+        if (canvas && activeFrame) {
+          rendererRef.current?.render(0);
+          exportSnapshotPng(canvas, placedMarkers, activeFrame.timestampSec, activeFrame.windowSeconds);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#03060c]">
+      <canvas ref={canvasRef} className="block w-full h-full" />
+
+      {activeFrame && (
+        <CloudflareOutageOverlay
+          outages={activeFrame.cloudflareOutages}
+          anomalies={activeFrame.anomalies}
+          camera={GLOBAL_CAMERA}
+          mapScale={TIMELAPSE_MAP_SCALE}
+          aspect={aspect}
+          yOffset={TIMELAPSE_Y_OFFSET}
+          fullFrame={true}
+          staticPins={true}
+          showAllAlerts={true}
+        />
+      )}
+
+      {error && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-auto">
+          <div className="flex flex-col items-center gap-3 rounded-md bg-[#060c18]/92 border border-[#ff475c]/45 px-6 py-4 text-sm text-[#ffb3bc] font-mono max-w-xl text-center">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => setDemoMode(true)}
+              className="px-3.5 py-1.5 rounded bg-[#5fd4ff]/20 hover:bg-[#5fd4ff]/30 border border-[#5fd4ff]/45 text-[#9ce7ff] text-xs uppercase tracking-wider cursor-pointer"
+            >
+              Play 24h Demo Timelapse (D)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!loading && !error && frames.length === 0 && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-auto">
+          <div className="flex flex-col items-center gap-3 rounded-md bg-[#060c18]/92 border border-[#5fd4ff]/30 px-6 py-4 text-sm text-[#b7cde3] font-mono text-center">
+            <span>No recorded activity frames yet. The collector records a frame every 60 seconds.</span>
+            <button
+              type="button"
+              onClick={() => setDemoMode(true)}
+              className="px-3.5 py-1.5 rounded bg-[#5fd4ff]/20 hover:bg-[#5fd4ff]/30 border border-[#5fd4ff]/45 text-[#9ce7ff] text-xs uppercase tracking-wider cursor-pointer"
+            >
+              Play 24h Demo Timelapse (D)
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

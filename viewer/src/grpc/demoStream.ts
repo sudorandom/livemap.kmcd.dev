@@ -8,9 +8,11 @@ import { getClassificationMeta, SUMMARY_DISPLAY_ORDER } from '../engine/classifi
 import type { PulseSmoothingBuffer } from '../engine/pulseBuffer';
 import {
   mergeAnomaly,
+  type ActivityAggregatePoint,
   type CountryNetworkStatItem,
   type CriticalAnomalyItem,
   type PeeringHubItem,
+  type SnapshotBundle,
   type TelemetrySnapshot,
 } from './liveMapClient';
 
@@ -693,4 +695,282 @@ export class DemoStreamRunner {
     this.eventTimer = null;
     this.summaryTimer = null;
   }
+}
+
+/** Deterministic PRNG so demo snapshots look rich and consistent on reload */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function buildDemoSnapshotBundle(windowSeconds = 300): SnapshotBundle {
+  const rand = mulberry32(20261216);
+  const scale = Math.max(0.2, windowSeconds / 300);
+  const events: ActivityAggregatePoint[] = [];
+
+  for (const hub of GLOBAL_HUBS) {
+    // Broad background routing chatter around each major internet hub
+    const baseCount = Math.round((45 + hub.weight * 38 + rand() * 90) * scale);
+    events.push({
+      lat: hub.lat,
+      lon: hub.lon,
+      classification: Classification.DISCOVERY,
+      count: baseCount,
+    });
+
+    // Regional satellite cities around major corridors
+    const satellites = Math.max(2, Math.round(hub.weight * 0.45));
+    for (let i = 0; i < satellites; i++) {
+      const spreadLat = (rand() - 0.5) * 8.5;
+      const spreadLon = (rand() - 0.5) * 11.0;
+      events.push({
+        lat: Math.max(-55, Math.min(68, hub.lat + spreadLat)),
+        lon: Math.max(-175, Math.min(175, hub.lon + spreadLon)),
+        classification: Classification.DISCOVERY,
+        count: Math.max(4, Math.round((12 + rand() * hub.weight * 8) * scale)),
+      });
+    }
+
+    // Path hunting / DDoS mitigation halos around major transit cores
+    if (hub.weight >= 7 || rand() < 0.35) {
+      events.push({
+        lat: hub.lat + (rand() - 0.5) * 1.4,
+        lon: hub.lon + (rand() - 0.5) * 1.6,
+        classification:
+          rand() < 0.25 ? Classification.DDOS_MITIGATION : Classification.PATH_HUNTING,
+        count: Math.max(5, Math.round((18 + hub.weight * 12 + rand() * 45) * scale)),
+      });
+    }
+
+    // Persistent link flap clusters
+    if (rand() < 0.55) {
+      events.push({
+        lat: hub.lat + (rand() - 0.5) * 2.2,
+        lon: hub.lon + (rand() - 0.5) * 2.6,
+        classification: Classification.FLAP,
+        count: Math.max(6, Math.round((20 + rand() * 140) * scale)),
+      });
+    }
+  }
+
+  // Dramatic critical anomaly focal zones aligned with active demo alerts
+  const criticalSpots: [number, number, Classification, number][] = [
+    [43.3, 5.37, Classification.OUTAGE, 85], // Marseille
+    [-23.55, -46.63, Classification.ROUTE_LEAK, 110], // Sao Paulo
+    [35.68, 139.69, Classification.HIJACK, 46], // Tokyo
+    [12.9, 30.2, Classification.OUTAGE, 95], // Sudan
+    [48.4, 31.2, Classification.OUTAGE, 72], // Ukraine
+    [15.6, 48.5, Classification.OUTAGE, 64], // Yemen
+  ];
+  for (const [lat, lon, classification, count] of criticalSpots) {
+    events.push({
+      lat,
+      lon,
+      classification,
+      count: Math.max(8, Math.round(count * scale)),
+    });
+  }
+
+  const nowMs = Date.now();
+  const anomalies: CriticalAnomalyItem[] = DEMO_ANOMALIES.slice(0, 3).map((a, idx) => ({
+    ...a,
+    id: `demo-snap-alert-${idx}`,
+    timestampMs: nowMs - idx * 90_000,
+  }));
+
+  const cloudflareOutages = [
+    {
+      id: 'demo-cf-1',
+      source: 'ANNOTATION',
+      outageCause: 'CABLE_CUT',
+      outageType: 'REGIONAL',
+      scope: 'Red Sea / Aden corridor',
+      description: 'Submarine fiber cut affecting international transit capacity',
+      locations: ['YE'],
+      asns: [30873],
+      asName: 'YemenNet',
+      startDate: new Date(nowMs - 3.6 * 3600 * 1000).toISOString(),
+      endDate: '',
+      ongoing: true,
+    },
+    {
+      id: 'demo-cf-2',
+      source: 'ANNOTATION',
+      outageCause: 'POWER_OUTAGE',
+      outageType: 'NATIONWIDE',
+      scope: 'National grid disruption',
+      description: 'Widespread power grid outage impacting regional ISPs',
+      locations: ['SD'],
+      asns: [],
+      asName: '',
+      startDate: new Date(nowMs - 7.2 * 3600 * 1000).toISOString(),
+      endDate: '',
+      ongoing: true,
+    },
+    {
+      id: 'demo-cf-3',
+      source: 'TRAFFIC_ANOMALY',
+      outageCause: 'TRAFFIC_ANOMALY',
+      outageType: 'LOCATION',
+      scope: 'Ukraine',
+      description: '',
+      locations: ['UA'],
+      asns: [],
+      asName: '',
+      startDate: new Date(nowMs - 1.4 * 3600 * 1000).toISOString(),
+      endDate: '',
+      ongoing: true,
+    },
+  ];
+
+  return {
+    windowSeconds,
+    timestampSec: Math.floor(nowMs / 1000),
+    events,
+    anomalies,
+    cloudflareOutages,
+  };
+}
+
+/**
+ * Generates a realistic 24-hour multi-frame history sequence for `?mode=timelapse&demo=1`,
+ * complete with diurnal (local daytime) traffic waves, shifting link flaps, and evolving outages.
+ */
+export function buildDemoHistoryFrames(hours = 24, bucketSeconds = 300): SnapshotBundle[] {
+  const totalSec = Math.max(600, Math.round(hours * 3600));
+  const stepSec = Math.max(60, bucketSeconds);
+  const frameCount = Math.min(288, Math.max(12, Math.floor(totalSec / stepSec)));
+  const endSec = Math.floor(Date.now() / 1000);
+  const startSec = endSec - frameCount * stepSec;
+  const scale = Math.max(0.25, stepSec / 300);
+
+  const frames: SnapshotBundle[] = [];
+  for (let f = 0; f < frameCount; f++) {
+    const tsSec = startSec + f * stepSec;
+    const progress = f / Math.max(1, frameCount - 1);
+    const utcHour = ((tsSec / 3600) % 24 + 24) % 24;
+    const rand = mulberry32(20261216 + f * 7919);
+    const events: ActivityAggregatePoint[] = [];
+
+    for (const hub of GLOBAL_HUBS) {
+      // Diurnal modulation: regional BGP churn swells during local business hours
+      const localHour = ((utcHour + hub.lon / 15) % 24 + 24) % 24;
+      const diurnal = 0.55 + 0.45 * Math.cos(((localHour - 14) / 24) * Math.PI * 2);
+      const baseCount = Math.max(
+        5,
+        Math.round((30 + hub.weight * 32) * diurnal * (0.85 + rand() * 0.3) * scale),
+      );
+      events.push({
+        lat: hub.lat,
+        lon: hub.lon,
+        classification: Classification.DISCOVERY,
+        count: baseCount,
+      });
+
+      const satellites = Math.max(2, Math.round(hub.weight * 0.4));
+      for (let i = 0; i < satellites; i++) {
+        const sRand = mulberry32(Math.round(hub.lat * 100) * 31 + Math.round(hub.lon * 100) + i * 97);
+        const spreadLat = (sRand() - 0.5) * 7.5;
+        const spreadLon = (sRand() - 0.5) * 10.0;
+        events.push({
+          lat: Math.max(-55, Math.min(68, hub.lat + spreadLat)),
+          lon: Math.max(-175, Math.min(175, hub.lon + spreadLon)),
+          classification: Classification.DISCOVERY,
+          count: Math.max(3, Math.round((8 + hub.weight * 6) * diurnal * (0.8 + rand() * 0.4) * scale)),
+        });
+      }
+
+      // Smoothly pulsing flap/hunting waves across select hubs
+      const wavePhase = Math.sin(progress * Math.PI * 6 + hub.lon * 0.04);
+      if (wavePhase > 0.35 && hub.weight >= 6) {
+        events.push({
+          lat: hub.lat,
+          lon: hub.lon,
+          classification: Classification.FLAP,
+          count: Math.max(5, Math.round((15 + hub.weight * 10) * wavePhase * scale)),
+        });
+      }
+    }
+
+    // Staggered realistic outages appearing and resolving over the 24h timeline
+    const anomalies: CriticalAnomalyItem[] = [];
+    const cloudflareOutages = [];
+    const tsMs = tsSec * 1000;
+
+    if (progress >= 0.12 && progress <= 0.78) {
+      cloudflareOutages.push({
+        id: 'demo-cf-sd',
+        source: 'ANNOTATION',
+        outageCause: 'POWER_OUTAGE',
+        outageType: 'NATIONWIDE',
+        scope: 'National grid disruption',
+        description: '',
+        locations: ['SD'],
+        asns: [],
+        asName: '',
+        startDate: new Date(startSec * 1000).toISOString(),
+        endDate: '',
+        ongoing: true,
+      });
+      events.push({ lat: 12.9, lon: 30.2, classification: Classification.OUTAGE, count: Math.round(80 * scale) });
+    }
+    if (progress >= 0.30 && progress <= 0.92) {
+      cloudflareOutages.push({
+        id: 'demo-cf-ye',
+        source: 'ANNOTATION',
+        outageCause: 'CABLE_CUT',
+        outageType: 'REGIONAL',
+        scope: 'Red Sea corridor',
+        description: '',
+        locations: ['YE'],
+        asns: [30873],
+        asName: 'YemenNet',
+        startDate: new Date(startSec * 1000).toISOString(),
+        endDate: '',
+        ongoing: true,
+      });
+      events.push({ lat: 15.6, lon: 48.5, classification: Classification.OUTAGE, count: Math.round(70 * scale) });
+    }
+    if (progress >= 0.55) {
+      cloudflareOutages.push({
+        id: 'demo-cf-ua',
+        source: 'TRAFFIC_ANOMALY',
+        outageCause: 'TRAFFIC_ANOMALY',
+        outageType: 'LOCATION',
+        scope: 'Ukraine',
+        description: '',
+        locations: ['UA'],
+        asns: [],
+        asName: '',
+        startDate: new Date(startSec * 1000).toISOString(),
+        endDate: '',
+        ongoing: true,
+      });
+      events.push({ lat: 48.4, lon: 31.2, classification: Classification.OUTAGE, count: Math.round(68 * scale) });
+    }
+    if (progress >= 0.22 && progress <= 0.52) {
+      anomalies.push({ ...DEMO_ANOMALIES[1], id: 'demo-tl-br', timestampMs: tsMs });
+      events.push({ lat: -23.55, lon: -46.63, classification: Classification.ROUTE_LEAK, count: Math.round(90 * scale) });
+    }
+    if (progress >= 0.62 && progress <= 0.88) {
+      anomalies.push({ ...DEMO_ANOMALIES[2], id: 'demo-tl-jp', timestampMs: tsMs });
+      events.push({ lat: 35.68, lon: 139.69, classification: Classification.HIJACK, count: Math.round(60 * scale) });
+    }
+
+    frames.push({
+      windowSeconds: stepSec,
+      timestampSec: tsSec,
+      events,
+      anomalies,
+      cloudflareOutages,
+    });
+  }
+
+  return frames;
 }

@@ -875,3 +875,148 @@ export class ConnectLiveMapClient {
     }
   }
 }
+
+export interface ActivityAggregatePoint {
+  lat: number;
+  lon: number;
+  classification: Classification;
+  count: number;
+}
+
+export interface SnapshotBundle {
+  windowSeconds: number;
+  timestampSec: number;
+  events: ActivityAggregatePoint[];
+  anomalies: CriticalAnomalyItem[];
+  cloudflareOutages: CloudflareOutageItem[];
+}
+
+export async function fetchSnapshotBundle(
+  endpoint: string,
+  windowSeconds: number,
+  signal?: AbortSignal,
+): Promise<SnapshotBundle> {
+  const transport = createConnectTransport({
+    baseUrl: endpoint,
+    useBinaryFormat: true,
+  });
+  const client = createClient(LiveMapService, transport);
+
+  const [aggRes, alertsRes, cfRes] = await Promise.allSettled([
+    client.getActivityAggregate({ windowSeconds }, { signal }),
+    client.getRecentAlerts({}, { signal }),
+    client.getCloudflareOutages({}, { signal }),
+  ]);
+
+  let resolvedWindow = windowSeconds || 300;
+  let timestampSec = Math.floor(Date.now() / 1000);
+  const events: ActivityAggregatePoint[] = [];
+
+  if (aggRes.status === 'fulfilled') {
+    resolvedWindow = aggRes.value.windowSeconds || resolvedWindow;
+    if (aggRes.value.timestamp > 0n) {
+      timestampSec = Number(aggRes.value.timestamp);
+    }
+    for (const ev of aggRes.value.events) {
+      if (!ev.geo || ev.count === 0) continue;
+      if (ev.geo.lat === 0 && ev.geo.lon === 0) continue;
+      events.push({
+        lat: ev.geo.lat,
+        lon: ev.geo.lon,
+        classification: normalizeClassification(ev.classification),
+        count: ev.count,
+      });
+    }
+  }
+
+  let anomalies: CriticalAnomalyItem[] = [];
+  if (alertsRes.status === 'fulfilled') {
+    const nowMs = Date.now();
+    for (const alert of alertsRes.value.alerts) {
+      const item = alertToAnomaly(alert);
+      if (!item) continue;
+      const merged = mergeAnomaly(anomalies, item, nowMs);
+      anomalies = merged.list;
+    }
+  }
+
+  let cloudflareOutages: CloudflareOutageItem[] = [];
+  if (cfRes.status === 'fulfilled') {
+    cloudflareOutages = cfRes.value.outages.map(mapCloudflareOutage).filter((o) => o.ongoing);
+  }
+
+  return {
+    windowSeconds: resolvedWindow,
+    timestampSec,
+    events,
+    anomalies,
+    cloudflareOutages,
+  };
+}
+
+export async function fetchActivityHistory(
+  endpoint: string,
+  options: { hours?: number; bucketSeconds?: number; startTs?: number; endTs?: number } = {},
+  signal?: AbortSignal,
+): Promise<SnapshotBundle[]> {
+  const transport = createConnectTransport({
+    baseUrl: endpoint,
+    useBinaryFormat: true,
+  });
+  const client = createClient(LiveMapService, transport);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const endTs = options.endTs && options.endTs > 0 ? options.endTs : nowSec;
+  const hours = options.hours && options.hours > 0 ? options.hours : 24;
+  const startTs =
+    options.startTs && options.startTs > 0 ? options.startTs : Math.max(0, endTs - Math.round(hours * 3600));
+  const bucketSeconds = options.bucketSeconds && options.bucketSeconds >= 60 ? options.bucketSeconds : 300;
+
+  const resp = await client.getActivityHistory(
+    {
+      startTs: BigInt(startTs),
+      endTs: BigInt(endTs),
+      bucketSeconds,
+    },
+    { signal },
+  );
+
+  const out: SnapshotBundle[] = [];
+  for (const frame of resp.frames) {
+    const tsSec = Number(frame.timestamp);
+    const frameMs = tsSec * 1000;
+    const events: ActivityAggregatePoint[] = [];
+    for (const ev of frame.events) {
+      if (!ev.geo || ev.count === 0) continue;
+      if (ev.geo.lat === 0 && ev.geo.lon === 0) continue;
+      events.push({
+        lat: ev.geo.lat,
+        lon: ev.geo.lon,
+        classification: normalizeClassification(ev.classification),
+        count: ev.count,
+      });
+    }
+
+    let anomalies: CriticalAnomalyItem[] = [];
+    for (const alert of frame.alerts) {
+      const item = alertToAnomaly(alert);
+      if (!item) continue;
+      const merged = mergeAnomaly(anomalies, item, frameMs);
+      anomalies = merged.list;
+    }
+
+    const cloudflareOutages = frame.cloudflareOutages
+      .map(mapCloudflareOutage)
+      .filter((o) => o.ongoing);
+
+    out.push({
+      windowSeconds: frame.windowSeconds || resp.bucketSeconds || bucketSeconds,
+      timestampSec: tsSec,
+      events,
+      anomalies,
+      cloudflareOutages,
+    });
+  }
+
+  return out;
+}

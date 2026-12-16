@@ -6,6 +6,9 @@ import {
   CABLE_VERT,
   COMPOSITE_FRAG,
   FULLSCREEN_VERT,
+  HEATMAP_COLOR_FRAG,
+  HEATMAP_SPLAT_FRAG,
+  HEATMAP_SPLAT_VERT,
   LANDING_FRAG,
   LANDING_VERT,
   MAP_FRAG,
@@ -15,10 +18,28 @@ import {
 
 export const MAX_GPU_PULSES = 8192;
 const FLOATS_PER_PULSE = 10; // mx, my, startTime, duration, maxRadius, shape, r, g, b, intensity
+export const MAX_GPU_AGGREGATES = 16384;
+const FLOATS_PER_AGGREGATE = 8; // mx, my, worldRadius, softness, r_base, g_turb, b_crit, unused
 const MAX_BACKBUFFER_WIDTH = 3840;
 const MAX_BACKBUFFER_HEIGHT = 2160;
 
 export type PulseShape = 0 | 1 | 2 | 3; // 0=ring, 1=diamond, 2=flare, 3=triangle
+
+export interface HeatmapSplatPoint {
+  mx: number;
+  my: number;
+  radius: number;
+  softness: number;
+  baseWeight: number;
+  turbulenceWeight: number;
+  criticalWeight: number;
+}
+
+export interface WebGLMapRendererOptions {
+  mapScale?: number;
+  yOffset?: number;
+  preserveDrawingBuffer?: boolean;
+}
 
 export interface ReliefPreset {
   id: string;
@@ -106,13 +127,18 @@ export class WebGLMapRenderer {
   private readonly cableFlowProg: WebGLProgram;
   private readonly landingProg: WebGLProgram;
   private readonly pulseProg: WebGLProgram;
+  private readonly heatSplatProg: WebGLProgram;
+  private readonly heatColorProg: WebGLProgram;
   private readonly blurProg: WebGLProgram;
   private readonly compositeProg: WebGLProgram;
 
   private readonly emptyVao: WebGLVertexArrayObject;
   private readonly pulseVao: WebGLVertexArrayObject;
+  private readonly aggregateVao: WebGLVertexArrayObject;
   private readonly quadVbo: WebGLBuffer;
   private readonly instanceVbo: WebGLBuffer;
+  private readonly aggregateVbo: WebGLBuffer;
+  private aggregateCount = 0;
 
   private cableVao: WebGLVertexArrayObject | null = null;
   private cableVbo: WebGLBuffer | null = null;
@@ -147,6 +173,7 @@ export class WebGLMapRenderer {
 
   private mapFbo: FBO | null = null;
   private pulseFbo: FBO | null = null;
+  private heatFbo: FBO | null = null;
   private bloomFboA: FBO | null = null;
   private bloomFboB: FBO | null = null;
 
@@ -156,7 +183,8 @@ export class WebGLMapRenderer {
   private camCx = 0;
   private camCy = 0;
   private camZoom = 1;
-  private readonly mapScale = 0.80;
+  private readonly mapScale: number;
+  private readonly yOffset: number;
   private reliefPresetIdx = 0;
   private cablePresetIdx = 0;
   private solarEnabled = true;
@@ -178,18 +206,22 @@ export class WebGLMapRenderer {
   private readonly cableFlowLocs: Record<string, WebGLUniformLocation | null>;
   private readonly landingLocs: Record<string, WebGLUniformLocation | null>;
   private readonly pulseLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly heatSplatLocs: Record<string, WebGLUniformLocation | null>;
+  private readonly heatColorLocs: Record<string, WebGLUniformLocation | null>;
   private readonly blurLocs: Record<string, WebGLUniformLocation | null>;
   private readonly compLocs: Record<string, WebGLUniformLocation | null>;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options: WebGLMapRendererOptions = {}) {
     this.canvas = canvas;
+    this.mapScale = options.mapScale ?? 0.80;
+    this.yOffset = options.yOffset ?? 0.13;
     const gl = canvas.getContext('webgl2', {
       alpha: false,
       antialias: false,
       depth: false,
       stencil: false,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: Boolean(options.preserveDrawingBuffer),
     });
     if (!gl) {
       throw new Error('WebGL2 is required for GPU-accelerated map rendering.');
@@ -202,6 +234,8 @@ export class WebGLMapRenderer {
     this.cableFlowProg = linkProgram(gl, CABLE_FLOW_VERT, CABLE_FLOW_FRAG);
     this.landingProg = linkProgram(gl, LANDING_VERT, LANDING_FRAG);
     this.pulseProg = linkProgram(gl, PULSE_VERT, PULSE_FRAG);
+    this.heatSplatProg = linkProgram(gl, HEATMAP_SPLAT_VERT, HEATMAP_SPLAT_FRAG);
+    this.heatColorProg = linkProgram(gl, FULLSCREEN_VERT, HEATMAP_COLOR_FRAG);
     this.blurProg = linkProgram(gl, FULLSCREEN_VERT, BLUR_FRAG);
     this.compositeProg = linkProgram(gl, FULLSCREEN_VERT, COMPOSITE_FRAG);
 
@@ -218,6 +252,7 @@ export class WebGLMapRenderer {
       u_camCenter: gl.getUniformLocation(this.mapProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.mapProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.mapProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.mapProg, 'u_yOffset'),
       u_reliefStrength: gl.getUniformLocation(this.mapProg, 'u_reliefStrength'),
       u_contourStrength: gl.getUniformLocation(this.mapProg, 'u_contourStrength'),
       u_sunDir: gl.getUniformLocation(this.mapProg, 'u_sunDir'),
@@ -229,6 +264,7 @@ export class WebGLMapRenderer {
       u_camCenter: gl.getUniformLocation(this.cableProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.cableProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.cableProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.cableProg, 'u_yOffset'),
       u_cableAlpha: gl.getUniformLocation(this.cableProg, 'u_cableAlpha'),
     };
 
@@ -237,6 +273,7 @@ export class WebGLMapRenderer {
       u_camCenter: gl.getUniformLocation(this.cableFlowProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.cableFlowProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.cableFlowProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.cableFlowProg, 'u_yOffset'),
       u_time: gl.getUniformLocation(this.cableFlowProg, 'u_time'),
       u_intensity: gl.getUniformLocation(this.cableFlowProg, 'u_intensity'),
     };
@@ -246,6 +283,7 @@ export class WebGLMapRenderer {
       u_camCenter: gl.getUniformLocation(this.landingProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.landingProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.landingProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.landingProg, 'u_yOffset'),
       u_pointSize: gl.getUniformLocation(this.landingProg, 'u_pointSize'),
       u_alpha: gl.getUniformLocation(this.landingProg, 'u_alpha'),
     };
@@ -256,7 +294,25 @@ export class WebGLMapRenderer {
       u_camCenter: gl.getUniformLocation(this.pulseProg, 'u_camCenter'),
       u_camZoom: gl.getUniformLocation(this.pulseProg, 'u_camZoom'),
       u_mapScale: gl.getUniformLocation(this.pulseProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.pulseProg, 'u_yOffset'),
       u_pulseAlpha: gl.getUniformLocation(this.pulseProg, 'u_pulseAlpha'),
+    };
+
+    this.heatSplatLocs = {
+      u_resolution: gl.getUniformLocation(this.heatSplatProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.heatSplatProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.heatSplatProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.heatSplatProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.heatSplatProg, 'u_yOffset'),
+    };
+
+    this.heatColorLocs = {
+      u_heatTex: gl.getUniformLocation(this.heatColorProg, 'u_heatTex'),
+      u_resolution: gl.getUniformLocation(this.heatColorProg, 'u_resolution'),
+      u_camCenter: gl.getUniformLocation(this.heatColorProg, 'u_camCenter'),
+      u_camZoom: gl.getUniformLocation(this.heatColorProg, 'u_camZoom'),
+      u_mapScale: gl.getUniformLocation(this.heatColorProg, 'u_mapScale'),
+      u_yOffset: gl.getUniformLocation(this.heatColorProg, 'u_yOffset'),
     };
 
     this.blurLocs = {
@@ -318,6 +374,36 @@ export class WebGLMapRenderer {
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 4, gl.FLOAT, false, stride, 24);
     gl.vertexAttribDivisor(4, 1);
+
+    // Instanced quad VAO for aggregate snapshot activity field
+    const aggregateVao = gl.createVertexArray();
+    if (!aggregateVao) throw new Error('Failed to create aggregate VAO');
+    this.aggregateVao = aggregateVao;
+    gl.bindVertexArray(aggregateVao);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    const aggregateVbo = gl.createBuffer();
+    if (!aggregateVbo) throw new Error('Failed to create aggregate VBO');
+    this.aggregateVbo = aggregateVbo;
+    gl.bindBuffer(gl.ARRAY_BUFFER, aggregateVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
+
+    const aggStride = FLOATS_PER_AGGREGATE * 4;
+    // location 1: a_pos (vec2)
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, aggStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    // location 2: a_params (vec2: worldRadius, style)
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, aggStride, 8);
+    gl.vertexAttribDivisor(2, 1);
+    // location 3: a_color (vec4: r, g, b, intensity)
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, aggStride, 16);
+    gl.vertexAttribDivisor(3, 1);
 
     gl.bindVertexArray(null);
 
@@ -829,6 +915,33 @@ export class WebGLMapRenderer {
     return this.mapScale;
   }
 
+  public getYOffset(): number {
+    return this.yOffset;
+  }
+
+  public setHeatmapSplats(points: HeatmapSplatPoint[]): void {
+    if (this.disposed || this.gl.isContextLost()) return;
+    const count = Math.min(points.length, MAX_GPU_AGGREGATES);
+    const data = new Float32Array(count * FLOATS_PER_AGGREGATE);
+    for (let i = 0; i < count; i++) {
+      const p = points[i];
+      const base = i * FLOATS_PER_AGGREGATE;
+      data[base] = p.mx;
+      data[base + 1] = p.my;
+      data[base + 2] = p.radius;
+      data[base + 3] = p.softness;
+      data[base + 4] = p.baseWeight;
+      data[base + 5] = p.turbulenceWeight;
+      data[base + 6] = p.criticalWeight;
+      data[base + 7] = 0;
+    }
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.aggregateVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.aggregateCount = count;
+  }
+
   public addPulse(
     mx: number,
     my: number,
@@ -945,7 +1058,7 @@ export class WebGLMapRenderer {
 
   private destroyFbos(): void {
     const gl = this.gl;
-    for (const fbo of [this.mapFbo, this.pulseFbo, this.bloomFboA, this.bloomFboB]) {
+    for (const fbo of [this.mapFbo, this.pulseFbo, this.heatFbo, this.bloomFboA, this.bloomFboB]) {
       if (fbo) {
         gl.deleteFramebuffer(fbo.fb);
         gl.deleteTexture(fbo.tex);
@@ -953,6 +1066,7 @@ export class WebGLMapRenderer {
     }
     this.mapFbo = null;
     this.pulseFbo = null;
+    this.heatFbo = null;
     this.bloomFboA = null;
     this.bloomFboB = null;
   }
@@ -1044,6 +1158,7 @@ export class WebGLMapRenderer {
       gl.uniform2f(this.mapLocs.u_camCenter, this.camCx, this.camCy);
       gl.uniform1f(this.mapLocs.u_camZoom, this.camZoom);
       gl.uniform1f(this.mapLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.mapLocs.u_yOffset, this.yOffset);
       gl.uniform1f(this.mapLocs.u_reliefStrength, preset.reliefStrength);
       gl.uniform1f(this.mapLocs.u_contourStrength, preset.contourStrength);
       gl.uniform3f(this.mapLocs.u_sunDir, this.sunDir[0], this.sunDir[1], this.sunDir[2]);
@@ -1065,6 +1180,7 @@ export class WebGLMapRenderer {
         gl.uniform2f(this.cableLocs.u_camCenter, this.camCx, this.camCy);
         gl.uniform1f(this.cableLocs.u_camZoom, this.camZoom);
         gl.uniform1f(this.cableLocs.u_mapScale, this.mapScale);
+        gl.uniform1f(this.cableLocs.u_yOffset, this.yOffset);
         gl.uniform1f(this.cableLocs.u_cableAlpha, effectiveCableAlpha);
         gl.bindVertexArray(this.cableVao);
         gl.drawArrays(gl.LINES, 0, this.cableVertexCount);
@@ -1075,6 +1191,7 @@ export class WebGLMapRenderer {
           gl.uniform2f(this.landingLocs.u_camCenter, this.camCx, this.camCy);
           gl.uniform1f(this.landingLocs.u_camZoom, this.camZoom);
           gl.uniform1f(this.landingLocs.u_mapScale, this.mapScale);
+          gl.uniform1f(this.landingLocs.u_yOffset, this.yOffset);
           gl.uniform1f(this.landingLocs.u_pointSize, (3.0 + 0.5 * activeBackboneMix) * this.dpr);
           gl.uniform1f(this.landingLocs.u_alpha, effectiveLandingAlpha);
           gl.bindVertexArray(this.landingVao);
@@ -1104,6 +1221,7 @@ export class WebGLMapRenderer {
       gl.uniform2f(this.pulseLocs.u_camCenter, this.camCx, this.camCy);
       gl.uniform1f(this.pulseLocs.u_camZoom, this.camZoom);
       gl.uniform1f(this.pulseLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.pulseLocs.u_yOffset, this.yOffset);
       gl.uniform1f(this.pulseLocs.u_pulseAlpha, bgpPulseAlpha);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
@@ -1157,10 +1275,58 @@ export class WebGLMapRenderer {
       gl.uniform2f(this.cableFlowLocs.u_camCenter, this.camCx, this.camCy);
       gl.uniform1f(this.cableFlowLocs.u_camZoom, this.camZoom);
       gl.uniform1f(this.cableFlowLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.cableFlowLocs.u_yOffset, this.yOffset);
       gl.uniform1f(this.cableFlowLocs.u_time, nowSec);
       gl.uniform1f(this.cableFlowLocs.u_intensity, activeBackboneMix);
       gl.bindVertexArray(this.cableFlowVao);
       gl.drawArrays(gl.LINES, 0, this.cableVertexCount);
+    }
+
+    // Pass 2c & 2d: Continuous GPU Heatmap (Snapshot / Timelapse Mode)
+    // Pass 2c splats smooth Gaussian kernels into half-res HDR heatFbo; Pass 2d color-ramps & traces contours into pulseFbo
+    if (this.aggregateCount > 0) {
+      const hw = Math.max(1, Math.floor(pulseFbo.width / 2));
+      const hh = Math.max(1, Math.floor(pulseFbo.height / 2));
+      if (!this.heatFbo || this.heatFbo.width !== hw || this.heatFbo.height !== hh) {
+        if (this.heatFbo) {
+          gl.deleteFramebuffer(this.heatFbo.fb);
+          gl.deleteTexture(this.heatFbo.tex);
+        }
+        this.heatFbo = this.createFbo(hw, hh, this.supportsHalfFloat);
+      }
+      const heatFbo = this.heatFbo;
+
+      // 2c: Accumulate continuous 3-channel density field
+      gl.bindFramebuffer(gl.FRAMEBUFFER, heatFbo.fb);
+      gl.viewport(0, 0, heatFbo.width, heatFbo.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.useProgram(this.heatSplatProg);
+      gl.uniform2f(this.heatSplatLocs.u_resolution, heatFbo.width, heatFbo.height);
+      gl.uniform2f(this.heatSplatLocs.u_camCenter, this.camCx, this.camCy);
+      gl.uniform1f(this.heatSplatLocs.u_camZoom, this.camZoom);
+      gl.uniform1f(this.heatSplatLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.heatSplatLocs.u_yOffset, this.yOffset);
+      gl.bindVertexArray(this.aggregateVao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.aggregateCount);
+
+      // 2d: Full-res thermal color-ramp + cartographic isoline contours into pulseFbo
+      gl.bindFramebuffer(gl.FRAMEBUFFER, pulseFbo.fb);
+      gl.viewport(0, 0, pulseFbo.width, pulseFbo.height);
+      gl.disable(gl.BLEND);
+      gl.useProgram(this.heatColorProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, heatFbo.tex);
+      gl.uniform1i(this.heatColorLocs.u_heatTex, 0);
+      gl.uniform2f(this.heatColorLocs.u_resolution, pulseFbo.width, pulseFbo.height);
+      gl.uniform2f(this.heatColorLocs.u_camCenter, this.camCx, this.camCy);
+      gl.uniform1f(this.heatColorLocs.u_camZoom, this.camZoom);
+      gl.uniform1f(this.heatColorLocs.u_mapScale, this.mapScale);
+      gl.uniform1f(this.heatColorLocs.u_yOffset, this.yOffset);
+      gl.bindVertexArray(this.emptyVao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
     // Pass 3: Single separable quarter-res Gaussian bloom (Horizontal -> bloomA, Vertical -> bloomB)
@@ -1201,7 +1367,7 @@ export class WebGLMapRenderer {
     gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
     gl.uniform1i(this.compLocs.u_bloomTex, 2);
 
-    gl.uniform1f(this.compLocs.u_bloomIntensity, 0.58);
+    gl.uniform1f(this.compLocs.u_bloomIntensity, this.aggregateCount > 0 ? 0.18 : 0.58);
     // BGP pulses are faded to 0 in Pass 2 on choropleths/backbone; cable flow pulses pass through at full bloom
     gl.uniform1f(this.compLocs.u_pulseDim, 1.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1235,7 +1401,9 @@ export class WebGLMapRenderer {
     }
     gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.instanceVbo);
+    gl.deleteBuffer(this.aggregateVbo);
     gl.deleteVertexArray(this.pulseVao);
+    gl.deleteVertexArray(this.aggregateVao);
     gl.deleteVertexArray(this.emptyVao);
     if (this.cableVbo) gl.deleteBuffer(this.cableVbo);
     if (this.cableVao) gl.deleteVertexArray(this.cableVao);
@@ -1248,6 +1416,8 @@ export class WebGLMapRenderer {
     gl.deleteProgram(this.cableFlowProg);
     gl.deleteProgram(this.landingProg);
     gl.deleteProgram(this.pulseProg);
+    gl.deleteProgram(this.heatSplatProg);
+    gl.deleteProgram(this.heatColorProg);
     gl.deleteProgram(this.blurProg);
     gl.deleteProgram(this.compositeProg);
   }
