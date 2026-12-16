@@ -623,6 +623,7 @@ const MAX_OUTSKIRT_CARDS = MAX_TOP_ROW_CARDS + MAX_BOTTOM_ROW_CARDS;
 function computeOutskirtCards(
   markers: PlacedMarker[],
   fullFrame: boolean,
+  retainedIds?: Set<string>,
 ): OutskirtCardPlacement[] {
   if (markers.length === 0) return [];
 
@@ -630,11 +631,14 @@ function computeOutskirtCards(
   const bottomShelfY = fullFrame ? FULLFRAME_BOTTOM_SHELF_Y : BROADCAST_BOTTOM_SHELF_Y;
   const northCutoffY = fullFrame ? 36 : 31;
 
-  // Keep up to 8 highest-impact alerts so every card stays wide and broadcast-legible
+  // Keep up to 8 highest-impact alerts (preferring active over holding/fading) so cards stay legible
   const prioritized =
     markers.length > MAX_OUTSKIRT_CARDS
       ? [...markers]
           .sort((a, b) => {
+            const aRet = retainedIds?.has(a.id) ? 1 : 0;
+            const bRet = retainedIds?.has(b.id) ? 1 : 0;
+            if (aRet !== bRet) return aRet - bRet;
             if (b.scaleTier !== a.scaleTier) return b.scaleTier - a.scaleTier;
             if (a.severity !== b.severity) return a.severity === 'alert' ? -1 : 1;
             return 0;
@@ -763,17 +767,41 @@ function computeOutskirtCards(
   return placements;
 }
 
-interface ExitingAlertEntry {
+type AlertCardPhase = 'active' | 'holding' | 'fading';
+
+interface RetainedAlertEntry {
   marker: PlacedMarker;
-  outskirt?: OutskirtCardPlacement;
+  phase: 'holding' | 'fading';
+  connectionFading: boolean;
 }
 
-const ALERT_EXIT_MS = 650;
+interface AlertTimers {
+  disconnect?: number;
+  hold?: number;
+  fade?: number;
+}
+
+const ALERT_MIN_VISIBLE_MS = 2600;
+const ALERT_DISCONNECT_MS = 340;
+const ALERT_EXIT_MS = 600;
+
+function clearAlertTimers(timers: AlertTimers | undefined): void {
+  if (!timers) return;
+  if (timers.disconnect !== undefined) window.clearTimeout(timers.disconnect);
+  if (timers.hold !== undefined) window.clearTimeout(timers.hold);
+  if (timers.fade !== undefined) window.clearTimeout(timers.fade);
+}
 
 /**
  * Projects ongoing Cloudflare Radar outages (red) and active live BGP alerts (amber)
  * onto the Mollweide map with snug dot-anchored placement, or rich outskirt callout
- * cards placed in land-free perimeter zones (top corners & Southern Ocean/Antarctica).
+ * cards placed in land-free perimeter zones (top row & Southern Ocean/Antarctica).
+ *
+ * Lifecycle:
+ *   - New alerts fade in cleanly (no blinking).
+ *   - When an alert clears, its map beacon and leader line disconnect immediately,
+ *     while the card stays visible until it has been on screen for at least 2.6s,
+ *     then fades out smoothly.
  */
 export function CloudflareOutageOverlay({
   outages,
@@ -804,123 +832,199 @@ export function CloudflareOutageOverlay({
     [anomalies, aspect, camera, fullFrame, mapScale, outages, outskirtCards, showAllAlerts, yOffset],
   );
 
-  const outskirtPlacements = useMemo(
-    () => (outskirtCards ? computeOutskirtCards(placed, fullFrame) : []),
-    [fullFrame, outskirtCards, placed],
-  );
-
-  const prevActiveRef = useRef<Map<string, ExitingAlertEntry>>(new Map());
-  const exitTimersRef = useRef<Map<string, number>>(new Map());
-  const [exitingMap, setExitingMap] = useState<Map<string, ExitingAlertEntry>>(() => new Map());
+  const prevActiveRef = useRef<Map<string, PlacedMarker>>(new Map());
+  const shownAtMsRef = useRef<Map<string, number>>(new Map());
+  const timersRef = useRef<Map<string, AlertTimers>>(new Map());
+  const [retainedMap, setRetainedMap] = useState<Map<string, RetainedAlertEntry>>(() => new Map());
 
   useEffect(() => {
     if (!animateLifecycle) {
       prevActiveRef.current = new Map();
+      shownAtMsRef.current.clear();
+      for (const t of timersRef.current.values()) clearAlertTimers(t);
+      timersRef.current.clear();
+      setRetainedMap((old) => (old.size > 0 ? new Map() : old));
       return;
     }
 
-    const outskirtById = new Map<string, OutskirtCardPlacement>();
-    for (const p of outskirtPlacements) {
-      outskirtById.set(p.marker.id, p);
-    }
-
-    const currActive = new Map<string, ExitingAlertEntry>();
+    const now = Date.now();
+    const currActive = new Map<string, PlacedMarker>();
     for (const m of placed) {
-      currActive.set(m.id, { marker: m, outskirt: outskirtById.get(m.id) });
+      currActive.set(m.id, m);
+      if (!shownAtMsRef.current.has(m.id)) {
+        shownAtMsRef.current.set(m.id, now);
+      }
     }
 
     const prev = prevActiveRef.current;
-    const newlyGone: [string, ExitingAlertEntry][] = [];
-    for (const [id, entry] of prev) {
+    const newlyGone: [string, PlacedMarker][] = [];
+    for (const [id, marker] of prev) {
       if (!currActive.has(id)) {
-        newlyGone.push([id, entry]);
+        newlyGone.push([id, marker]);
       }
     }
 
     const reappeared: string[] = [];
     for (const id of currActive.keys()) {
-      if (exitTimersRef.current.has(id)) {
+      if (timersRef.current.has(id)) {
         reappeared.push(id);
       }
     }
 
     if (newlyGone.length > 0 || reappeared.length > 0) {
-      setExitingMap((old) => {
-        const next = new Map(old);
-        for (const id of reappeared) {
-          const t = exitTimersRef.current.get(id);
-          if (t !== undefined) window.clearTimeout(t);
-          exitTimersRef.current.delete(id);
-          next.delete(id);
-        }
-        for (const [id, entry] of newlyGone) {
-          const prevTimer = exitTimersRef.current.get(id);
-          if (prevTimer !== undefined) window.clearTimeout(prevTimer);
-          next.set(id, entry);
-          const timerId = window.setTimeout(() => {
-            exitTimersRef.current.delete(id);
-            setExitingMap((cur) => {
+      // Manage timers outside the state updater so React StrictMode double-invocations stay pure
+      const entriesToAdd: [string, RetainedAlertEntry][] = [];
+
+      for (const id of reappeared) {
+        clearAlertTimers(timersRef.current.get(id));
+        timersRef.current.delete(id);
+      }
+
+      for (const [id, marker] of newlyGone) {
+        clearAlertTimers(timersRef.current.get(id));
+        const shownAt = shownAtMsRef.current.get(id) ?? now;
+        const holdRemainingMs = Math.max(0, ALERT_MIN_VISIBLE_MS - (now - shownAt));
+        const initialPhase: 'holding' | 'fading' = holdRemainingMs > 0 ? 'holding' : 'fading';
+
+        entriesToAdd.push([
+          id,
+          {
+            marker,
+            phase: initialPhase,
+            connectionFading: true,
+          },
+        ]);
+
+        const entryTimers: AlertTimers = {};
+
+        // Disconnect leader line and map beacon immediately on alert clearance
+        entryTimers.disconnect = window.setTimeout(() => {
+          const curTimers = timersRef.current.get(id);
+          if (curTimers) curTimers.disconnect = undefined;
+          setRetainedMap((cur) => {
+            const existing = cur.get(id);
+            if (!existing || !existing.connectionFading) return cur;
+            const updated = new Map(cur);
+            updated.set(id, { ...existing, connectionFading: false });
+            return updated;
+          });
+        }, ALERT_DISCONNECT_MS);
+
+        const scheduleFadeCleanup = () => {
+          const curTimers = timersRef.current.get(id) ?? entryTimers;
+          curTimers.fade = window.setTimeout(() => {
+            timersRef.current.delete(id);
+            shownAtMsRef.current.delete(id);
+            setRetainedMap((cur) => {
               if (!cur.has(id)) return cur;
               const pruned = new Map(cur);
               pruned.delete(id);
               return pruned;
             });
           }, ALERT_EXIT_MS);
-          exitTimersRef.current.set(id, timerId);
+          timersRef.current.set(id, curTimers);
+        };
+
+        if (holdRemainingMs > 0) {
+          entryTimers.hold = window.setTimeout(() => {
+            const curTimers = timersRef.current.get(id);
+            if (curTimers) curTimers.hold = undefined;
+            setRetainedMap((cur) => {
+              const existing = cur.get(id);
+              if (!existing || existing.phase === 'fading') return cur;
+              const updated = new Map(cur);
+              updated.set(id, { ...existing, phase: 'fading' });
+              return updated;
+            });
+            scheduleFadeCleanup();
+          }, holdRemainingMs);
+          timersRef.current.set(id, entryTimers);
+        } else {
+          timersRef.current.set(id, entryTimers);
+          scheduleFadeCleanup();
+        }
+      }
+
+      setRetainedMap((old) => {
+        const next = new Map(old);
+        for (const id of reappeared) {
+          next.delete(id);
+        }
+        for (const [id, entry] of entriesToAdd) {
+          next.set(id, entry);
         }
         return next;
       });
     }
 
     prevActiveRef.current = currActive;
-  }, [animateLifecycle, outskirtPlacements, placed]);
+  }, [animateLifecycle, placed]);
 
   useEffect(() => {
-    const timers = exitTimersRef.current;
+    const timers = timersRef.current;
     return () => {
-      for (const t of timers.values()) {
-        window.clearTimeout(t);
-      }
+      for (const t of timers.values()) clearAlertTimers(t);
       timers.clear();
     };
   }, []);
 
   const activeIds = useMemo(() => new Set(placed.map((m) => m.id)), [placed]);
-  const leavingEntries = useMemo(() => {
-    if (!animateLifecycle || exitingMap.size === 0) return [];
-    const list: ExitingAlertEntry[] = [];
-    for (const [id, entry] of exitingMap) {
+
+  const retainedEntries = useMemo(() => {
+    if (!animateLifecycle || retainedMap.size === 0) return [];
+    const list: RetainedAlertEntry[] = [];
+    for (const [id, entry] of retainedMap) {
       if (!activeIds.has(id)) list.push(entry);
     }
     return list;
-  }, [activeIds, animateLifecycle, exitingMap]);
+  }, [activeIds, animateLifecycle, retainedMap]);
 
-  const renderMarkers: { marker: PlacedMarker; leaving: boolean }[] = [
-    ...placed.map((marker) => ({ marker, leaving: false })),
-    ...leavingEntries.map((entry) => ({ marker: entry.marker, leaving: true })),
-  ];
+  const retainedIds = useMemo(
+    () => new Set(retainedEntries.map((e) => e.marker.id)),
+    [retainedEntries],
+  );
 
-  const renderOutskirts: { placement: OutskirtCardPlacement; leaving: boolean }[] = outskirtCards
-    ? [
-        ...outskirtPlacements.map((placement) => ({ placement, leaving: false })),
-        ...leavingEntries
-          .filter((e): e is { marker: PlacedMarker; outskirt: OutskirtCardPlacement } => Boolean(e.outskirt))
-          .map((e) => ({ placement: e.outskirt, leaving: true })),
-      ]
-    : [];
+  const phaseById = useMemo(() => {
+    const map = new Map<string, { phase: AlertCardPhase; showConnection: boolean; connectionFading: boolean }>();
+    for (const m of placed) {
+      map.set(m.id, { phase: 'active', showConnection: true, connectionFading: false });
+    }
+    for (const e of retainedEntries) {
+      map.set(e.marker.id, {
+        phase: e.phase,
+        showConnection: e.connectionFading,
+        connectionFading: e.connectionFading,
+      });
+    }
+    return map;
+  }, [placed, retainedEntries]);
 
-  if (renderMarkers.length === 0) return null;
+  const combinedMarkers = useMemo(
+    () => [...placed, ...retainedEntries.map((e) => e.marker)],
+    [placed, retainedEntries],
+  );
+
+  // Solve outskirt layout across active + held/fading cards together so cards never overlap
+  const outskirtPlacements = useMemo(
+    () => (outskirtCards ? computeOutskirtCards(combinedMarkers, fullFrame, retainedIds) : []),
+    [combinedMarkers, fullFrame, outskirtCards, retainedIds],
+  );
+
+  if (combinedMarkers.length === 0) return null;
 
   const hasLeaders =
     outskirtCards ||
-    renderMarkers.some(({ marker: m }) => m.needsLeader && m.labelX !== null && m.labelY !== null);
+    combinedMarkers.some((m) => m.needsLeader && m.labelX !== null && m.labelY !== null);
 
-  const lifecycleClass = (leaving: boolean) =>
-    !animateLifecycle ? '' : leaving ? 'animate-alert-leave' : 'animate-alert-arrive';
+  const cardLifecycleClass = (phase: AlertCardPhase) =>
+    !animateLifecycle ? '' : phase === 'fading' ? 'animate-alert-leave' : 'animate-alert-arrive';
+
+  const connectionLifecycleClass = (connectionFading: boolean) =>
+    !animateLifecycle ? '' : connectionFading ? 'animate-alert-disconnect' : 'animate-alert-arrive';
 
   return (
     <div className="absolute inset-0 pointer-events-none overflow-hidden">
-      {/* Hairline SVG leader connectors */}
+      {/* Hairline SVG leader connectors (disconnect immediately when alert clears) */}
       {hasLeaders && (
         <svg
           viewBox="0 0 100 100"
@@ -929,13 +1033,17 @@ export function CloudflareOutageOverlay({
           aria-hidden="true"
         >
           {outskirtCards
-            ? renderOutskirts.map(({ placement: { marker: m, anchorX, anchorY, elbowX, elbowY }, leaving }) => {
-                if (!m.hasLocation) return null;
+            ? outskirtPlacements.map(({ marker: m, anchorX, anchorY, elbowX, elbowY }) => {
+                const state = phaseById.get(m.id);
+                if (!m.hasLocation || !state?.showConnection) return null;
                 const isAlert = m.severity === 'alert';
                 const stroke = isAlert ? 'rgba(255, 68, 76, 0.72)' : 'rgba(255, 174, 72, 0.68)';
                 const points = `${m.xPct},${m.yPct} ${elbowX},${elbowY} ${anchorX},${anchorY}`;
                 return (
-                  <g key={`outskirt-leader-${m.id}`} className={lifecycleClass(leaving)}>
+                  <g
+                    key={`outskirt-leader-${m.id}`}
+                    className={connectionLifecycleClass(state.connectionFading)}
+                  >
                     <polyline
                       points={points}
                       fill="none"
@@ -955,14 +1063,23 @@ export function CloudflareOutageOverlay({
                   </g>
                 );
               })
-            : renderMarkers.map(({ marker: m, leaving }) => {
-                if (!m.hasLocation || !m.needsLeader || m.labelX === null || m.labelY === null) return null;
+            : combinedMarkers.map((m) => {
+                const state = phaseById.get(m.id);
+                if (
+                  !m.hasLocation ||
+                  !m.needsLeader ||
+                  m.labelX === null ||
+                  m.labelY === null ||
+                  !state?.showConnection
+                ) {
+                  return null;
+                }
                 const stroke =
                   m.severity === 'alert' ? 'rgba(255, 68, 68, 0.55)' : 'rgba(255, 176, 72, 0.50)';
                 return (
                   <line
                     key={`leader-${m.id}`}
-                    className={lifecycleClass(leaving)}
+                    className={connectionLifecycleClass(state.connectionFading)}
                     x1={m.xPct}
                     y1={m.yPct}
                     x2={m.labelX}
@@ -976,9 +1093,10 @@ export function CloudflareOutageOverlay({
         </svg>
       )}
 
-      {/* Proportional-scale beacon halos & dots (located alerts only) */}
-      {renderMarkers.map(({ marker: m, leaving }) => {
-        if (!m.hasLocation) return null;
+      {/* Proportional-scale beacon halos & dots (located alerts only; disconnect immediately on clearance) */}
+      {combinedMarkers.map((m) => {
+        const state = phaseById.get(m.id);
+        if (!m.hasLocation || !state?.showConnection) return null;
         const isAlert = m.severity === 'alert';
         const dotBg = isAlert ? '#ff1f1f' : '#ffa033';
         const ringBorder = isAlert ? 'rgba(255, 42, 42, 0.72)' : 'rgba(255, 162, 54, 0.65)';
@@ -991,7 +1109,7 @@ export function CloudflareOutageOverlay({
         return (
           <div
             key={`dot-${m.id}`}
-            className={`absolute -translate-x-1/2 -translate-y-1/2 ${lifecycleClass(leaving)}`}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 ${connectionLifecycleClass(state.connectionFading)}`}
             style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
           >
             <div className="relative flex items-center justify-center">
@@ -1065,9 +1183,12 @@ export function CloudflareOutageOverlay({
         );
       })}
 
-      {/* Outskirt rich callout cards (timelapse/snapshot) OR snug in-map pills (live broadcast) */}
+      {/* Outskirt rich callout cards (timelapse/snapshot/live) OR snug in-map pills */}
       {outskirtCards
-        ? renderOutskirts.map(({ placement: { marker: m, anchorEdge, cardLeft, cardCenterY, cardWidth, anchorDotXPct }, leaving }) => {
+        ? outskirtPlacements.map(({ marker: m, anchorEdge, cardLeft, cardCenterY, cardWidth, anchorDotXPct }) => {
+            const state = phaseById.get(m.id);
+            const phase: AlertCardPhase = state?.phase ?? 'active';
+            const showAnchorDot = m.hasLocation && Boolean(state?.showConnection);
             const isAlert = m.severity === 'alert';
             const accentHex = isAlert ? '#ff4650' : '#ffaa38';
             const borderCol = isAlert ? 'rgba(255, 60, 70, 0.62)' : 'rgba(255, 168, 58, 0.56)';
@@ -1109,7 +1230,7 @@ export function CloudflareOutageOverlay({
             return (
               <div
                 key={`outskirt-card-${m.id}`}
-                className={`absolute rounded-[0.44rem] border bg-[#050b16]/94 px-[0.72rem] py-[0.52rem] backdrop-blur-md ${lifecycleClass(leaving)}`}
+                className={`absolute rounded-[0.44rem] border bg-[#050b16]/94 px-[0.72rem] py-[0.52rem] backdrop-blur-md transition-[left,width] duration-300 ease-out ${cardLifecycleClass(phase)}`}
                 style={{
                   top: `${cardCenterY}%`,
                   left: `${cardLeft}%`,
@@ -1119,11 +1240,11 @@ export function CloudflareOutageOverlay({
                   boxShadow: '0 10px 26px rgba(0, 0, 0, 0.78)',
                 }}
               >
-                {/* Leader anchor dot on card perimeter edge (located alerts only) */}
-                {m.hasLocation && (
+                {/* Leader anchor dot on card perimeter edge (disconnects when alert clears) */}
+                {showAnchorDot && (
                   <span
                     aria-hidden="true"
-                    className="absolute h-[0.38rem] w-[0.38rem] rounded-full border border-[#eef6ff]/80"
+                    className={`absolute h-[0.38rem] w-[0.38rem] rounded-full border border-[#eef6ff]/80 ${connectionLifecycleClass(Boolean(state?.connectionFading))}`}
                     style={anchorDotStyle}
                   />
                 )}
@@ -1180,8 +1301,9 @@ export function CloudflareOutageOverlay({
               </div>
             );
           })
-        : renderMarkers.map(({ marker: m, leaving }) => {
+        : combinedMarkers.map((m) => {
             if (!m.hasLocation || (!m.snug && (m.labelX === null || m.labelY === null))) return null;
+            const phase: AlertCardPhase = phaseById.get(m.id)?.phase ?? 'active';
             const isAlert = m.severity === 'alert';
             const pillBorder = isAlert ? 'rgba(255, 42, 42, 0.68)' : 'rgba(255, 160, 51, 0.54)';
             const subColor = isAlert ? '#ff6b6b' : '#ffd08f';
@@ -1211,7 +1333,7 @@ export function CloudflareOutageOverlay({
             return (
               <div
                 key={`label-${m.id}`}
-                className={`absolute inline-flex items-center gap-[0.3rem] whitespace-nowrap rounded-[0.28rem] px-[0.46rem] py-[0.20rem] bg-[#060c18]/92 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border ${lifecycleClass(leaving)}`}
+                className={`absolute inline-flex items-center gap-[0.3rem] whitespace-nowrap rounded-[0.28rem] px-[0.46rem] py-[0.20rem] bg-[#060c18]/92 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border ${cardLifecycleClass(phase)}`}
                 style={{
                   borderColor: pillBorder,
                   ...posStyle,
