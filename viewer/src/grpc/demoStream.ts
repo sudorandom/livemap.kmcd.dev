@@ -634,16 +634,18 @@ export class DemoStreamRunner {
         topFlappiestAsn: topAsn,
         flappiestChangedAtMs,
         anomalies,
+        mitigationPrefixCount: 16,
         mitigations: [
-          create(MitigationMarkerSchema, {
-            asn: 64496, asName: 'Pacific Edge', prefixCount: 6,
-            geo: { lat: 1.35, lon: 103.82 }, expiresAt: BigInt(Math.floor(nowMs / 1000) + 75),
-          }),
-          create(MitigationMarkerSchema, {
-            asn: 64497, asName: 'Prairie Transit', prefixCount: 1,
-            geo: { lat: 41.88, lon: -87.63 }, expiresAt: BigInt(Math.floor(nowMs / 1000) + 75),
-          }),
-        ],
+          { asn: 64496, asName: 'Pacific Edge', lat: 1.35, lon: 103.82, v4: 5, len4: 24, v6: 1, len6: 64 },
+          { asn: 64497, asName: 'Prairie Transit', lat: 41.88, lon: -87.63, v4: 1, len4: 32, v6: 0, len6: 0 },
+          { asn: 64498, asName: 'Alpine Fiber', lat: 47.38, lon: 8.54, v4: 2, len4: 28, v6: 3, len6: 48 },
+          { asn: 64499, asName: 'Southern Cross', lat: -33.87, lon: 151.21, v4: 0, len4: 0, v6: 1, len6: 128 },
+          { asn: 64500, asName: 'Rhine Networks', lat: 50.11, lon: 8.68, v4: 3, len4: 32, v6: 0, len6: 0 },
+        ].map(({ asn, asName, lat, lon, v4, len4, v6, len6 }) => create(MitigationMarkerSchema, {
+          asn, asName, geo: { lat, lon }, expiresAt: BigInt(Math.floor(nowMs / 1000) + 75),
+          prefixCount: v4 + v6, ipv4PrefixCount: v4, ipv6PrefixCount: v6,
+          largestIpv4PrefixLength: len4, largestIpv6PrefixLength: len6,
+        })),
         lastAnomalyAddedAtMs,
         volatileCountries: [
           { countryCode: 'YE', eventCount: 68, percentage: 7.4 },

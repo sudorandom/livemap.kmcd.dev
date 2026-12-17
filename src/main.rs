@@ -156,7 +156,7 @@ struct AppState {
     loading_historical: AtomicBool,
 
     flap_summary: RwLock<FlapSummary>,
-    mitigations: RwLock<Vec<livemap_proto::MitigationMarker>>,
+    mitigations: RwLock<mitigations::MitigationSnapshot>,
     top_largest_org_name: RwLock<String>,
     top_largest_org_ipv4_count: AtomicU64,
     top_rpki_valid_ipv4: AtomicU64,
@@ -512,6 +512,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
             });
         }
         let flaps = self.state.flap_summary.read().clone();
+        let mitigations = self.state.mitigations.read().clone();
         let largest_org_name = self.state.top_largest_org_name.read().clone();
         let largest_org_ipv4_count = self
             .state
@@ -543,7 +544,8 @@ impl LiveMapTrait for LiveMapServiceImpl {
             last_rpki_status: EnumValue::from(RPKIStatus::Unspecified),
             flappiest_network_stats: flaps.leaders,
             flapping_network_count: flaps.network_count,
-            mitigations: self.state.mitigations.read().clone(),
+            mitigations: mitigations.markers,
+            mitigation_prefix_count: Some(mitigations.prefix_count),
             largest_org_name,
             largest_org_ipv4_count,
             rpki_valid_ipv4: self.state.top_rpki_valid_ipv4.load(Ordering::Relaxed),
@@ -3509,6 +3511,8 @@ mod connect_rpc_tests {
         assert_eq!(summary.asn_count, 42);
         assert_eq!(summary.flapping_network_count, Some(8));
         assert_eq!(summary.mitigations.len(), 1);
+        assert_eq!(summary.mitigation_prefix_count, Some(1));
+        assert_eq!(summary.mitigations[0].largest_ipv4_prefix_length, 32);
         assert_eq!(summary.mitigations[0].asn, 64496);
         assert_eq!(summary.mitigations[0].prefix_count, 1);
         assert_eq!(summary.mitigations[0].expires_at, now + 75);

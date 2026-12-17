@@ -12,6 +12,7 @@ import {
 import { LENS_LEGEND, type MapLens } from '../engine/choropleth';
 import { formatOutageCause } from './CloudflareOutageOverlay';
 import { ShapeGlyph } from './ShapeGlyph';
+import { MitigationPanel } from './MitigationPanel';
 
 interface BroadcastDeckProps {
   telemetry: TelemetrySnapshot;
@@ -26,6 +27,7 @@ export type SlideId =
   | 'warnings'
   | 'states'
   | 'flappiest'
+  | 'ddos'
   | 'countries'
   | 'rpki'
   | 'ipv6'
@@ -34,11 +36,13 @@ export type SlideId =
 function readPinnedSlide(): SlideId | null {
   if (typeof window === 'undefined') return null;
   const raw = new URLSearchParams(window.location.search).get('slide');
+  if (raw === 'mitigations') return 'ddos';
   if (
     raw === 'disruptions' ||
     raw === 'warnings' ||
     raw === 'states' ||
     raw === 'flappiest' ||
+    raw === 'ddos' ||
     raw === 'countries' ||
     raw === 'rpki' ||
     raw === 'ipv6' ||
@@ -52,13 +56,14 @@ function readPinnedSlide(): SlideId | null {
 const UNIQUE_SLIDE_ORDER: SlideId[] = [
   'states',
   'flappiest',
+  'ddos',
   'countries',
   'rpki',
   'ipv6',
   'backbone',
 ];
 
-const CORE_CYCLE: SlideId[] = ['states', 'flappiest', 'countries'];
+const CORE_CYCLE: SlideId[] = ['states', 'flappiest', 'ddos', 'countries'];
 
 const SLOW_STRUCTURAL_SLIDES = new Set<SlideId>(['rpki', 'ipv6', 'backbone']);
 
@@ -117,6 +122,13 @@ const SLIDE_META: Record<
     dot: '#ffa033',
     explainer:
       'Ranked by flaps over five minutes. Two collectors must each see a prefix return three times in three minutes.',
+    liveDurationMs: 24_000,
+  },
+  ddos: {
+    title: 'DDoS Mitigation',
+    dot: '#d296ff',
+    explainer:
+      'To block a DDoS flood, networks ask peers to drop traffic to targeted IPs. We detect blackhole tags in BGP updates.',
     liveDurationMs: 24_000,
   },
   countries: {
@@ -999,6 +1011,18 @@ export function BroadcastDeck({
     (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
 
   const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const mitigations = useMemo(
+    () => telemetry.mitigations.filter((m) => Number(m.expiresAt) * 1000 > nowMs),
+    [telemetry.mitigations, nowMs],
+  );
+  const hasMitigations = mitigations.length > 0;
+  // The collector's distinct total is valid only for the complete snapshot.
+  const mitigationPrefixCount = !hasMitigations
+    ? 0
+    : mitigations.length === telemetry.mitigations.length
+      ? telemetry.mitigationPrefixCount
+      : undefined;
   const hasFlappiest =
     flappiestNetworks.length > 0 ||
     (flappingNetworkCount ?? 0) > 0 ||
@@ -1011,6 +1035,7 @@ export function BroadcastDeck({
     if (pinnedSlide === 'disruptions' && hasDisruptions) s.add('disruptions');
     if (pinnedSlide === 'warnings' && hasWarnings) s.add('warnings');
     if (hasFlappiest) s.add('flappiest');
+    if (hasMitigations || pinnedSlide === 'ddos') s.add('ddos');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
     if (hasIpv6) s.add('ipv6');
@@ -1024,6 +1049,7 @@ export function BroadcastDeck({
     hasDisruptions,
     hasWarnings,
     hasFlappiest,
+    hasMitigations,
     hasCountries,
     hasRpki,
     hasIpv6,
@@ -1108,7 +1134,6 @@ export function BroadcastDeck({
   phaseRef.current = phase;
   const [contentFading, setContentFading] = useState(false);
   const [slideEpoch, setSlideEpoch] = useState(0);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const lastAdvanceSignalRef = useRef(advanceSignal);
 
   useEffect(() => {
@@ -1228,7 +1253,16 @@ export function BroadcastDeck({
           });
 
       let nextItems: QueueItem[] = [head];
-      let prevEntry: { slide: SlideId; page?: number } = head;
+      // A new signal may expire before the next full playlist rotation.
+      if (
+        !pinnedSlide &&
+        availableSet.has('ddos') &&
+        head.slide !== 'ddos' &&
+        !prev.items.some((item) => item.slide === 'ddos')
+      ) {
+        nextItems.push(alloc('ddos'));
+      }
+      let prevEntry: { slide: SlideId; page?: number } = nextItems[nextItems.length - 1];
       for (const item of existingUpcoming) {
         if (item.slide === prevEntry.slide && !isPaginatedSlide(item.slide)) continue;
         if (
@@ -1723,6 +1757,14 @@ export function BroadcastDeck({
                   {flappingNetworkCount === 1 ? ' network' : ' networks'} flapped in the last 5 min
                 </span>
               )}
+              {displayedSlide === 'ddos' && (
+                <span className="block mb-[0.2rem] text-[0.88rem] leading-tight font-bold text-[#e7c7ff]">
+                  {mitigations.length.toLocaleString('en-US')} {mitigations.length === 1 ? 'ASN' : 'ASNs'}
+                  {mitigationPrefixCount !== undefined &&
+                    ` · ${mitigationPrefixCount.toLocaleString('en-US')} ${mitigationPrefixCount === 1 ? 'prefix' : 'prefixes'}`}
+                  {' · '}last 75 s
+                </span>
+              )}
               {meta.explainer}
             </p>
 
@@ -1766,6 +1808,10 @@ export function BroadcastDeck({
                 <StateBreakdownColumn rows={leftStateRows} maxRate={maxRate} />
                 <StateBreakdownColumn rows={rightStateRows} maxRate={maxRate} />
               </div>
+            )}
+
+            {displayedSlide === 'ddos' && (
+              <MitigationPanel items={mitigations} durationMs={activeDurationMs} />
             )}
 
             {displayedSlide === 'flappiest' &&

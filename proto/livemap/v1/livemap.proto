@@ -97,6 +97,8 @@ message GetSummaryResponse {
     // Distinct ASNs with a confirmed flap in the last five minutes, before ranking.
     optional uint32 flapping_network_count = 34;
     repeated MitigationMarker mitigations = 35;
+    // Distinct blackholed prefixes across all origin ASNs in the same window.
+    optional uint32 mitigation_prefix_count = 36;
 }
 
 message SourceStats {
@@ -351,5 +353,11 @@ message MitigationMarker {
     string as_name = 2;
     uint32 prefix_count = 3;
     GeoData geo = 4;
-    int64 expires_at = 5; // Unix seconds, based on the last located observation.
+    int64 expires_at = 5; // Unix seconds, based on the last observation.
+    uint32 ipv4_prefix_count = 6;
+    uint32 ipv6_prefix_count = 7;
+    // Shortest prefix length observed in each family, or zero when absent.
+    uint32 largest_ipv4_prefix_length = 8;
+    uint32 largest_ipv6_prefix_length = 9;
+    int64 geo_expires_at = 10; // Unix seconds, based on the last located observation.
 }

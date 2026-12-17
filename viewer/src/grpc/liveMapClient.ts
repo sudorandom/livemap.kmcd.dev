@@ -171,6 +171,7 @@ export interface TelemetrySnapshot {
   topFlappiestAsn: number;
   anomalies: CriticalAnomalyItem[];
   mitigations: MitigationMarker[];
+  mitigationPrefixCount: number | undefined;
   lastAnomalyAddedAtMs: number;
   volatileCountries: VolatileCountryItem[];
   countryNetworkStats: CountryNetworkStatItem[];
@@ -230,6 +231,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     topFlappiestAsn: 0,
     anomalies: [],
     mitigations: [],
+    mitigationPrefixCount: undefined,
     lastAnomalyAddedAtMs: 0,
     volatileCountries: [],
     countryNetworkStats: [],
@@ -391,6 +393,7 @@ export function mapSummaryResponse(
     ...prev,
     anomalies,
     mitigations: resp.mitigations,
+    mitigationPrefixCount: resp.mitigationPrefixCount,
     maxPrependedPath,
     largestOrgName: resp.largestOrgName || prev.largestOrgName,
     largestOrgIpv4Count:

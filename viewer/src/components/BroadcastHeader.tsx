@@ -16,7 +16,7 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
           ? { label: 'CONNECTING', dot: '#5fd4ff', text: '#b3ebff' }
           : loadingHistorical
             ? { label: 'SYNCING', dot: '#c285ff', text: '#e3ccff' }
-            : { label: 'LIVE', dot: '#00f5a0', text: '#9affd9' };
+            : { label: 'LIVE', dot: '#ff3b4e', text: '#ff737e' };
 
   const activeAlertCount = cloudflareOutages.filter((o) => o.ongoing).length;
 

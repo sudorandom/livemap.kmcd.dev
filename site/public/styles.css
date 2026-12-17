@@ -8,8 +8,8 @@
   --text-primary: #f4f8fd;
   --text-secondary: #bdd2e8;
   --text-muted: #8ea8c4;
-  --signal-live: #00f5a0;
   --signal-red: #ff3b4e;
+  --signal-live: var(--signal-red);
   --signal-amber: #ffa033;
   --signal-purple: #c285ff;
   --signal-cyan: #5fd4ff;
@@ -131,7 +131,7 @@ button:focus-visible {
 
 .status-dot.is-live {
   background: var(--signal-live);
-  box-shadow: 0 0 10px rgba(0, 245, 160, 0.75);
+  box-shadow: 0 0 10px rgba(255, 59, 78, 0.75);
   animation: pulse-dot 2s ease-in-out infinite;
 }
 
@@ -154,9 +154,9 @@ button:focus-visible {
 }
 
 .status-pill.is-live {
-  border-color: rgba(0, 245, 160, 0.42);
-  background: rgba(0, 245, 160, 0.12);
-  color: #8affd4;
+  border-color: rgba(255, 59, 78, 0.42);
+  background: rgba(255, 59, 78, 0.12);
+  color: #ff737e;
 }
 
 .status-pill.is-offline {
@@ -253,8 +253,8 @@ button:focus-visible {
   gap: 1rem;
   padding: 0.72rem 1rem;
   border-radius: var(--radius-md);
-  border: 1px solid rgba(0, 245, 160, 0.36);
-  background: rgba(0, 245, 160, 0.08);
+  border: 1px solid rgba(255, 59, 78, 0.36);
+  background: rgba(255, 59, 78, 0.08);
   font-size: 0.94rem;
 }
 
@@ -411,14 +411,14 @@ button:focus-visible {
 
 .btn-live {
   background: var(--signal-live);
-  color: #03150e;
+  color: #140308;
   font-weight: 700;
   padding: 0.44rem 0.88rem;
   font-size: 0.85rem;
 }
 
 .btn-live:hover {
-  background: #3bffb8;
+  background: #ff6473;
 }
 
 .btn-ghost {
@@ -472,9 +472,9 @@ button:focus-visible {
 }
 
 .mono-tag.is-live {
-  color: #8affd4;
-  background: rgba(0, 245, 160, 0.12);
-  border-color: rgba(0, 245, 160, 0.36);
+  color: #ff737e;
+  background: rgba(255, 59, 78, 0.12);
+  border-color: rgba(255, 59, 78, 0.36);
 }
 
 .stage-caption {

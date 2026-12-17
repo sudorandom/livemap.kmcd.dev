@@ -3,6 +3,7 @@ import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { Ipv6LabelsOverlay } from './components/Ipv6LabelsOverlay';
+import { MitigationMarkers } from './components/MitigationMarkers';
 import { PeeringHubsOverlay } from './components/PeeringHubsOverlay';
 import { RpkiLabelsOverlay } from './components/RpkiLabelsOverlay';
 import { SnapshotView, type SnapshotConfig } from './components/SnapshotView';
@@ -436,6 +437,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     [desiredMapLens, telemetry.countryNetworkStats, telemetry.volatileCountries],
   );
 
+  const showMitigationMap = !minimalUi && activeSlide === 'ddos';
   const isBackboneLens = desiredMapLens === 'backbone';
   const effectiveMapLens: MapLens = isBackboneLens
     ? 'backbone'
@@ -474,8 +476,18 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
       {/* Full-bleed GPU WebGL2 Elevation, Bathymetry, Submarine Cables, Pulses & Bloom Canvas */}
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {/* Active Cloudflare Radar Outages & Live BGP Alert Outskirt Cards */}
-      {!hideUi && effectiveMapLens === 'live' && (
+      {!hideUi && effectiveMapLens === 'live' && showMitigationMap && (
+        <MitigationMarkers
+          showAll
+          items={telemetry.mitigations}
+          camera={GLOBAL_CAMERA}
+          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+          aspect={aspect}
+        />
+      )}
+
+      {/* Unmount the alert layer so even held and fading cards leave with the slide. */}
+      {!hideUi && effectiveMapLens === 'live' && !showMitigationMap && (
         <CloudflareOutageOverlay
           outages={telemetry.cloudflareOutages}
           anomalies={telemetry.anomalies}
