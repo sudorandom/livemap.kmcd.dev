@@ -89,6 +89,21 @@ test('a lone network keeps the second column empty', () => {
   assert.equal(html.match(/<li\b/g)?.length, 1);
 });
 
+test('the DDoS panel gives names a full line and room to wrap in two-row layouts', () => {
+  const networks = Array.from({ length: 6 }, (_, i) => ({
+    ...marker, asn: 64500 + i, asName: 'Example Regional Internet Services and Communications',
+    ipv4PrefixCount: 1, largestIpv4PrefixLength: 32,
+  }));
+  for (const count of [1, 2, 3, 4]) {
+    const html = panelMarkup(networks.slice(0, count), count);
+    assert.equal(html.match(/basis-full line-clamp-2/g)?.length, count);
+    assert.equal(html.match(/>1 prefix</g)?.length, count);
+  }
+  const dense = panelMarkup(networks, 6);
+  assert.doesNotMatch(dense, /basis-full line-clamp-2/);
+  assert.equal(dense.match(/<li\b/g)?.length, 6);
+});
+
 test('network bars share a prefix-count scale across families and pages', () => {
   const html = panelMarkup([
     ...[24, 25, 26, 32].map((length, i) => ({

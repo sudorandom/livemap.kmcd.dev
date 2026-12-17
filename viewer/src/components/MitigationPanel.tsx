@@ -40,19 +40,29 @@ function rankNetworks(items: MitigationMarker[]) {
   return { groups: [rank(v4), rank(v6)].filter((group) => group.length), maxCount };
 }
 
-function NetworkBar({ entry, maxCount }: { entry: Entry; maxCount: number }) {
+function NetworkBar({ entry, maxCount, expanded }: {
+  entry: Entry;
+  maxCount: number;
+  expanded: boolean;
+}) {
   const { network, family, count } = entry;
   const asn = `AS${network.asn}`;
   const name = network.asName && network.asName !== asn ? network.asName : '';
   const accent = family === 'IPv6' ? '#76e8ff' : '#deaaff';
   return (
-    <li className="min-w-0 space-y-[0.2rem]">
-      <div className="flex items-baseline gap-[0.35rem] leading-tight">
-        <span className="truncate text-[0.86rem] font-bold text-[#f4f8fd]">{name || asn}</span>
+    <li className="min-w-0 self-end space-y-[0.12rem]">
+      <div className={`flex items-baseline gap-x-[0.35rem] ${expanded ? 'flex-wrap leading-[1.05]' : 'leading-[1.12]'}`}>
+        <span
+          className={`text-deck-emphasis font-bold text-[#f4f8fd] ${expanded && name
+            ? 'basis-full line-clamp-2 break-words'
+            : 'truncate'}`}
+        >
+          {name || asn}
+        </span>
         {name && (
-          <span className="shrink-0 font-mono-num text-[0.68rem] text-[#9eb6cf]">{asn}</span>
+          <span className="shrink-0 font-mono-num text-deck-detail text-[#9eb6cf]">{asn}</span>
         )}
-        <span className="ml-auto shrink-0 font-mono-num text-[0.76rem] font-semibold" style={{ color: accent }}>
+        <span className="ml-auto shrink-0 font-mono-num text-deck-value font-semibold" style={{ color: accent }}>
           {count.toLocaleString('en-US')} {count === 1 ? 'prefix' : 'prefixes'}
         </span>
       </div>
@@ -82,7 +92,7 @@ export function MitigationPanel({ items, durationMs }: { items: MitigationMarker
   }, [pages, durationMs]);
 
   if (!items.length) {
-    return <p className="text-center text-[0.95rem] text-[#c2d6ea]">No recent mitigation signals.</p>;
+    return <p className="text-center text-deck-emphasis text-[#c2d6ea]">No recent mitigation signals.</p>;
   }
 
   return (
@@ -92,21 +102,23 @@ export function MitigationPanel({ items, durationMs }: { items: MitigationMarker
           const start = ((page % pages) % Math.ceil(rows.length / pageSize)) * pageSize;
           const visible = rows.slice(start, start + pageSize);
           const split = groups.length === 1;
+          const rowCount = Math.ceil(visible.length / (split ? 2 : 1));
+          const expanded = rowCount === 1 || (rowCount === 2 && pages === 1);
           return (
             <ol
               key={rows[0].family ?? 'combined'}
               aria-label={rows[0].family ?? 'Networks'}
-              className={`grid flex-1 min-w-0 gap-x-[1.25rem] gap-y-[0.55rem] ${split ? 'grid-cols-2' : 'grid-cols-1'}`}
+              className={`grid flex-1 min-w-0 gap-x-[1.25rem] gap-y-[0.32rem] ${split ? 'grid-cols-2' : 'grid-cols-1'}`}
             >
               {visible.map((entry) => (
-                <NetworkBar key={entry.network.asn} entry={entry} maxCount={maxCount} />
+                <NetworkBar key={entry.network.asn} entry={entry} maxCount={maxCount} expanded={expanded} />
               ))}
             </ol>
           );
         })}
       </div>
       {pages > 1 && (
-        <span className="self-end font-mono-num text-[0.66rem] leading-tight text-[#9eb6cf]">
+        <span className="self-end font-mono-num text-deck-detail leading-tight text-[#9eb6cf]">
           {page % pages + 1}/{pages}
         </span>
       )}

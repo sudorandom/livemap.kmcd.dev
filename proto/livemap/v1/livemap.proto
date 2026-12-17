@@ -279,6 +279,7 @@ service LiveMapService {
     rpc GetCloudflareOutages(GetCloudflareOutagesRequest) returns (GetCloudflareOutagesResponse);
     rpc GetActivityAggregate(GetActivityAggregateRequest) returns (GetActivityAggregateResponse);
     rpc GetActivityHistory(GetActivityHistoryRequest) returns (GetActivityHistoryResponse);
+    rpc GetRecentVulnerabilities(GetRecentVulnerabilitiesRequest) returns (GetRecentVulnerabilitiesResponse);
 }
 
 message CloudflareOutage {
@@ -360,4 +361,28 @@ message MitigationMarker {
     uint32 largest_ipv4_prefix_length = 8;
     uint32 largest_ipv6_prefix_length = 9;
     int64 geo_expires_at = 10; // Unix seconds, based on the last located observation.
+}
+
+message GetRecentVulnerabilitiesRequest {}
+
+message KnownExploitedVulnerability {
+    string cve_id = 1;
+    string name = 2;
+    string date_added = 3; // CISA KEV catalog date (YYYY-MM-DD).
+    optional float cvss_score = 4; // NVD base score, absent when unscored.
+}
+
+message VulnerabilityWeek {
+    string week_start = 1; // Monday in UTC (YYYY-MM-DD).
+    uint32 critical = 2; // CVSS >= 9.
+    uint32 high = 3; // 7 <= CVSS < 9.
+    uint32 below_seven = 4;
+    uint32 unscored = 5;
+}
+
+message GetRecentVulnerabilitiesResponse {
+    repeated KnownExploitedVulnerability vulnerabilities = 1;
+    int64 updated_at = 2; // Last successful catalog fetch in Unix seconds.
+    bool refresh_failed = 3;
+    repeated VulnerabilityWeek weekly = 4; // Trailing year, oldest first. Boundary weeks can be partial.
 }

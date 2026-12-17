@@ -12,6 +12,8 @@ import {
 import { LENS_LEGEND, type MapLens } from '../engine/choropleth';
 import { formatOutageCause } from './CloudflareOutageOverlay';
 import { ShapeGlyph } from './ShapeGlyph';
+import { VulnerabilityTrend } from './VulnerabilityTrend';
+import { VulnerabilityPanel } from './VulnerabilityPanel';
 import { MitigationPanel } from './MitigationPanel';
 
 interface BroadcastDeckProps {
@@ -28,6 +30,7 @@ export type SlideId =
   | 'states'
   | 'flappiest'
   | 'ddos'
+  | 'vulnerabilities'
   | 'countries'
   | 'rpki'
   | 'ipv6'
@@ -43,6 +46,7 @@ function readPinnedSlide(): SlideId | null {
     raw === 'states' ||
     raw === 'flappiest' ||
     raw === 'ddos' ||
+    raw === 'vulnerabilities' ||
     raw === 'countries' ||
     raw === 'rpki' ||
     raw === 'ipv6' ||
@@ -57,6 +61,7 @@ const UNIQUE_SLIDE_ORDER: SlideId[] = [
   'states',
   'flappiest',
   'ddos',
+  'vulnerabilities',
   'countries',
   'rpki',
   'ipv6',
@@ -65,13 +70,14 @@ const UNIQUE_SLIDE_ORDER: SlideId[] = [
 
 const CORE_CYCLE: SlideId[] = ['states', 'flappiest', 'ddos', 'countries'];
 
-const SLOW_STRUCTURAL_SLIDES = new Set<SlideId>(['rpki', 'ipv6', 'backbone']);
+const SLOW_SLIDES = new Set<SlideId>(['rpki', 'ipv6', 'backbone', 'vulnerabilities']);
 
 // Keep live BGP states, disruptions, alerts, flappiest, and volatility front and center.
 // Slow-changing structural lenses (RPKI, IPv6, Backbone) appear at most once every ~5+ minutes.
 const WEIGHTED_PLAYLIST: SlideId[] = [
   ...CORE_CYCLE,
   ...CORE_CYCLE,
+  'vulnerabilities',
   ...CORE_CYCLE,
   ...CORE_CYCLE,
   'rpki',
@@ -114,14 +120,14 @@ const SLIDE_META: Record<
     title: 'BGP State Breakdown',
     dot: '#b0b0b0',
     explainer:
-      'Blue shows routine BGP updates, purple pulses show path hunting, orange marks flaps, and red marks breaks. Purple shields signal DDoS mitigation.',
+      'Blue marks routine updates, purple shows path hunting, orange signals flaps, and red flags breaks. Purple shields show DDoS mitigation.',
     liveDurationMs: 28_000,
   },
   flappiest: {
     title: 'Flappiest Networks',
     dot: '#ffa033',
     explainer:
-      'Ranked by flaps over five minutes. Two collectors must each see a prefix return three times in three minutes.',
+      'Ranked by flaps in five minutes. Two collectors must each see a prefix return three times in three minutes.',
     liveDurationMs: 24_000,
   },
   ddos: {
@@ -131,32 +137,39 @@ const SLIDE_META: Record<
       'To block a DDoS flood, networks ask peers to drop traffic to targeted IPs. We detect blackhole tags in BGP updates.',
     liveDurationMs: 24_000,
   },
+  vulnerabilities: {
+    title: 'Exploited CVEs',
+    dot: '#ff809e',
+    explainer:
+      'CISA tracks flaws exploited in real attacks.',
+    liveDurationMs: 24_000,
+  },
   countries: {
     title: 'Regional Volatility',
     dot: '#ff6b4a',
     explainer:
-      'Routing churn often spikes inside one region at a time. Power drops, subsea cable cuts, and local maintenance windows show up here as sudden waves.',
+      'Power outages, cable cuts, and maintenance can trigger spikes in routing changes across a region.',
     liveDurationMs: 22_000,
   },
   rpki: {
     title: 'RPKI Route Security',
     dot: '#00f5a0',
     explainer:
-      'BGP runs on the honor system, so routers can accidentally announce another network\'s IPs. RPKI adds cryptographic signatures to verify prefix ownership.',
+      'RPKI uses signed records to check whether a network is authorized to announce an IP prefix.',
     liveDurationMs: 24_000,
   },
   ipv6: {
     title: 'IPv6 Adoption',
     dot: '#7b9dff',
     explainer:
-      'IPv6 expands the internet beyond 32-bit IPv4 addresses. Adoption varies sharply by country as ISPs upgrade core and mobile networks.',
+      'IPv6 expands the supply of IP addresses. Adoption varies as providers upgrade their networks.',
     liveDurationMs: 24_000,
   },
   backbone: {
     title: 'Internet Backbone',
     dot: '#5fd4ff',
     explainer:
-      'Submarine fiber cables carry international traffic between continents, where public internet exchanges (IXPs) interconnect thousands of networks.',
+      'Subsea cables link continents. Internet exchanges let thousands of networks share traffic directly.',
     liveDurationMs: 24_000,
   },
 };
@@ -294,7 +307,7 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
     <div className="px-[1rem] py-[0.42rem] border-r hud-divider flex flex-col justify-between font-mono-num leading-none">
       {/* Row 1: Throughput + Live Sparkline */}
       <div className="flex items-center gap-[0.65rem]">
-        <span className="text-[0.64rem] font-semibold uppercase tracking-[0.07em] text-[#a5bdd6] shrink-0">
+        <span className="text-deck-label font-semibold uppercase tracking-[0.07em] text-[#a5bdd6] shrink-0">
           Events
         </span>
 
@@ -334,10 +347,10 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
         </div>
 
         <div className="flex items-baseline gap-[0.22rem] shrink-0">
-          <span className="text-[#f7fafe] font-bold text-[0.9rem]">
+          <span className="text-[#f7fafe] font-bold text-deck-emphasis">
             {isDisconnected ? '0' : formatRate(messagesPerSecond)}
           </span>
-          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">msg/s</span>
+          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">msg/s</span>
         </div>
       </div>
 
@@ -365,25 +378,25 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
                     boxShadow: `0 0 6px ${dotColor}`,
                   }}
                 />
-                <span className="text-[0.6rem] font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
+                <span className="text-deck-label font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
                   {src.source}
                 </span>
               </div>
               {isDisconnected ? (
-                <span className="text-[0.76rem] font-bold tracking-[0.06em] text-[#ff8295]">
+                <span className="text-deck-value font-bold tracking-[0.06em] text-[#ff8295]">
                   ERR
                 </span>
               ) : isConnecting ? (
-                <span className="text-[0.76rem] font-bold tracking-[0.06em] text-[#b3ebff]">
+                <span className="text-deck-value font-bold tracking-[0.06em] text-[#b3ebff]">
                   SYNC
                 </span>
               ) : (
                 <span
-                  className="text-[0.78rem] font-bold"
+                  className="text-deck-value font-bold"
                   style={{ color: active ? '#f4f8fd' : '#ff8295' }}
                 >
                   {formatRate(src.messagesPerSecond)}
-                  <span className="text-[#8ea8c4] text-[0.6rem] font-medium">/s</span>
+                  <span className="text-[#8ea8c4] text-deck-label font-medium">/s</span>
                 </span>
               )}
             </div>
@@ -402,12 +415,12 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
                 boxShadow: cfStatus.active ? `0 0 6px ${cfStatus.dot}` : undefined,
               }}
             />
-            <span className="text-[0.6rem] font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
+            <span className="text-deck-label font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
               CF Radar
             </span>
           </div>
           <span
-            className="text-[0.76rem] font-bold tracking-[0.06em]"
+            className="text-deck-value font-bold tracking-[0.06em]"
             style={{ color: cfStatus.text }}
           >
             {cfStatus.label}
@@ -416,22 +429,22 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
       </div>
 
       {/* Row 3: Global Table Scale */}
-      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] pt-[0.38rem] border-t hud-divider text-[0.76rem]">
+      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] pt-[0.38rem] border-t hud-divider text-deck-value">
         <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
           <span className="text-[#eef5fd] font-semibold">{formatShortNumber(asnCount)}</span>
-          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">ASNs</span>
+          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">ASNs</span>
         </div>
         <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
           <span className="text-[#eef5fd] font-semibold">
             {formatShortNumber(ipv4PrefixCount)}
           </span>
-          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">IPv4</span>
+          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">IPv4</span>
         </div>
         <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
           <span className="text-[#eef5fd] font-semibold">
             {formatShortNumber(ipv6PrefixCount)}
           </span>
-          <span className="text-[#a5bdd6] text-[0.62rem] font-semibold uppercase">IPv6</span>
+          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">IPv6</span>
         </div>
       </div>
     </div>
@@ -447,7 +460,7 @@ function StateBreakdownColumn({
 }) {
   return (
     <div className="flex flex-col leading-tight">
-      <div className="grid grid-cols-[1.1rem_1fr_3.8rem_3.4rem_3.8rem_3.6rem] items-baseline gap-x-[0.3rem] font-mono-num text-[0.64rem] font-semibold text-[#8ea8c4] uppercase pb-[0.14rem] mb-[0.1rem] border-b hud-divider">
+      <div className="grid grid-cols-[1.1rem_minmax(0,1fr)_3.3rem_3.15rem_3.3rem_3.3rem] items-baseline gap-x-[0.2rem] font-mono-num text-deck-label font-semibold text-[#8ea8c4] uppercase pb-[0.14rem] mb-[0.1rem] border-b hud-divider">
         <span />
         <span>Type</span>
         <span className="text-right">MSG/s</span>
@@ -465,7 +478,7 @@ function StateBreakdownColumn({
           return (
             <div
               key={row.type}
-              className="relative grid grid-cols-[1.1rem_1fr_3.8rem_3.4rem_3.8rem_3.6rem] items-center gap-x-[0.3rem] py-[0.1rem] rounded-[0.18rem]"
+              className="relative grid grid-cols-[1.1rem_minmax(0,1fr)_3.3rem_3.15rem_3.3rem_3.3rem] items-center gap-x-[0.2rem] py-[0.08rem] rounded-[0.18rem]"
               style={{ opacity: active ? 1 : 0.42 }}
             >
               {barPct > 0 && (
@@ -481,24 +494,24 @@ function StateBreakdownColumn({
                 <ShapeGlyph shape={row.shape} color={row.uiHex} active={active} />
               </div>
               <span
-                className="relative z-10 font-semibold text-[0.8rem] truncate"
+                className="relative z-10 font-semibold text-deck-body truncate"
                 style={{ color: active ? row.uiHex : '#9cb4cd' }}
               >
                 {row.name}
               </span>
               <span
-                className="relative z-10 font-mono-num text-[0.78rem] text-right font-bold"
+                className="relative z-10 font-mono-num text-deck-value text-right font-bold"
                 style={{ color: active ? '#f7fafe' : '#859db6' }}
               >
                 {formatRate(row.rate)}
               </span>
-              <span className="relative z-10 font-mono-num text-[0.76rem] text-right text-[#d0e1f2]">
+              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#d0e1f2]">
                 {formatShortNumber(row.asnCount)}
               </span>
-              <span className="relative z-10 font-mono-num text-[0.76rem] text-right text-[#eef5fd]">
+              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#eef5fd]">
                 {formatShortNumber(row.ipv4PrefixCount)}
               </span>
-              <span className="relative z-10 font-mono-num text-[0.76rem] text-right text-[#d0e1f2]">
+              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#d0e1f2]">
                 {formatShortNumber(row.ipv6PrefixCount)}
               </span>
             </div>
@@ -536,10 +549,10 @@ function RpkiColumnMeter({
       }`}
     >
       <div className="flex items-baseline gap-[0.55rem] font-mono-num">
-        <span className="text-[0.88rem] font-bold tracking-[0.05em] text-[#f4f8fd]">
+        <span className="text-deck-emphasis font-bold tracking-[0.05em] text-[#f4f8fd]">
           {protocol}
         </span>
-        <span className="text-[0.7rem] text-[#8ea8c4]">
+        <span className="text-deck-detail text-[#8ea8c4]">
           {formatShortNumber(valid + invalid + notFound)} total prefixes
         </span>
       </div>
@@ -578,31 +591,31 @@ function RpkiColumnMeter({
 
       <div className="grid grid-cols-3 gap-[0.5rem] pt-[0.06rem]">
         <div className="flex flex-col items-start gap-[0.08rem]">
-          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-[0.6rem] uppercase tracking-[0.05em] text-[#8ea8c4]">
+          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">
             <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#19f7a8]" />
             Valid
           </span>
-          <span className="font-mono-num text-[0.92rem] font-bold text-[#19f7a8] leading-none">
+          <span className="font-mono-num text-deck-emphasis font-bold text-[#19f7a8] leading-none">
             {validPct.toFixed(1)}%
           </span>
         </div>
 
         <div className="flex flex-col items-center gap-[0.08rem]">
-          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-[0.6rem] uppercase tracking-[0.05em] text-[#8ea8c4]">
+          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">
             <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#ff5c7c]" />
             Invalid
           </span>
-          <span className="font-mono-num text-[0.92rem] font-bold text-[#ff5c7c] leading-none">
+          <span className="font-mono-num text-deck-emphasis font-bold text-[#ff5c7c] leading-none">
             {invalidPct.toFixed(1)}%
           </span>
         </div>
 
         <div className="flex flex-col items-end gap-[0.08rem]">
-          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-[0.6rem] uppercase tracking-[0.05em] text-[#8ea8c4]">
+          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">
             <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#6c829b]" />
             Unsigned
           </span>
-          <span className="font-mono-num text-[0.92rem] font-bold text-[#c6d8ea] leading-none">
+          <span className="font-mono-num text-deck-emphasis font-bold text-[#c6d8ea] leading-none">
             {unknownPct.toFixed(1)}%
           </span>
         </div>
@@ -660,18 +673,18 @@ function ActiveDisruptionColumns({
                     className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
                     style={{ backgroundColor: '#ff2424', boxShadow: '0 0 8px #ff2424' }}
                   />
-                  <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#ff4d4d] whitespace-nowrap">
+                  <span className="font-mono-num text-deck-detail font-bold tracking-[0.05em] text-[#ff4d4d] whitespace-nowrap">
                     {formatOutageCause(item.outageCause)}
                   </span>
                 </div>
                 {elapsed && (
-                  <span className="font-mono-num text-[0.68rem] text-[#9eb6cf] shrink-0">
+                  <span className="font-mono-num text-deck-detail text-[#9eb6cf] shrink-0">
                     {elapsed}
                   </span>
                 )}
               </div>
 
-              <div className="text-[0.84rem] leading-[1.2] font-semibold text-[#f4f8fd] break-words">
+              <div className="text-deck-body leading-[1.2] font-semibold text-[#f4f8fd] break-words">
                 {locText}
                 {item.scope && item.scope.toLowerCase() !== locText.toLowerCase() ? (
                   <span className="text-[#b6cae0] font-normal"> · {item.scope}</span>
@@ -679,13 +692,13 @@ function ActiveDisruptionColumns({
               </div>
 
               {asnText && (
-                <div className="font-mono-num text-[0.72rem] leading-[1.2] font-medium text-[#c2d5e8] break-words">
+                <div className="font-mono-num text-deck-value leading-[1.2] font-medium text-[#c2d5e8] break-words">
                   {asnText}
                 </div>
               )}
 
               {item.description && (
-                <div className="text-[0.72rem] text-[#9eb6cf] line-clamp-2 leading-[1.24]">
+                <div className="text-deck-value text-[#9eb6cf] line-clamp-2 leading-[1.24]">
                   {item.description}
                 </div>
               )}
@@ -710,42 +723,42 @@ function ActiveDisruptionColumns({
                     boxShadow: '0 0 8px rgba(255, 160, 51, 0.7)',
                   }}
                 />
-                <span className="font-mono-num text-[0.68rem] font-bold tracking-[0.05em] text-[#ffc56b] whitespace-nowrap">
+                <span className="font-mono-num text-deck-detail font-bold tracking-[0.05em] text-[#ffc56b] whitespace-nowrap">
                   {item.typeLabel}
                 </span>
               </div>
               {hasCompactImpact && (
-                <span className="font-mono-num text-[0.68rem] font-medium text-[#c2d5e8] whitespace-nowrap shrink-0">
+                <span className="font-mono-num text-deck-detail font-medium text-[#c2d5e8] whitespace-nowrap shrink-0">
                   {item.impactLine}
                 </span>
               )}
             </div>
 
-            <div className="text-[0.84rem] leading-[1.2] font-semibold text-[#f4f8fd] break-words">
+            <div className="text-deck-body leading-[1.2] font-semibold text-[#f4f8fd] break-words">
               {item.detailValue}
             </div>
 
             {item.locationSummary && (
-              <div className="text-[0.74rem] leading-[1.2] text-[#b4c9df] break-words">
+              <div className="text-deck-value leading-[1.2] text-[#b4c9df] break-words">
                 {item.locationSummary}
               </div>
             )}
 
             {!hasCompactImpact && (
-              <div className="font-mono-num text-[0.72rem] font-medium text-[#c2d5e8] leading-[1.22] break-words">
+              <div className="font-mono-num text-deck-value font-medium text-[#c2d5e8] leading-[1.22] break-words">
                 {item.impactLine}
               </div>
             )}
 
             {item.secondaryValue && (
-              <div className="text-[0.74rem] leading-[1.2] text-[#b4c9df] break-words">
+              <div className="text-deck-value leading-[1.2] text-[#b4c9df] break-words">
                 <span className="text-[#86a0bc]">{item.secondaryLabel}: </span>
                 {item.secondaryValue}
               </div>
             )}
 
             {item.prefixesSummary && (
-              <div className="font-mono-num text-[0.7rem] leading-[1.2] text-[#8ea8c4] break-words">
+              <div className="font-mono-num text-deck-detail leading-[1.2] text-[#8ea8c4] break-words">
                 {item.prefixesSummary}
               </div>
             )}
@@ -1016,6 +1029,15 @@ export function BroadcastDeck({
     () => telemetry.mitigations.filter((m) => Number(m.expiresAt) * 1000 > nowMs),
     [telemetry.mitigations, nowMs],
   );
+  const catalog = telemetry.vulnerabilityCatalog;
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const yesterday = new Date(nowMs - 86_400_000).toISOString().slice(0, 10);
+  // Expire entries even if the viewer stays disconnected across UTC midnight.
+  const vulnerabilities = useMemo(
+    () => catalog?.vulnerabilities.filter((v) => v.dateAdded === today || v.dateAdded === yesterday) ?? [],
+    [catalog, today, yesterday],
+  );
+  const hasVulnerabilities = vulnerabilities.length > 0;
   const hasMitigations = mitigations.length > 0;
   // The collector's distinct total is valid only for the complete snapshot.
   const mitigationPrefixCount = !hasMitigations
@@ -1036,6 +1058,7 @@ export function BroadcastDeck({
     if (pinnedSlide === 'warnings' && hasWarnings) s.add('warnings');
     if (hasFlappiest) s.add('flappiest');
     if (hasMitigations || pinnedSlide === 'ddos') s.add('ddos');
+    if (hasVulnerabilities || pinnedSlide === 'vulnerabilities') s.add('vulnerabilities');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
     if (hasIpv6) s.add('ipv6');
@@ -1050,6 +1073,7 @@ export function BroadcastDeck({
     hasWarnings,
     hasFlappiest,
     hasMitigations,
+    hasVulnerabilities,
     hasCountries,
     hasRpki,
     hasIpv6,
@@ -1543,7 +1567,7 @@ export function BroadcastDeck({
     const wentLive = !prevLiveForTransitionRef.current && hasStatesReady;
     prevLiveForTransitionRef.current = hasStatesReady;
     if (!wentLive || pinnedSlide || manualMode) return;
-    if (queue[0] && SLOW_STRUCTURAL_SLIDES.has(queue[0].slide)) {
+    if (queue[0] && SLOW_SLIDES.has(queue[0].slide)) {
       startTransition(pickDefaultSlide(availableSet));
     }
   }, [hasStatesReady, pinnedSlide, manualMode, phase, queue, availableSet, startTransition]);
@@ -1614,18 +1638,18 @@ export function BroadcastDeck({
   const globalIpv6Pct =
     totalGlobalPrefixes > 0 ? (ipv6PrefixCount / totalGlobalPrefixes) * 100 : 0;
   const maxIpv6CountryPct = Math.max(10, ...topIpv6Countries.map((c) => c.sharePct));
+  const trend = displayedSlide === 'vulnerabilities' && catalog?.weekly?.length ? catalog : null;
   const activeLegend = activeMapLens !== 'live' ? LENS_LEGEND[activeMapLens] : null;
 
   return (
-    <section className="hud-panel rounded-[0.55rem] h-[8.1rem] w-full grid grid-cols-[23.5rem_1fr] overflow-hidden">
-      {/* Left Fixed Rail: Live Feed Status & Scale */}
+    <section className="hud-panel rounded-[0.55rem] h-[8.45rem] w-full grid grid-cols-[23.5rem_1fr] overflow-hidden">
       <FeedStatusRail telemetry={telemetry} />
 
       {/* Right Rotating Stage: Plain-English Context + Wide Live Data */}
       <div className="relative min-w-0 h-full overflow-hidden">
         <div className="grid grid-cols-[21.5rem_1fr] h-full px-[1.1rem] py-[0.36rem] gap-[1.1rem]">
           {/* Context Column */}
-          <div className="border-r hud-divider pr-[1.05rem] py-[0.12rem] flex flex-col gap-[0.42rem] min-w-0">
+          <div className="border-r hud-divider pr-[1.05rem] py-[0.12rem] flex flex-col gap-[0.33rem] min-w-0">
             <div className="flex items-center justify-between gap-[0.5rem]">
               {/* Title fades cleanly on slide swap while dots stay persistently visible */}
               <div
@@ -1639,11 +1663,11 @@ export function BroadcastDeck({
                     boxShadow: `0 0 8px ${meta.dot}`,
                   }}
                 />
-                <h2 className="font-display font-bold tracking-[0.06em] text-[1.06rem] uppercase text-[#f4f8fd] leading-none truncate">
+                <h2 className="font-display font-bold tracking-[0.03em] text-deck-title [font-size-adjust:ch-width_0.455] uppercase text-[#f4f8fd] leading-none truncate">
                   {meta.title}
                 </h2>
                 {displayedSlide === 'states' && loadingHistorical && (
-                  <span className="font-mono-num text-[0.62rem] font-semibold tracking-[0.06em] text-[#d6b3ff] shrink-0">
+                  <span className="font-mono-num text-deck-label font-semibold tracking-[0.06em] text-[#d6b3ff] shrink-0">
                     SYNCING
                   </span>
                 )}
@@ -1677,14 +1701,14 @@ export function BroadcastDeck({
                       isExiting || isEnteringHidden
                         ? '0rem'
                         : isPill
-                          ? '2.3rem'
+                          ? '1.8rem'
                           : '0.34rem';
                     const marginRight =
                       isExiting || isEnteringHidden || isLastVisible
                         ? '0rem'
                         : isPill
                           ? '0.32rem'
-                          : '0.28rem';
+                          : '0.2rem';
                     const scale = isExiting || isEnteringHidden ? 0.35 : 1;
 
                     // Inner progress fill behavior:
@@ -1745,32 +1769,44 @@ export function BroadcastDeck({
               )}
             </div>
 
-            <p
-              className="text-[0.81rem] leading-[1.35] text-[#c2d6ea] transition-opacity duration-250"
-              style={{ opacity: contentFading ? 0 : 1 }}
-            >
-              {displayedSlide === 'flappiest' && flappingNetworkCount !== undefined && (
-                <span className="block mb-[0.2rem] text-[0.88rem] leading-tight font-semibold text-[#ffca7a]">
-                  <span className="font-mono-num font-bold">
-                    {flappingNetworkCount.toLocaleString('en-US')}
+            {trend ? (
+              <div
+                className="min-h-0 flex-1 transition-opacity duration-250"
+                style={{ opacity: contentFading ? 0 : 1 }}
+              >
+                <VulnerabilityTrend weeks={trend.weekly} cached={trend.refreshFailed} />
+              </div>
+            ) : (
+              <p
+                className="text-deck-body leading-[1.22] text-[#c2d6ea] transition-opacity duration-250"
+                style={{ opacity: contentFading ? 0 : 1 }}
+              >
+                {displayedSlide === 'flappiest' && flappingNetworkCount !== undefined && (
+                  <span className="block mb-[0.2rem] text-deck-body leading-tight font-semibold text-[#ffca7a]">
+                    <span className="font-mono-num font-bold">
+                      {flappingNetworkCount.toLocaleString('en-US')}
+                    </span>
+                    {flappingNetworkCount === 1 ? ' network' : ' networks'} flapped in the last 5 min
                   </span>
-                  {flappingNetworkCount === 1 ? ' network' : ' networks'} flapped in the last 5 min
-                </span>
-              )}
-              {displayedSlide === 'ddos' && (
-                <span className="block mb-[0.2rem] text-[0.88rem] leading-tight font-bold text-[#e7c7ff]">
-                  {mitigations.length.toLocaleString('en-US')} {mitigations.length === 1 ? 'ASN' : 'ASNs'}
-                  {mitigationPrefixCount !== undefined &&
-                    ` · ${mitigationPrefixCount.toLocaleString('en-US')} ${mitigationPrefixCount === 1 ? 'prefix' : 'prefixes'}`}
-                  {' · '}last 75 s
-                </span>
-              )}
-              {meta.explainer}
-            </p>
+                )}
+                {displayedSlide === 'ddos' && (
+                  <span className="block mb-[0.2rem] text-deck-body leading-tight font-bold text-[#e7c7ff]">
+                    {mitigations.length.toLocaleString('en-US')} {mitigations.length === 1 ? 'ASN' : 'ASNs'}
+                    {mitigationPrefixCount !== undefined &&
+                      ` · ${mitigationPrefixCount.toLocaleString('en-US')} ${mitigationPrefixCount === 1 ? 'prefix' : 'prefixes'}`}
+                    {' · '}last 75 s
+                  </span>
+                )}
+                {meta.explainer}
+                {displayedSlide === 'vulnerabilities' && catalog?.refreshFailed && catalog.updatedAt > 0n && (
+                  <span className="text-[#ffca7a]"> · Cached</span>
+                )}
+              </p>
+            )}
 
             {activeLegend && (
               <div
-                className="mt-auto flex items-center gap-[0.45rem] font-mono-num text-[0.6rem] uppercase tracking-[0.04em] text-[#8ea8c4] transition-opacity duration-250"
+                className="mt-auto flex items-center gap-[0.45rem] font-mono-num text-deck-label uppercase tracking-[0.04em] text-[#8ea8c4] transition-opacity duration-250"
                 style={{ opacity: contentFading ? 0 : 1 }}
               >
                 <span className="shrink-0 text-[#a5bdd6]">{activeLegend.label}</span>
@@ -1804,7 +1840,7 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'states' && (
-              <div className="grid grid-cols-2 gap-x-[1.35rem] items-center h-full">
+              <div className="grid grid-cols-2 gap-x-[1.35rem] content-center items-start h-full">
                 <StateBreakdownColumn rows={leftStateRows} maxRate={maxRate} />
                 <StateBreakdownColumn rows={rightStateRows} maxRate={maxRate} />
               </div>
@@ -1814,9 +1850,18 @@ export function BroadcastDeck({
               <MitigationPanel items={mitigations} durationMs={activeDurationMs} />
             )}
 
+            {displayedSlide === 'vulnerabilities' && (
+              <VulnerabilityPanel
+                items={vulnerabilities}
+                today={today}
+                loading={!catalog?.updatedAt}
+                failed={catalog?.refreshFailed ?? false}
+              />
+            )}
+
             {displayedSlide === 'flappiest' &&
               (!flappiestLeader ? (
-                <p className="text-center text-[0.9rem] text-[#c2d6ea]">
+                <p className="text-center text-deck-emphasis text-[#c2d6ea]">
                   {flappingNetworkCount === 0
                     ? 'No confirmed flaps in the last five minutes.'
                     : 'Networks enter the ranking after five confirmed flaps in 24 hours.'}
@@ -1828,12 +1873,12 @@ export function BroadcastDeck({
                     alt="New flappiest network leader"
                     className="w-[3.2rem] h-auto animate-flappy-hop drop-shadow-[0_0_12px_rgba(255,160,51,0.5)]"
                   />
-                  <span className="font-mono-num text-[0.88rem] font-bold text-[#ffca7a] tracking-[0.06em]">
+                  <span className="font-mono-num text-deck-emphasis font-bold text-[#ffca7a] tracking-[0.06em]">
                     NEW #1 FLAPPIEST NETWORK · AS{flappiestLeader.asn}
                   </span>
                 </div>
               ) : (
-                <div className="grid grid-cols-[1.05fr_1fr] gap-x-[1.35rem] items-center h-full">
+                <div className="grid grid-cols-[0.96fr_1.04fr] gap-x-[1.35rem] items-center h-full">
                   {(() => {
                     const leaderFlappingFor = formatDurationSinceUnix(
                       flappiestLeader.flappingSince,
@@ -1861,10 +1906,10 @@ export function BroadcastDeck({
                           >
                             <path d="M3 18h18v2H3v-2zm0-2L1.5 6.5 7.5 11 12 4l4.5 7 6-4.5L21 16H3z" />
                           </svg>
-                          <div className="text-[1.02rem] leading-[1.18] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
+                          <div className="text-deck-title leading-[1.18] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
                             {leaderTitle}
                             {leaderHasName && (
-                              <span className="font-mono-num text-[0.76rem] font-semibold text-[#8ea8c4] ml-[0.42rem] whitespace-nowrap">
+                              <span className="font-mono-num text-deck-value font-semibold text-[#8ea8c4] ml-[0.42rem] whitespace-nowrap">
                                 AS{flappiestLeader.asn}
                               </span>
                             )}
@@ -1875,8 +1920,8 @@ export function BroadcastDeck({
                             <span
                               className={`font-mono-num leading-[1.2] text-[#b4c9df] break-all ${
                                 flappiestLeader.prefix.length > 26
-                                  ? 'text-[0.72rem]'
-                                  : 'text-[0.78rem]'
+                                  ? 'text-deck-detail'
+                                  : 'text-deck-value'
                               }`}
                             >
                               {flappiestLeader.prefix}
@@ -1884,16 +1929,16 @@ export function BroadcastDeck({
                           ) : (
                             <span />
                           )}
-                          <span className="font-mono-num text-[0.82rem] font-semibold text-[#ffc56b] shrink-0">
+                          <span className="font-mono-num text-deck-body font-semibold text-[#ffc56b] shrink-0">
                             {formatShortNumber(Math.round(flappiestLeader.eventRate * 300))} in 5m
                             {' · '}{formatShortNumber(flappiestLeader.flapCount)} in 24h
                           </span>
                         </div>
                         {(flappiestLeaderStreak || leaderFlappingFor) && (
-                          <div className="flex flex-wrap items-baseline gap-x-[0.55rem] gap-y-[0.06rem] font-mono-num text-[0.74rem] text-[#8ea8c4] mt-[0.04rem]">
+                          <div className="flex flex-wrap items-baseline gap-x-[0.55rem] gap-y-[0.06rem] font-mono-num text-deck-value text-[#8ea8c4] mt-[0.04rem]">
                             {flappiestLeaderStreak && (
                               <span>
-                                Noisiest network for{' '}
+                                Ranked #1 for{' '}
                                 <span className="text-[#ffc56b] font-semibold">
                                   {flappiestLeaderStreak}
                                 </span>
@@ -1916,7 +1961,7 @@ export function BroadcastDeck({
                     );
                   })()}
 
-                  <div className="flex flex-col justify-center gap-[0.48rem] min-w-0">
+                  <div className="flex flex-col justify-center gap-[0.3rem] min-w-0">
                     {flappiestNetworks.slice(1, 3).map((net, idx) => {
                       const flappingFor = formatDurationSinceUnix(net.flappingSince, nowMs);
                       const hasName =
@@ -1929,33 +1974,33 @@ export function BroadcastDeck({
                         >
                           <div className="flex items-start justify-between gap-[0.55rem] min-w-0">
                             <div className="flex items-baseline gap-[0.35rem] min-w-0">
-                              <span className="font-mono-num text-[0.8rem] font-bold text-[#8ea8c4] shrink-0">
+                              <span className="font-mono-num text-deck-body font-bold text-[#8ea8c4] shrink-0">
                                 {idx + 2}.
                               </span>
-                              <div className="text-[0.83rem] leading-[1.18] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
+                              <div className="text-deck-body leading-[1.12] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
                                 {title}
                                 {hasName && (
-                                  <span className="font-mono-num text-[0.7rem] font-semibold text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
+                                  <span className="font-mono-num text-deck-detail font-semibold text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
                                     AS{net.asn}
                                   </span>
                                 )}
                               </div>
                             </div>
-                            <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0 leading-[1.2]">
-                              {formatShortNumber(Math.round(net.eventRate * 300))} in 5m
-                              {' · '}{formatShortNumber(net.flapCount)} in 24h
+                            <span className="font-mono-num text-deck-value font-semibold text-[#ffc56b] shrink-0 leading-[1.2]">
+                              {formatShortNumber(Math.round(net.eventRate * 300))}/5m
+                              {' · '}{formatShortNumber(net.flapCount)}/24h
                             </span>
                           </div>
                           <div className="flex flex-wrap items-baseline justify-between gap-x-[0.5rem] gap-y-[0.06rem] pl-[1.15rem] min-w-0">
                             <span
                               className={`font-mono-num text-[#b4c9df] break-all leading-[1.2] ${
-                                net.prefix.length > 24 ? 'text-[0.68rem]' : 'text-[0.72rem]'
+                                net.prefix.length > 24 ? 'text-deck-detail' : 'text-deck-value'
                               }`}
                             >
                               {net.prefix || `AS${net.asn}`}
                             </span>
                             {flappingFor && (
-                              <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] shrink-0">
+                              <span className="font-mono-num text-deck-detail leading-tight text-[#8ea8c4] shrink-0">
                                 flapping {flappingFor}
                               </span>
                             )}
@@ -1982,15 +2027,15 @@ export function BroadcastDeck({
                     pct >= 50 ? '#ff7a88' : pct >= 20 ? '#ffad5c' : '#ffd57a';
                   return (
                     <div key={c.countryCode} className="space-y-[0.24rem] min-w-0">
-                      <div className="flex items-baseline justify-between gap-[0.5rem] text-[0.82rem]">
+                      <div className="flex items-baseline justify-between gap-[0.5rem] text-deck-body">
                         <span className="text-[#f4f8fd] font-semibold leading-[1.18] break-words min-w-0">
                           {countryNameFromCode(c.countryCode)}
-                          <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
+                          <span className="font-mono-num text-deck-detail text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
                             {c.countryCode}
                           </span>
                         </span>
                         <span
-                          className="font-mono-num text-[0.78rem] font-semibold shrink-0"
+                          className="font-mono-num text-deck-value font-semibold shrink-0"
                           style={{ color: valueColor }}
                         >
                           {formatShortNumber(c.eventCount)} · {pct.toFixed(1)}%
@@ -2033,13 +2078,13 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'ipv6' && (
-              <div className="grid grid-cols-[0.95fr_1.15fr] gap-x-[1.5rem] items-center h-full">
-                <div className="flex flex-col justify-center gap-[0.46rem] min-w-0 border-r border-[#93c5fd]/14 pr-[1.5rem]">
+              <div className="grid grid-cols-[1fr_1.1fr] gap-x-[1.25rem] items-center h-full">
+                <div className="flex flex-col justify-center gap-[0.46rem] min-w-0 border-r border-[#93c5fd]/14 pr-[1rem]">
                   <div className="flex items-baseline justify-between font-mono-num">
-                    <span className="text-[0.88rem] font-bold tracking-[0.04em] text-[#f4f8fd]">
+                    <span className="text-deck-emphasis font-bold tracking-[0.04em] text-[#f4f8fd]">
                       Global IPv6 Share
                     </span>
-                    <span className="text-[1rem] font-bold text-[#76e8ff]">
+                    <span className="text-deck-title font-bold text-[#76e8ff]">
                       {globalIpv6Pct.toFixed(1)}%
                     </span>
                   </div>
@@ -2053,7 +2098,7 @@ export function BroadcastDeck({
                       }}
                     />
                   </div>
-                  <div className="flex items-baseline justify-between font-mono-num text-[0.72rem] text-[#9eb6cf]">
+                  <div className="flex items-baseline justify-between font-mono-num text-deck-detail text-[#9eb6cf]">
                     <span>
                       <span className="text-[#c8b8ff] font-semibold">
                         {formatShortNumber(ipv6PrefixCount)}
@@ -2074,14 +2119,14 @@ export function BroadcastDeck({
                     const barW = Math.max(10, Math.min(100, (c.sharePct / maxIpv6CountryPct) * 100));
                     return (
                       <div key={c.countryCode} className="space-y-[0.2rem] min-w-0">
-                        <div className="flex items-baseline justify-between gap-[0.4rem] text-[0.8rem]">
+                        <div className="flex items-baseline justify-between gap-[0.4rem] text-deck-body">
                           <span className="text-[#f4f8fd] font-semibold leading-[1.18] break-words min-w-0">
                             {countryNameFromCode(c.countryCode)}
-                            <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
+                            <span className="font-mono-num text-deck-detail text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
                               {c.countryCode}
                             </span>
                           </span>
-                          <span className="font-mono-num text-[0.76rem] font-semibold text-[#76e8ff] shrink-0">
+                          <span className="font-mono-num text-deck-value font-semibold text-[#76e8ff] shrink-0">
                             {c.sharePct.toFixed(1)}%
                           </span>
                         </div>
@@ -2110,10 +2155,10 @@ export function BroadcastDeck({
                   return (
                     <div className="flex flex-col justify-center h-full gap-[0.24rem]">
                       <div className="flex items-center justify-between gap-[0.8rem]">
-                        <span className="font-mono-num text-[0.6rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase leading-none">
+                        <span className="font-mono-num text-deck-label font-bold tracking-[0.04em] text-[#a5bdd6] uppercase leading-none">
                           Regional Peering &amp; Subsea Interconnects
                         </span>
-                        <div className="flex items-center gap-[0.85rem] font-mono-num text-[0.58rem] tracking-[0.04em] uppercase leading-none">
+                        <div className="flex items-center gap-[0.85rem] font-mono-num text-deck-label tracking-[0.04em] uppercase leading-none">
                           <span className="inline-flex items-center gap-[0.28rem] text-[#8be3ff]">
                             <span className="w-[0.45rem] h-[0.18rem] rounded-full bg-[#4bd5ff]" />
                             Public Peering
@@ -2125,7 +2170,7 @@ export function BroadcastDeck({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-x-[1.35rem] gap-y-[0.24rem] items-center">
+                      <div className="grid grid-cols-2 gap-x-[1.35rem] gap-y-[0.18rem] items-center">
                         {regions.map((r) => {
                           const peerWidth = Math.max(
                             6,
@@ -2142,15 +2187,15 @@ export function BroadcastDeck({
                           return (
                             <div key={r.region} className="space-y-[0.09rem] min-w-0">
                               <div className="flex items-baseline justify-between gap-[0.4rem] leading-tight">
-                                <span className="text-[0.76rem] font-semibold text-[#f4f8fd] truncate">
+                                <span className="text-deck-value font-semibold text-[#f4f8fd] truncate">
                                   {r.region}
                                 </span>
                                 <div className="flex items-baseline gap-[0.38rem] font-mono-num shrink-0">
-                                  <span className="text-[0.7rem] font-bold text-[#7ce0ff]">
+                                  <span className="text-deck-detail font-bold text-[#7ce0ff]">
                                     {tbpsLabel}
                                   </span>
-                                  <span className="text-[0.6rem] text-[#6d85a0]">·</span>
-                                  <span className="text-[0.66rem] font-semibold text-[#c9abff]">
+                                  <span className="text-deck-label text-[#6d85a0]">·</span>
+                                  <span className="text-deck-detail font-semibold text-[#c9abff]">
                                     {r.submarineCables} cables
                                   </span>
                                 </div>
@@ -2187,7 +2232,7 @@ export function BroadcastDeck({
               ) : (
                 <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center h-full">
                   <div className="pr-[1.2rem] flex flex-col justify-center gap-[0.3rem] min-w-0">
-                    <div className="font-mono-num text-[0.64rem] font-bold tracking-[0.06em] text-[#a5bdd6] uppercase">
+                    <div className="font-mono-num text-deck-label font-bold tracking-[0.06em] text-[#a5bdd6] uppercase">
                       Top Upstream Transits
                     </div>
                     {upstreamTransits.slice(0, 3).map((t) => {
@@ -2198,14 +2243,14 @@ export function BroadcastDeck({
                       );
                       return (
                         <div key={t.asn} className="space-y-[0.12rem] min-w-0">
-                          <div className="flex items-baseline justify-between gap-[0.45rem] text-[0.78rem]">
+                          <div className="flex items-baseline justify-between gap-[0.45rem] text-deck-value">
                             <span className="text-[#f4f8fd] font-semibold leading-[1.18] line-clamp-2 break-words min-w-0">
                               {t.asName || `AS${t.asn}`}
-                              <span className="font-mono-num text-[0.68rem] text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
+                              <span className="font-mono-num text-deck-detail text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
                                 AS{t.asn}
                               </span>
                             </span>
-                            <span className="font-mono-num text-[0.74rem] font-semibold text-[#d4a6ff] shrink-0">
+                            <span className="font-mono-num text-deck-value font-semibold text-[#d4a6ff] shrink-0">
                               {t.percentage.toFixed(1)}%
                             </span>
                           </div>
@@ -2227,18 +2272,18 @@ export function BroadcastDeck({
                     {maxPrependedPath && (
                       <div className="min-w-0">
                         <div className="flex items-baseline justify-between gap-[0.45rem]">
-                          <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                          <span className="font-mono-num text-deck-label font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
                             Longest AS-Path Prepend
                           </span>
-                          <span className="font-mono-num text-[0.72rem] font-bold text-[#ffda85] shrink-0">
+                          <span className="font-mono-num text-deck-value font-bold text-[#ffda85] shrink-0">
                             {maxPrependedPath.prependCount}x ({maxPrependedPath.pathLength} hops)
                           </span>
                         </div>
-                        <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
+                        <div className="text-deck-value leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
                           {maxPrependedPath.asName ? (
                             <>
                               {maxPrependedPath.asName}{' '}
-                              <span className="font-mono-num text-[0.7rem] text-[#8ea8c4] whitespace-nowrap">
+                              <span className="font-mono-num text-deck-detail text-[#8ea8c4] whitespace-nowrap">
                                 AS{maxPrependedPath.asn}
                               </span>
                             </>
@@ -2247,7 +2292,7 @@ export function BroadcastDeck({
                           )}
                         </div>
                         {maxPrependedPath.prefix && (
-                          <div className="font-mono-num text-[0.72rem] leading-[1.2] text-[#9edfff] break-all mt-[0.06rem]">
+                          <div className="font-mono-num text-deck-value leading-[1.2] text-[#9edfff] break-all mt-[0.06rem]">
                             {maxPrependedPath.prefix}
                           </div>
                         )}
@@ -2257,14 +2302,14 @@ export function BroadcastDeck({
                     {largestOrgName && largestOrgIpv4Count > 0n && (
                       <div className="min-w-0">
                         <div className="flex items-baseline justify-between gap-[0.45rem]">
-                          <span className="font-mono-num text-[0.64rem] font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
+                          <span className="font-mono-num text-deck-label font-bold tracking-[0.05em] text-[#a5bdd6] uppercase">
                             Largest IPv4 Holder
                           </span>
-                          <span className="font-mono-num text-[0.72rem] font-bold text-[#6ce0ff] shrink-0">
+                          <span className="font-mono-num text-deck-value font-bold text-[#6ce0ff] shrink-0">
                             {formatShortNumber(largestOrgIpv4Count)} IPs
                           </span>
                         </div>
-                        <div className="text-[0.78rem] leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
+                        <div className="text-deck-value leading-[1.18] text-[#eef5fd] font-medium line-clamp-2 break-words mt-[0.1rem]">
                           {largestOrgName}
                         </div>
                       </div>

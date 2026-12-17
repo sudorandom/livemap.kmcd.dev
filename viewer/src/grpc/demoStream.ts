@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf';
 import {
   Classification,
   FlappiestNetworkStatsSchema,
+  GetRecentVulnerabilitiesResponseSchema,
   MitigationMarkerSchema,
   RPKIStatus,
 } from '../gen/livemap/v1/livemap_pb';
@@ -302,6 +303,31 @@ const DEMO_REGIONAL_BACKBONE: RegionalBackboneItem[] = [
   { region: 'Africa', peeringCapacityTbps: 100.2, peeringMembers: 1915, facilityCount: 163, submarineCables: 82, landingPoints: 125 },
   { region: 'Oceania', peeringCapacityTbps: 85.3, peeringMembers: 392, facilityCount: 149, submarineCables: 81, landingPoints: 143 },
 ];
+
+function demoVulnerabilities(nowMs: number) {
+  const offset = (new Date(nowMs).getUTCDay() + 6) % 7;
+  const monday = nowMs - offset * 86_400_000;
+  return create(GetRecentVulnerabilitiesResponseSchema, {
+    updatedAt: BigInt(Math.floor(nowMs / 1000)),
+    weekly: Array.from({ length: 53 }, (_, i) => ({
+      weekStart: new Date(monday - (52 - i) * 7 * 86_400_000).toISOString().slice(0, 10),
+      critical: i === 52 ? (offset ? 2 : 1) : 1 + (i * 3 % 7),
+      high: i === 52 ? 1 : (i * 5 % 9) % 5,
+      belowSeven: i === 52 ? Number(offset > 0) : 1 + (i * 7 % 13) % 3,
+    })),
+    vulnerabilities: [
+      'Example Edge Gateway Authentication Bypass',
+      'Example Mail Server Improper Access Control',
+      'Example Desktop Client Out-of-Bounds Read',
+      'Example Network Console Path Traversal',
+    ].map((name, i) => ({
+      name,
+      cveId: `DEMO-000${i + 1}`,
+      cvssScore: [9.4, 7.5, 9.8, 6.3][i],
+      dateAdded: new Date(nowMs - (i < 2 ? 0 : 86_400_000)).toISOString().slice(0, 10),
+    })),
+  });
+}
 
 export class DemoStreamRunner {
   private readonly pulseBuffer: PulseSmoothingBuffer;
@@ -634,6 +660,9 @@ export class DemoStreamRunner {
         topFlappiestAsn: topAsn,
         flappiestChangedAtMs,
         anomalies,
+        vulnerabilityCatalog: prev.vulnerabilityCatalog?.vulnerabilities[0]?.dateAdded === new Date(nowMs).toISOString().slice(0, 10)
+          ? prev.vulnerabilityCatalog
+          : demoVulnerabilities(nowMs),
         mitigationPrefixCount: 16,
         mitigations: [
           { asn: 64496, asName: 'Pacific Edge', lat: 1.35, lon: 103.82, v4: 5, len4: 24, v6: 1, len6: 64 },

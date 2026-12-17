@@ -8,6 +8,7 @@ import {
   type Alert,
   type CloudflareOutage,
   type FlappiestNetworkStats,
+  type GetRecentVulnerabilitiesResponse,
   type GetSummaryResponse,
   type MitigationMarker,
 } from '../gen/livemap/v1/livemap_pb';
@@ -183,6 +184,7 @@ export interface TelemetrySnapshot {
   largestOrgIpv4Count: bigint;
   rateHistory: RateHistoryPoint[];
   sourceStats: EventSourceStat[];
+  vulnerabilityCatalog: Pick<GetRecentVulnerabilitiesResponse, 'vulnerabilities' | 'weekly' | 'updatedAt' | 'refreshFailed'> | null;
   cloudflareOutages: CloudflareOutageItem[];
   cloudflareConfigured: boolean;
   cloudflareUpdatedAt: number;
@@ -243,6 +245,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     largestOrgIpv4Count: 0n,
     rateHistory: [],
     sourceStats: [],
+    vulnerabilityCatalog: null,
     cloudflareOutages: [],
     cloudflareConfigured: false,
     cloudflareUpdatedAt: 0,
@@ -728,10 +731,11 @@ export class ConnectLiveMapClient {
             // Optional warm-up call
           });
 
-        // Run summary polling + Cloudflare Radar polling + event stream + aggregated alert stream
+        // Run background polls alongside the event and alert streams
         await Promise.race([
           this.pollSummary(client, ac.signal),
           this.pollCloudflareOutages(client, ac.signal),
+          this.pollVulnerabilities(client, ac.signal),
           this.consumeEvents(client, ac.signal),
           this.consumeAlerts(client, ac.signal),
         ]);
@@ -770,6 +774,34 @@ export class ConnectLiveMapClient {
         ...mapSummaryResponse(resp, prev, nowMs),
         connectionState: 'live',
       }));
+    }
+  }
+
+  private async pollVulnerabilities(
+    client: ReturnType<typeof createClient<typeof LiveMapService>>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    while (!signal.aborted) {
+      let syncing = false;
+      try {
+        const catalog = await client.getRecentVulnerabilities({}, { signal, timeoutMs: 15_000 });
+        if (signal.aborted) return;
+        syncing = !catalog.updatedAt && !catalog.refreshFailed;
+        this.callbacks.onTelemetryUpdate((prev) => ({ ...prev, vulnerabilityCatalog: catalog }));
+      } catch {
+        if (signal.aborted) return;
+        // An older collector or a failed catalog request must never restart the BGP streams.
+        this.callbacks.onTelemetryUpdate((prev) => ({
+          ...prev,
+          vulnerabilityCatalog: {
+            vulnerabilities: prev.vulnerabilityCatalog?.vulnerabilities ?? [],
+            weekly: prev.vulnerabilityCatalog?.weekly ?? [],
+            updatedAt: prev.vulnerabilityCatalog?.updatedAt ?? 0n,
+            refreshFailed: true,
+          },
+        }));
+      }
+      await sleepAbortable(syncing ? 3_000 : 5 * 60_000, signal);
     }
   }
 

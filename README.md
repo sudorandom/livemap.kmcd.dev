@@ -50,6 +50,8 @@ cargo test --release --bin bgp-collector benchmark_bgp_workers -- --ignored --no
 #### Reading the numbers
 
 - Purple shields show BGP blackholing requests associated with DDoS mitigation. The collector looks for the BLACKHOLE community (`65535:666`) on IPv4 /24 or more specific routes and IPv6 /48 or more specific routes. It also recognizes provider-specific `ASN:666` tags on host routes. A request alone cannot confirm an attack and does not increase the alert count.
+- The Exploited CVEs panel shows additions to [CISA’s Known Exploited Vulnerabilities catalog](https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json) today and yesterday in UTC. It uses the catalog's `dateAdded` field, which can be later than the original CVE publication date. The panel shows up to four entries with the highest CVSS base scores from [NVD](https://nvd.nist.gov/developers/vulnerabilities). Newer catalog additions break ties. It uses the newest available CVSS version and prefers primary assessments within that version. Unscored entries sort last. The collector checks every 30 minutes and retries after five minutes if CISA is unavailable. The panel skips automatic rotation when there are no recent entries.
+- On the Exploited CVEs panel, the stacked bars below the summary show weekly catalog additions over the 12 months ending on the last successful refresh. Weeks start on Monday in UTC and include weekend reports. The first and last bars can represent partial weeks. Each bar groups CVEs by score (9–10, 7–8.9, or below 7). Grey segments represent unscored CVEs. The collector refreshes older scores daily and checks recent and unscored CVEs on every successful catalog poll. It sends weekly counts for the chart and individual CVEs only for today and yesterday.
 - The DDoS Mitigation panel counts distinct origin ASNs and distinct prefixes observed over 75 seconds. A prefix announced by several ASNs counts once in the total. The panel ranks IPv4 and IPv6 separately by largest subnet, then by number of prefixes. An ASN active in both lists counts once in the total.
 - While the DDoS panel is visible, the live map labels every active network. Each pin marks the most recent geolocated prefix. Shields without a location appear at the edge without a pin. Other live panels keep the compact view of up to 16 shields and four labels for networks with at least three prefixes.
 - A flap counts when two collectors have each seen three withdrawal and return cycles for the same prefix and origin within 180 seconds. Both must see another withdrawal before the next count. Reports in the same second count at most once per prefix.
@@ -70,7 +72,7 @@ Open `http://localhost:5173/` (or add as an OBS Browser Source at `1920x1080` or
 
 - `?endpoint=http://127.0.0.1:50051` - ConnectRPC backend URL
 - `?demo=1` - Offline simulation stream for layout tuning
-- `?slide=states` - Pin a lower-third panel (`disruptions`, `warnings`, `states`, `flappiest`, `ddos`, `countries`, `rpki`, `ipv6`, `backbone`)
+- `?slide=states` - Pin a lower-third panel (`disruptions`, `warnings`, `states`, `flappiest`, `ddos`, `vulnerabilities`, `countries`, `rpki`, `ipv6`, `backbone`)
 - `?hideUi=1` / `?minimalUi=1` - Hide or simplify HUD overlays
 - `?solar=0` - Disable the live day/night solar shading
 

@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+/* Shared type scale for the live lower third, relative to the broadcast frame. */
+@theme {
+  --text-deck-label: 0.75rem;
+  --text-deck-detail: 0.82rem;
+  --text-deck-value: 0.90rem;
+  --text-deck-body: 0.96rem;
+  --text-deck-emphasis: 1.05rem;
+  --text-deck-title: 1.21rem;
+}
+
 :root {
   --hud-bg: rgba(5, 10, 19, 0.90);
   --hud-bg-strong: rgba(4, 9, 17, 0.94);

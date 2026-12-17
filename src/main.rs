@@ -27,6 +27,7 @@ use tokio_tungstenite::{
     tungstenite::{Utf8Bytes, protocol::Message as WsMessage},
 };
 
+mod cisa;
 pub mod city_ips;
 pub mod classifier;
 pub mod cloudflare;
@@ -169,6 +170,7 @@ struct AppState {
     top_upstream_transits: RwLock<Vec<livemap_proto::UpstreamTransitStats>>,
     country_network_stats: RwLock<Vec<livemap_proto::CountryNetworkStats>>,
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
+    cisa_cache: Arc<RwLock<livemap_proto::GetRecentVulnerabilitiesResponse>>,
     city_ips: city_ips::CityIpsCache,
     activity_ring: RwLock<RollingActivityRing>,
 }
@@ -295,6 +297,16 @@ impl LiveMapTrait for LiveMapServiceImpl {
             flappiest_networks: stats,
             ..Default::default()
         }))
+    }
+
+    async fn get_recent_vulnerabilities(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, livemap_proto::GetRecentVulnerabilitiesRequest>,
+    ) -> ServiceResult<livemap_proto::GetRecentVulnerabilitiesResponse> {
+        let mut response = self.state.cisa_cache.read().clone();
+        cisa::retain_recent(&mut response.vulnerabilities, Utc::now().date_naive());
+        Ok(Response::new(response))
     }
 
     async fn get_cloudflare_outages(
@@ -2060,10 +2072,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         top_upstream_transits: RwLock::new(Vec::new()),
         country_network_stats: RwLock::new(initial_country_net_stats),
         cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache::default())),
+        cisa_cache: Arc::default(),
         city_ips: city_ips::CityIpsCache::new(),
         activity_ring: RwLock::new(RollingActivityRing::new()),
     });
 
+    cisa::spawn_poller(app_state.cisa_cache.clone());
     let cf_token = args
         .cloudflare_api_token
         .clone()
@@ -3442,6 +3456,7 @@ mod connect_rpc_tests {
             top_volatile_countries: RwLock::new(Vec::new()),
             top_upstream_transits: RwLock::new(Vec::new()),
             country_network_stats: RwLock::new(Vec::new()),
+            cisa_cache: Arc::default(),
             cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache {
                 outages: Vec::new(),
                 configured: true,
@@ -3459,6 +3474,18 @@ mod connect_rpc_tests {
     async fn test_connect_unary_streaming_and_cors() {
         let (state, classifier) = make_test_state();
         state.flap_summary.write().network_count = Some(8);
+        state.cisa_cache.write().vulnerabilities = vec![
+            livemap_proto::KnownExploitedVulnerability {
+                cve_id: "CVE-A".into(),
+                date_added: Utc::now().date_naive().to_string(),
+                ..Default::default()
+            },
+            livemap_proto::KnownExploitedVulnerability {
+                cve_id: "CVE-B".into(),
+                date_added: "2001-01-01".into(),
+                ..Default::default()
+            },
+        ];
         let now = Utc::now().timestamp();
         let mut mitigations = mitigations::MitigationWindow::default();
         mitigations.record(
@@ -3503,6 +3530,13 @@ mod connect_rpc_tests {
         );
 
         // 1. Connect protocol binary unary RPCs
+        let catalog = client
+            .get_recent_vulnerabilities(livemap_proto::GetRecentVulnerabilitiesRequest::default())
+            .await
+            .expect("GetRecentVulnerabilities over Connect")
+            .into_owned();
+        assert_eq!(catalog.vulnerabilities.len(), 1);
+        assert_eq!(catalog.vulnerabilities[0].cve_id, "CVE-A");
         let summary = client
             .get_summary(GetSummaryRequest::default())
             .await
