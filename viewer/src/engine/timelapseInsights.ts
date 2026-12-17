@@ -130,6 +130,8 @@ export interface TimelapseMilestone {
   priority: number;
 }
 
+export type AlertSeverityLevel = 'none' | 'warning' | 'alert';
+
 export interface TimelapseSparkPoint {
   frameIndex: number;
   totalUpdates: number;
@@ -138,6 +140,8 @@ export interface TimelapseSparkPoint {
   flapNorm: number;
   isIncomplete: boolean;
   maxAlertTier: number;
+  /** Highest active alert severity on this frame: red ('alert') > orange ('warning') > 'none' */
+  topAlertSeverity: AlertSeverityLevel;
 }
 
 export interface TimelapseInsights {
@@ -202,6 +206,8 @@ export function analyzeTimelapseHistory(
   const rawFlaps = new Float64Array(frames.length);
   const rawCells = new Int32Array(frames.length);
   const maxAlertTiers = new Uint8Array(frames.length);
+  // 0 = none, 1 = warning (orange BGP alert), 2 = alert (red Cloudflare outage)
+  const topSeverities = new Uint8Array(frames.length);
 
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
@@ -223,17 +229,21 @@ export function analyzeTimelapseHistory(
     rawCells[i] = f.events.length;
 
     let maxTier = 0;
+    let sevRank = 0;
     for (const o of f.cloudflareOutages) {
       if (!o.ongoing) continue;
       const info = getCloudflareOutageScaleInfo(o);
       if (info.tier > maxTier) maxTier = info.tier;
+      if (2 > sevRank) sevRank = 2;
     }
     for (const a of f.anomalies) {
       if (a.resolved) continue;
       const info = getAnomalyScaleInfo(a);
       if (info.tier > maxTier) maxTier = info.tier;
+      if (1 > sevRank) sevRank = 1;
     }
     maxAlertTiers[i] = maxTier;
+    topSeverities[i] = sevRank;
   }
 
   // Pass 2: Detect collector dropouts / zeros / partial edge minutes
@@ -332,6 +342,9 @@ export function analyzeTimelapseHistory(
   const series: TimelapseSparkPoint[] = [];
   for (let i = 0; i < frames.length; i++) {
     const isIncomplete = incompleteFlags[i] === 1;
+    const sevRank = topSeverities[i];
+    const topAlertSeverity: AlertSeverityLevel =
+      sevRank === 2 ? 'alert' : sevRank === 1 ? 'warning' : 'none';
     series.push({
       frameIndex: i,
       totalUpdates: Math.round(rawTotals[i] * perMinScale),
@@ -342,6 +355,7 @@ export function analyzeTimelapseHistory(
       flapNorm: isIncomplete ? 0 : Math.min(1, rawFlaps[i] / p98Flap),
       isIncomplete,
       maxAlertTier: maxAlertTiers[i],
+      topAlertSeverity,
     });
   }
 

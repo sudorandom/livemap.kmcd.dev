@@ -545,14 +545,15 @@ interface OutskirtCardPlacement {
 }
 
 const OUTSKIRT_MARGIN_X = 1.1;
-const FULLFRAME_TOP_LEFT_BOUND = 22.0; // Keep top-left clear for title badge
-const BROADCAST_TOP_LEFT_BOUND = 24.5; // Extra clearance for livemap.kmcd.dev + alert badge
-const TOP_ROW_RIGHT_BOUND = 78.0; // Keep top-right clear for music overlay
-const FULLFRAME_TOP_ROW_Y = 8.6;
-const FULLFRAME_BOTTOM_SHELF_Y = 86.0;
-const BROADCAST_TOP_ROW_Y = 5.4;
-const BROADCAST_BOTTOM_SHELF_Y = 78.4; // Sits snugly over Antarctica right above BroadcastDeck
-const CARD_HALF_H_PCT = 4.2; // Approx half-height of legible card in % at 16:9
+const FULLFRAME_TOP_LEFT_BOUND = 13.5; // Keep far corners open while giving 3 wide timelapse cards room
+const FULLFRAME_TOP_RIGHT_BOUND = 86.5;
+const BROADCAST_TOP_LEFT_BOUND = 24.5; // Clearance for livemap.kmcd.dev + alert badge
+const BROADCAST_TOP_RIGHT_BOUND = 78.0; // Clearance for OBS music overlay
+const FULLFRAME_TOP_ROW_Y = 11.4; // Clears enlarged top moment banner cleanly
+const FULLFRAME_BOTTOM_SHELF_Y = 85.4; // Clears enlarged timelapse legend bar cleanly
+const BROADCAST_TOP_ROW_Y = 6.2;
+const BROADCAST_BOTTOM_SHELF_Y = 77.6; // Sits snugly over Antarctica right above BroadcastDeck
+const CARD_HALF_H_PCT = 4.6; // Approx half-height of broadcast-legible card in % at 16:9
 
 /**
  * Solves a 1D non-overlapping horizontal row of cards clamped within [leftBound, rightBound]
@@ -609,16 +610,17 @@ function solveHorizontalRow(
   return { xs, cardW };
 }
 
-const MAX_TOP_ROW_CARDS = 3;
-const MAX_BOTTOM_ROW_CARDS = 5;
-const MAX_OUTSKIRT_CARDS = MAX_TOP_ROW_CARDS + MAX_BOTTOM_ROW_CARDS;
+const MAX_TOP_ROW_CARDS_FULLFRAME = 3;
+const MAX_TOP_ROW_CARDS_BROADCAST = 2;
+const MAX_BOTTOM_ROW_CARDS = 4;
 
 /**
- * Places rich alert callout cards into two land-free horizontal rows (up to 3 top + 5 bottom = 8 max):
- *   - Top row (x = 22%..78%, y = 8.6%): holds northern alerts while avoiding top-left title & top-right music
- *   - Bottom row (x = 1.1%..98.9%, y = 84.2%): sits over Antarctica & Southern Ocean below populated continents
- * Prioritizes highest-impact alerts when more than 8 are active, sorts monotonically left-to-right
- * so elbow leaders stay untangled, and prevents any overlap.
+ * Places rich alert callout cards into two land-free horizontal rows:
+ *   - Top row: up to 3 wide cards in timelapse/snapshot (x = 13.5%..86.5%), or 2 in live broadcast
+ *     (x = 24.5%..78.0%) to clear the top-left badge and top-right music overlay
+ *   - Bottom row: up to 4 wide cards (x = 1.1%..98.9%) over Antarctica & Southern Ocean
+ * Prioritizes active & highest-impact alerts so every card stays wide and broadcast-legible,
+ * sorts monotonically left-to-right so elbow leaders stay untangled, and prevents overlap.
  */
 function computeOutskirtCards(
   markers: PlacedMarker[],
@@ -627,13 +629,15 @@ function computeOutskirtCards(
 ): OutskirtCardPlacement[] {
   if (markers.length === 0) return [];
 
+  const maxTopCards = fullFrame ? MAX_TOP_ROW_CARDS_FULLFRAME : MAX_TOP_ROW_CARDS_BROADCAST;
+  const maxOutskirtCards = maxTopCards + MAX_BOTTOM_ROW_CARDS;
   const topRowY = fullFrame ? FULLFRAME_TOP_ROW_Y : BROADCAST_TOP_ROW_Y;
   const bottomShelfY = fullFrame ? FULLFRAME_BOTTOM_SHELF_Y : BROADCAST_BOTTOM_SHELF_Y;
   const northCutoffY = fullFrame ? 36 : 31;
 
-  // Keep up to 8 highest-impact alerts (preferring active over holding/fading) so cards stay legible
+  // Keep up to maxOutskirtCards highest-impact alerts (preferring active over holding/fading)
   const prioritized =
-    markers.length > MAX_OUTSKIRT_CARDS
+    markers.length > maxOutskirtCards
       ? [...markers]
           .sort((a, b) => {
             const aRet = retainedIds?.has(a.id) ? 1 : 0;
@@ -643,38 +647,38 @@ function computeOutskirtCards(
             if (a.severity !== b.severity) return a.severity === 'alert' ? -1 : 1;
             return 0;
           })
-          .slice(0, MAX_OUTSKIRT_CARDS)
+          .slice(0, maxOutskirtCards)
       : markers;
 
   const located = prioritized.filter((m) => m.hasLocation);
   const unlocated = prioritized.filter((m) => !m.hasLocation);
 
-  // Route up to 3 northern-hemisphere alerts to the top row; rest go to the bottom shelf
+  // Route up to maxTopCards northern-hemisphere alerts to the top row; rest go to the bottom shelf
   const northCandidates = located
     .filter((m) => m.yPct < northCutoffY)
     .sort((a, b) => a.yPct - b.yPct);
-  const topSet = new Set(northCandidates.slice(0, MAX_TOP_ROW_CARDS));
+  const topSet = new Set(northCandidates.slice(0, maxTopCards));
 
   const topRow = located.filter((m) => topSet.has(m)).sort((a, b) => a.xPct - b.xPct);
   const bottomLocated = located.filter((m) => !topSet.has(m)).sort((a, b) => a.xPct - b.xPct);
 
-  // Place unlocated alerts in the top row if space remains, otherwise append to the bottom shelf
+  // Place unlocated alerts in the top row if bottom is full, otherwise append to the bottom shelf
   const topUnlocated: PlacedMarker[] = [];
   const bottomUnlocated: PlacedMarker[] = [];
   for (const m of unlocated) {
-    if (topRow.length + topUnlocated.length < MAX_TOP_ROW_CARDS && bottomLocated.length >= 4) {
+    if (topRow.length + topUnlocated.length < maxTopCards && bottomLocated.length >= MAX_BOTTOM_ROW_CARDS) {
       topUnlocated.push(m);
     } else if (bottomLocated.length + bottomUnlocated.length < MAX_BOTTOM_ROW_CARDS) {
       bottomUnlocated.push(m);
-    } else if (topRow.length + topUnlocated.length < MAX_TOP_ROW_CARDS) {
+    } else if (topRow.length + topUnlocated.length < maxTopCards) {
       topUnlocated.push(m);
     }
   }
 
-  // If bottom row still exceeds 5 (e.g. 6 southern alerts, 1 northern), spill highest-latitude one up to top row
+  // If bottom row exceeds MAX_BOTTOM_ROW_CARDS, spill northernmost alert(s) up to top row
   while (
     bottomLocated.length + bottomUnlocated.length > MAX_BOTTOM_ROW_CARDS &&
-    topRow.length + topUnlocated.length < MAX_TOP_ROW_CARDS
+    topRow.length + topUnlocated.length < maxTopCards
   ) {
     const northernmostIdx = bottomLocated.reduce(
       (best, cur, idx) => (cur.yPct < bottomLocated[best].yPct ? idx : best),
@@ -686,18 +690,19 @@ function computeOutskirtCards(
     topRow.sort((a, b) => a.xPct - b.xPct);
   }
 
-  const finalTop = [...topRow, ...topUnlocated].slice(0, MAX_TOP_ROW_CARDS);
+  const finalTop = [...topRow, ...topUnlocated].slice(0, maxTopCards);
   const finalBottom = [...bottomLocated, ...bottomUnlocated].slice(0, MAX_BOTTOM_ROW_CARDS);
   const placements: OutskirtCardPlacement[] = [];
 
   if (finalTop.length > 0) {
     const topLeftBound = fullFrame ? FULLFRAME_TOP_LEFT_BOUND : BROADCAST_TOP_LEFT_BOUND;
+    const topRightBound = fullFrame ? FULLFRAME_TOP_RIGHT_BOUND : BROADCAST_TOP_RIGHT_BOUND;
     const { xs, cardW } = solveHorizontalRow(
       finalTop,
       topLeftBound,
-      TOP_ROW_RIGHT_BOUND,
-      19.2,
-      1.0,
+      topRightBound,
+      23.2,
+      1.1,
     );
     const halfW = cardW / 2;
     const cardBottomY = topRowY + CARD_HALF_H_PCT;
@@ -709,7 +714,7 @@ function computeOutskirtCards(
       const cardRight = cx + halfW;
       // Anchor along bottom edge as close to marker.xPct as possible for crisp, minimal-bend drops
       const anchorX = marker.hasLocation
-        ? Math.max(cardLeft + 1.8, Math.min(cardRight - 1.8, marker.xPct))
+        ? Math.max(cardLeft + 2.0, Math.min(cardRight - 2.0, marker.xPct))
         : cx;
       const anchorDotXPct = ((anchorX - cardLeft) / cardW) * 100;
       const elbowY = Math.min(marker.yPct - 1.4, cardBottomY + 2.4);
@@ -733,8 +738,8 @@ function computeOutskirtCards(
       finalBottom,
       OUTSKIRT_MARGIN_X,
       100 - OUTSKIRT_MARGIN_X,
-      19.2,
-      1.0,
+      23.6,
+      1.1,
     );
     const halfW = cardW / 2;
     const cardTopY = bottomShelfY - CARD_HALF_H_PCT;
@@ -745,7 +750,7 @@ function computeOutskirtCards(
       const cardLeft = cx - halfW;
       const cardRight = cx + halfW;
       const anchorX = marker.hasLocation
-        ? Math.max(cardLeft + 1.8, Math.min(cardRight - 1.8, marker.xPct))
+        ? Math.max(cardLeft + 2.0, Math.min(cardRight - 2.0, marker.xPct))
         : cx;
       const anchorDotXPct = ((anchorX - cardLeft) / cardW) * 100;
       const elbowY = Math.max(marker.yPct + 1.5, cardTopY - 2.4);
@@ -1094,7 +1099,7 @@ export function CloudflareOutageOverlay({
       )}
 
       {/* Proportional-scale beacon halos & dots (located alerts only; disconnect immediately on clearance) */}
-      {combinedMarkers.map((m) => {
+      {(outskirtCards ? outskirtPlacements.map((p) => p.marker) : combinedMarkers).map((m) => {
         const state = phaseById.get(m.id);
         if (!m.hasLocation || !state?.showConnection) return null;
         const isAlert = m.severity === 'alert';
@@ -1198,68 +1203,68 @@ export function CloudflareOutageOverlay({
               anchorEdge === 'top'
                 ? {
                     backgroundColor: accentHex,
-                    boxShadow: `0 0 8px ${accentHex}`,
-                    top: '-0.18rem',
+                    boxShadow: `0 0 10px ${accentHex}`,
+                    top: '-0.24rem',
                     left: `${anchorDotXPct ?? 50}%`,
                     transform: 'translateX(-50%)',
                   }
                 : anchorEdge === 'bottom'
                   ? {
                       backgroundColor: accentHex,
-                      boxShadow: `0 0 8px ${accentHex}`,
-                      bottom: '-0.18rem',
+                      boxShadow: `0 0 10px ${accentHex}`,
+                      bottom: '-0.24rem',
                       left: `${anchorDotXPct ?? 50}%`,
                       transform: 'translateX(-50%)',
                     }
                   : anchorEdge === 'right'
                     ? {
                         backgroundColor: accentHex,
-                        boxShadow: `0 0 8px ${accentHex}`,
+                        boxShadow: `0 0 10px ${accentHex}`,
                         top: '50%',
-                        right: '-0.18rem',
+                        right: '-0.24rem',
                         transform: 'translateY(-50%)',
                       }
                     : {
                         backgroundColor: accentHex,
-                        boxShadow: `0 0 8px ${accentHex}`,
+                        boxShadow: `0 0 10px ${accentHex}`,
                         top: '50%',
-                        left: '-0.18rem',
+                        left: '-0.24rem',
                         transform: 'translateY(-50%)',
                       };
 
             return (
               <div
                 key={`outskirt-card-${m.id}`}
-                className={`absolute rounded-[0.44rem] border bg-[#050b16]/94 px-[0.72rem] py-[0.52rem] backdrop-blur-md transition-[left,width] duration-300 ease-out ${cardLifecycleClass(phase)}`}
+                className={`absolute rounded-[0.54rem] border bg-[#050b16]/94 px-[0.92rem] py-[0.66rem] backdrop-blur-md transition-[left,width] duration-300 ease-out ${cardLifecycleClass(phase)}`}
                 style={{
                   top: `${cardCenterY}%`,
                   left: `${cardLeft}%`,
                   width: `${cardWidth}%`,
                   transform: 'translateY(-50%)',
                   borderColor: borderCol,
-                  boxShadow: '0 10px 26px rgba(0, 0, 0, 0.78)',
+                  boxShadow: '0 12px 30px rgba(0, 0, 0, 0.80)',
                 }}
               >
                 {/* Leader anchor dot on card perimeter edge (disconnects when alert clears) */}
                 {showAnchorDot && (
                   <span
                     aria-hidden="true"
-                    className={`absolute h-[0.38rem] w-[0.38rem] rounded-full border border-[#eef6ff]/80 ${connectionLifecycleClass(Boolean(state?.connectionFading))}`}
+                    className={`absolute h-[0.48rem] w-[0.48rem] rounded-full border border-[#eef6ff]/85 ${connectionLifecycleClass(Boolean(state?.connectionFading))}`}
                     style={anchorDotStyle}
                   />
                 )}
 
                 {/* Top header: scale meter + location + alert type + scale tag */}
-                <div className="flex items-center justify-between gap-[0.36rem] min-w-0">
-                  <div className="flex items-center gap-[0.34rem] min-w-0">
+                <div className="flex items-center justify-between gap-[0.46rem] min-w-0">
+                  <div className="flex items-center gap-[0.44rem] min-w-0">
                     <span
-                      className="inline-flex items-end gap-[0.08rem] h-[0.66rem] shrink-0"
+                      className="inline-flex items-end gap-[0.10rem] h-[0.88rem] shrink-0"
                       aria-hidden="true"
                     >
-                      {[0.28, 0.40, 0.53, 0.66].map((barH, idx) => (
+                      {[0.38, 0.54, 0.70, 0.88].map((barH, idx) => (
                         <span
                           key={idx}
-                          className="inline-block w-[0.12rem] rounded-[0.04rem]"
+                          className="inline-block w-[0.16rem] rounded-[0.04rem]"
                           style={{
                             height: `${barH}rem`,
                             backgroundColor:
@@ -1268,12 +1273,12 @@ export function CloudflareOutageOverlay({
                         />
                       ))}
                     </span>
-                    <span className="font-display font-bold text-[0.86rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none truncate">
+                    <span className="font-display font-bold text-[1.12rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none truncate">
                       {m.title}
                     </span>
-                    <span className="text-[#6f89a8] text-[0.68rem] leading-none shrink-0">·</span>
+                    <span className="text-[#6f89a8] text-[0.90rem] leading-none shrink-0">·</span>
                     <span
-                      className="font-mono-num text-[0.68rem] font-semibold tracking-[0.04em] uppercase leading-none truncate"
+                      className="font-mono-num text-[0.90rem] font-semibold tracking-[0.04em] uppercase leading-none truncate"
                       style={{ color: subColor }}
                     >
                       {m.subtitle}
@@ -1281,20 +1286,20 @@ export function CloudflareOutageOverlay({
                   </div>
 
                   {m.scaleTag && (
-                    <span className="rounded bg-[#0f1d31]/92 border border-[#6ea2d6]/30 px-[0.34rem] py-[0.10rem] font-mono-num text-[0.58rem] font-semibold tracking-[0.04em] text-[#ddebfa] leading-none shrink-0">
+                    <span className="rounded bg-[#0f1d31]/94 border border-[#6ea2d6]/34 px-[0.44rem] py-[0.16rem] font-mono-num text-[0.78rem] font-semibold tracking-[0.04em] text-[#e2effc] leading-none shrink-0">
                       {m.scaleTag}
                     </span>
                   )}
                 </div>
 
                 {/* Middle line: target network / scope / IP impact */}
-                <div className="mt-[0.32rem] font-mono-num text-[0.64rem] text-[#d6e5f5] leading-[1.3] truncate">
+                <div className="mt-[0.40rem] font-mono-num text-[0.86rem] text-[#dceaf7] leading-[1.32] truncate">
                   {m.detailLine}
                 </div>
 
                 {/* Bottom line: detection source & method */}
-                <div className="mt-[0.28rem] flex items-center justify-between gap-[0.3rem] border-t border-[#7aa8d8]/18 pt-[0.26rem] min-w-0">
-                  <span className="font-mono-num text-[0.56rem] uppercase tracking-[0.05em] text-[#8db0d4] truncate">
+                <div className="mt-[0.34rem] flex items-center justify-between gap-[0.36rem] border-t border-[#7aa8d8]/20 pt-[0.32rem] min-w-0">
+                  <span className="font-mono-num text-[0.75rem] font-medium uppercase tracking-[0.05em] text-[#96b8da] truncate">
                     {m.sourceLabel} · {m.detectionText}
                   </span>
                 </div>

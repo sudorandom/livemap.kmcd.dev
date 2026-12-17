@@ -28,7 +28,7 @@ export function TimelapseMomentBanner({ active }: TimelapseMomentBannerProps) {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed top-[0.9vh] left-1/2 z-20 max-w-[54vw]"
+      className="pointer-events-none fixed top-[1.0vh] left-1/2 z-20 max-w-[78vw]"
       style={{
         opacity,
         transform: `translate(-50%, ${shiftPx.toFixed(1)}px)`,
@@ -36,19 +36,19 @@ export function TimelapseMomentBanner({ active }: TimelapseMomentBannerProps) {
       }}
     >
       <div
-        className="flex items-center gap-[0.65rem] rounded-full border bg-[#050b16]/90 px-[0.95rem] py-[0.38rem] backdrop-blur-md whitespace-nowrap"
+        className="flex items-center gap-[0.95rem] rounded-full border bg-[#050b16]/92 px-[1.40rem] py-[0.58rem] backdrop-blur-md whitespace-nowrap"
         style={{
-          borderColor: `${milestone.accentHex}66`,
-          boxShadow: `0 10px 30px rgba(0, 0, 0, 0.72), 0 0 18px ${milestone.accentHex}24`,
+          borderColor: `${milestone.accentHex}70`,
+          boxShadow: `0 12px 34px rgba(0, 0, 0, 0.76), 0 0 22px ${milestone.accentHex}28`,
         }}
       >
         {/* Accent badge pill */}
         <span
-          className="inline-flex items-center gap-[0.3rem] rounded-full px-[0.48rem] py-[0.12rem] font-mono-num text-[0.54rem] font-bold uppercase tracking-[0.08em]"
+          className="inline-flex items-center gap-[0.38rem] rounded-full px-[0.68rem] py-[0.20rem] font-mono-num text-[0.82rem] font-bold uppercase tracking-[0.07em] leading-none"
           style={{
-            backgroundColor: `${milestone.accentHex}22`,
+            backgroundColor: `${milestone.accentHex}24`,
             color: milestone.accentHex,
-            border: `1px solid ${milestone.accentHex}55`,
+            border: `1px solid ${milestone.accentHex}5a`,
           }}
         >
           <span aria-hidden="true">{kindGlyph(milestone.kind)}</span>
@@ -57,11 +57,11 @@ export function TimelapseMomentBanner({ active }: TimelapseMomentBannerProps) {
 
         {/* Optional 4-bar scale meter for outage milestones */}
         {milestone.scaleTier && (
-          <span className="inline-flex items-end gap-[0.07rem] h-[0.54rem]" aria-hidden="true">
-            {[0.24, 0.34, 0.44, 0.54].map((barH, idx) => (
+          <span className="inline-flex items-end gap-[0.09rem] h-[0.78rem]" aria-hidden="true">
+            {[0.34, 0.48, 0.62, 0.78].map((barH, idx) => (
               <span
                 key={idx}
-                className="inline-block w-[0.11rem] rounded-[0.04rem]"
+                className="inline-block w-[0.14rem] rounded-[0.04rem]"
                 style={{
                   height: `${barH}rem`,
                   backgroundColor:
@@ -72,14 +72,14 @@ export function TimelapseMomentBanner({ active }: TimelapseMomentBannerProps) {
           </span>
         )}
 
-        <span className="font-display text-[0.80rem] font-bold uppercase tracking-[0.06em] text-[#f5f9ff]">
+        <span className="font-display text-[1.15rem] font-bold uppercase tracking-[0.06em] text-[#f5f9ff] leading-none">
           {milestone.headline}
         </span>
 
-        <span className="text-[#5d7796] text-[0.65rem]">·</span>
+        <span className="text-[#6682a4] text-[0.95rem] leading-none">·</span>
 
         <span
-          className="font-mono-num text-[0.64rem] font-semibold tracking-[0.04em]"
+          className="font-mono-num text-[0.96rem] font-bold tracking-[0.04em] leading-none"
           style={{ color: milestone.accentHex }}
         >
           {milestone.metric}
@@ -87,8 +87,8 @@ export function TimelapseMomentBanner({ active }: TimelapseMomentBannerProps) {
 
         {milestone.detail && (
           <>
-            <span className="text-[#4f6885] text-[0.62rem]">·</span>
-            <span className="font-mono-num text-[0.60rem] font-medium tracking-[0.04em] text-[#a7c2de]">
+            <span className="text-[#5a7596] text-[0.92rem] leading-none">·</span>
+            <span className="font-mono-num text-[0.92rem] font-semibold tracking-[0.04em] text-[#b8d3ee] leading-none">
               {milestone.detail}
             </span>
           </>
