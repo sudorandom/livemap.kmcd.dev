@@ -5,82 +5,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub struct PrefixAnomalyStats {
-    pub current_window_count: f64,
-    pub last_window_ts: i64,
-    pub ewma_mean: f64,
-    pub ewma_var: f64,
-}
-
-impl Default for PrefixAnomalyStats {
-    fn default() -> Self {
-        Self {
-            current_window_count: 0.0,
-            last_window_ts: 0,
-            ewma_mean: 0.0,
-            ewma_var: 0.0,
-        }
-    }
-}
-
-impl PrefixAnomalyStats {
-    pub fn update(&mut self, now: i64) {
-        let current_window = now / 60; // 1-minute window
-        let last_window = self.last_window_ts / 60;
-
-        if self.last_window_ts == 0 {
-            self.last_window_ts = now;
-            self.current_window_count = 1.0;
-        } else if current_window > last_window {
-            let alpha = 0.95; // decay factor
-
-            // Apply EWMA update
-            let diff = self.current_window_count - self.ewma_mean;
-            let incr = (1.0 - alpha) * diff;
-            self.ewma_mean += incr;
-            self.ewma_var = alpha * (self.ewma_var + diff * incr);
-
-            // For missed windows (if more than 1 minute passed), update with 0
-            if current_window - last_window > 1 {
-                for _ in 0..(current_window - last_window - 1).min(60) {
-                    // cap at 60 minutes
-                    let d = 0.0 - self.ewma_mean;
-                    let i = (1.0 - alpha) * d;
-                    self.ewma_mean += i;
-                    self.ewma_var = alpha * (self.ewma_var + d * i);
-                }
-            }
-
-            self.current_window_count = 1.0;
-            self.last_window_ts = now;
-        } else {
-            self.current_window_count += 1.0;
-        }
-    }
-
-    pub fn z_score(&self, now: i64) -> f64 {
-        let current_window = now / 60;
-        let last_window = self.last_window_ts / 60;
-
-        let count = if current_window > last_window {
-            0.0 // The window rolled over, but this prefix hasn't had an event yet
-        } else {
-            self.current_window_count
-        };
-
-        let std_dev = self.ewma_var.sqrt();
-        if std_dev < 1e-5 {
-            if count > self.ewma_mean {
-                return count - self.ewma_mean;
-            } else {
-                return 0.0;
-            }
-        }
-        (count - self.ewma_mean) / std_dev
-    }
-}
-
-#[derive(Clone)]
 #[allow(dead_code)]
 pub struct WindowEntry {
     pub ts: i64,
@@ -102,7 +26,6 @@ pub struct RollingWindows {
     pub by_asn: HashMap<(u32, ClassificationType), Vec<Arc<WindowEntry>>>, // asn, class -> entries
     pub by_country: HashMap<(String, ClassificationType), Vec<Arc<WindowEntry>>>, // country, class -> entries
     pub by_organization: HashMap<(String, ClassificationType), Vec<Arc<WindowEntry>>>, // org, class -> entries
-    pub prefix_stats: HashMap<String, PrefixAnomalyStats>,
 }
 
 impl RollingWindows {
@@ -150,14 +73,6 @@ impl RollingWindows {
         prefix: String,
         prefix_net: Option<IpNet>,
     ) {
-        if let Some(stat) = self.prefix_stats.get_mut(&prefix) {
-            stat.update(now);
-        } else {
-            let mut stat = PrefixAnomalyStats::default();
-            stat.update(now);
-            self.prefix_stats.insert(prefix.clone(), stat);
-        }
-
         let (ipv4_ips, is_ipv6) = match prefix_net.or_else(|| IpNet::from_str(&prefix).ok()) {
             Some(IpNet::V4(v4)) if v4.prefix_len() > 0 => (1u64 << (32 - v4.prefix_len()), false),
             Some(IpNet::V4(_)) => (0, false),
@@ -227,11 +142,6 @@ impl RollingWindows {
             v.retain(|e| e.ts >= cutoff);
             !v.is_empty()
         });
-
-        // Cleanup prefix_stats - remove if not seen for 1 hour
-        let stats_cutoff = now - 3600;
-        self.prefix_stats
-            .retain(|_, v| v.last_window_ts >= stats_cutoff);
     }
 }
 

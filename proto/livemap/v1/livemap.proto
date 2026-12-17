@@ -156,9 +156,9 @@ message UpstreamTransitStats {
 message FlappiestNetworkStats {
     uint32 asn = 1;
     string network_name = 2;
-    float event_rate = 3;
+    float event_rate = 3; // confirmed cycles per second over the last five minutes, used for ranking
     uint32 flap_count = 4; // cumulative count in the last 24 hours
-    string prefix = 5;
+    string prefix = 5; // most active prefix in the same five minutes
     int64 flapping_since = 6; // unix timestamp (seconds) when current continuous flapping streak started
     int64 leader_since = 7;   // unix timestamp (seconds) when #1 flappiest ASN took the top spot (0 if not #1)
 }
@@ -225,8 +225,8 @@ message Alert {
     uint32 asn = 3;
     string country = 4;
     Classification classification = 5;
-    uint32 events_count = 6;
-    int32 delta = 7; // Change in count over the last 5 minutes
+    uint32 events_count = 6; // distinct affected prefixes in the last minute
+    int32 delta = 7; // increase over the prior four one-minute windows (rounded-up mean)
     int64 timestamp = 8;
     uint64 impacted_ipv4_ips = 9;
     uint32 impacted_ipv6_prefixes = 10;
@@ -244,7 +244,10 @@ message StreamAlertsResponse {
     Alert alert = 1;
 }
 
-message GetRecentAlertsRequest {}
+message GetRecentAlertsRequest {
+    // Default returns the daily peaks for the indexer. Live clients need all fresh targets.
+    bool live_only = 1;
+}
 
 message GetRecentAlertsResponse {
     repeated Alert alerts = 1;

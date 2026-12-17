@@ -383,12 +383,11 @@ pub struct LastAttrs {
     pub last_update_ts: i64,
     pub host: SharedStr,
     pub withdrawn: bool,
-    #[serde(default)]
-    pub recent_flaps: u16,
-    #[serde(default)]
-    pub flap_window_start_ts: i64,
-    #[serde(default)]
-    pub last_flap_ts: i64,
+    // Per-session history is transient, just like peer_last_attrs.
+    #[serde(skip)]
+    pub returns: [i64; 3],
+    #[serde(skip)]
+    pub withdrawal_ts: i64,
     #[serde(default)]
     pub recent_path_changes: u16,
     #[serde(default)]
@@ -413,7 +412,8 @@ pub struct PrefixState {
     pub leak_type: LeakType,
     pub leaker_asn: u32,
     pub victim_asn: u32,
-    pub fully_withdrawn_ts: Option<i64>,
+    #[serde(skip)]
+    pub last_confirmed_flap: i64,
     #[serde(default)]
     pub outage_candidate_ts: Option<i64>,
     pub uncategorized_counted: bool,
@@ -461,7 +461,7 @@ impl Default for PrefixState {
             leak_type: LeakType::None,
             leaker_asn: 0,
             victim_asn: 0,
-            fully_withdrawn_ts: None,
+            last_confirmed_flap: 0,
             outage_candidate_ts: None,
             uncategorized_counted: false,
             active_incident_id: None,
@@ -482,6 +482,7 @@ impl Default for PrefixState {
     }
 }
 
+#[derive(Clone)]
 pub struct MessageContext {
     pub now: i64,
     pub host: SharedStr,
@@ -836,6 +837,14 @@ impl Classifier {
         let mut historical_origin_exact = state.historical_origin_exact;
         let mut self_heal_seen = false;
 
+        // Late/replayed updates must not undo newer state for the same session.
+        if state
+            .peer_last_attrs
+            .get(session_key.as_ref())
+            .is_some_and(|p| p.last_update_ts > ctx.now)
+        {
+            return (None, false);
+        }
         let old_classified_type = state.classified_type;
         let prev_update_ts = state.last_update_ts;
         state.last_update_ts = ctx.now;
@@ -853,9 +862,12 @@ impl Classifier {
         }
         state.buckets.entry(minute_ts).or_default().total_messages += 1;
 
-        let (was_withdrawn, path_changed) = if ctx.is_withdrawal {
+        let (returned, path_changed) = if ctx.is_withdrawal {
             state.buckets.entry(minute_ts).or_default().withdrawals += 1;
             if let Some(last) = state.peer_last_attrs.get_mut(session_key.as_ref()) {
+                if !last.withdrawn {
+                    last.withdrawal_ts = ctx.now;
+                }
                 last.withdrawn = true;
                 last.last_update_ts = ctx.now;
             } else {
@@ -882,9 +894,8 @@ impl Classifier {
                         last_update_ts: ctx.now,
                         host: ctx.host.clone(),
                         withdrawn: true,
-                        recent_flaps: 0,
-                        flap_window_start_ts: 0,
-                        last_flap_ts: 0,
+                        returns: [0; 3],
+                        withdrawal_ts: 0,
                         recent_path_changes: 0,
                         recent_path_len_inc: 0,
                         path_window_start_ts: 0,
@@ -1029,7 +1040,7 @@ impl Classifier {
             }
         }
 
-        let (mut result, needs_timer, transition_count, has_active) = self.evaluate_prefix_state(
+        let (mut result, needs_timer, confirmed_flaps, has_active) = self.evaluate_prefix_state(
             &prefix,
             state,
             historical_origin_asn,
@@ -1038,7 +1049,7 @@ impl Classifier {
             resolved_asn,
             ctx,
             raw_path,
-            was_withdrawn,
+            returned,
             path_changed,
             lat,
             lon,
@@ -1094,7 +1105,7 @@ impl Classifier {
                 lon,
                 city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                 country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: transition_count,
+                num_flaps: confirmed_flaps,
             });
             if state.classified_type == ClassificationType::None {
                 state.active_incident_id = None;
@@ -1105,9 +1116,7 @@ impl Classifier {
                 || state.classified_type == ClassificationType::Hijack
                 || (state.classified_type == ClassificationType::DDoSMitigation
                     && !self.is_ddos_mitigation(&prefix, ctx))
-                || (state.classified_type == ClassificationType::Flap
-                    && !ctx.is_withdrawal
-                    && !was_withdrawn)
+                || (state.classified_type == ClassificationType::Flap && confirmed_flaps == 0)
                 || (state.classified_type == ClassificationType::PathHunting && !path_changed)
             {
                 ClassificationType::Discovery
@@ -1122,7 +1131,11 @@ impl Classifier {
                 as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
                 peer_ip: ctx.peer.to_string(),
                 historical_asn: historical_origin_asn,
-                timestamp: ctx.now,
+                timestamp: if confirmed_flaps > 0 {
+                    state.last_confirmed_flap
+                } else {
+                    ctx.now
+                },
                 classification_type: emitted_classification,
                 old_classification: emitted_classification,
                 incident_id: state
@@ -1149,7 +1162,7 @@ impl Classifier {
                 lon,
                 city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                 country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: transition_count,
+                num_flaps: confirmed_flaps,
             });
         }
 
@@ -1179,34 +1192,9 @@ impl Classifier {
                 lon,
                 city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                 country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: transition_count,
+                num_flaps: confirmed_flaps,
             });
             should_record_seen = true;
-        } else if result.is_none() && transition_count > 0 {
-            result = Some(PendingEvent {
-                prefix: prefix.clone(),
-                prefix_net: ctx.prefix_net,
-                asn: resolved_asn,
-                as_name: self.get_as_name(resolved_asn).unwrap_or_default(),
-                peer_ip: ctx.peer.to_string(),
-                historical_asn: historical_origin_asn,
-                timestamp: ctx.now,
-                classification_type: ClassificationType::None,
-                old_classification: ClassificationType::None,
-                incident_id: state
-                    .active_incident_id
-                    .as_ref()
-                    .map(|s: &SharedStr| s.to_string()),
-                incident_start_time: state.classified_time_ts,
-                leak_detail: None,
-                anomaly_details: None,
-                source: ctx.source.clone(),
-                lat,
-                lon,
-                city: city.as_ref().map(|s: &SharedStr| s.to_string()),
-                country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: transition_count,
-            });
         }
 
         let db_op = if self.state_db.is_some() {
@@ -1214,7 +1202,10 @@ impl Classifier {
             let is_brand_new = prev_update_ts == 0 && !ctx.is_withdrawal;
             if !has_active && ctx.now - prev_update_ts > 86400 {
                 Some((None, 0i64, 0i32, 0u32))
-            } else if class_changed || is_brand_new {
+            } else if class_changed
+                || is_brand_new
+                || (confirmed_flaps > 0 && ctx.now - state.last_db_persist_ts >= 30)
+            {
                 state.last_db_persist_ts = ctx.now;
                 serde_json::to_string(&*state).ok().map(|data| {
                     let p_asn = if ctx.origin_asn != 0 {
@@ -1300,7 +1291,7 @@ impl Classifier {
         resolved_asn: u32,
         ctx: &MessageContext,
         raw_path: &[u32],
-        was_withdrawn: bool,
+        returned: bool,
         path_changed: bool,
         lat: f32,
         lon: f32,
@@ -1310,21 +1301,7 @@ impl Classifier {
     ) -> (Option<PendingEvent>, bool, u32, bool) {
         let stats = self.aggregate_recent_buckets(state, ctx.now);
 
-        let mut transition_count = 0;
-        let is_fully_withdrawn = stats.unique_peers_count == 0;
-        let has_active = !is_fully_withdrawn;
-
-        if is_fully_withdrawn {
-            if state.fully_withdrawn_ts.is_none() {
-                state.fully_withdrawn_ts = Some(ctx.now);
-            }
-        } else {
-            if state.fully_withdrawn_ts.is_some() {
-                // Completed one flap cycle (W -> A)
-                transition_count = 1;
-            }
-            state.fully_withdrawn_ts = None;
-        }
+        let has_active = stats.unique_peers_count != 0;
 
         let outage_metrics = self.evaluate_outage_metrics(state, ctx.now);
         if outage_metrics.meets_threshold {
@@ -1355,7 +1332,7 @@ impl Classifier {
             &state.peer_last_attrs,
             ctx,
             raw_path,
-            was_withdrawn,
+            returned,
             path_changed,
             is_bogon,
             historical_origin_asn,
@@ -1369,30 +1346,34 @@ impl Classifier {
             outage_candidate_ts,
             outage_metrics,
             timer_already_scheduled,
-            transition_count,
+            state.last_confirmed_flap,
             state.active_incident_id.as_ref(),
-            old_classified_type,
+            state.classified_type,
         );
 
         if needs_timer {
             state.outage_timer_scheduled = true;
         }
 
+        let confirmed_flaps = event_opt.as_ref().map_or(0, |event| event.num_flaps);
         if let Some(mut event) = event_opt {
+            if confirmed_flaps != 0 {
+                state.last_confirmed_flap = event.timestamp;
+            }
             // Only transition if the new state has higher priority than the current active state.
             // If the current state is None, any detected anomaly is a transition.
-            if old_classified_type != ClassificationType::None {
-                if event.classification_type.priority() < old_classified_type.priority() {
-                    return (None, needs_timer, transition_count, has_active);
+            if state.classified_type != ClassificationType::None {
+                if event.classification_type.priority() < state.classified_type.priority() {
+                    return (None, needs_timer, confirmed_flaps, has_active);
                 }
-                if event.classification_type == old_classified_type {
+                if event.classification_type == state.classified_type {
                     if !matches!(
                         event.classification_type,
                         ClassificationType::Hijack | ClassificationType::Outage
                     ) {
-                        state.classified_time_ts = ctx.now;
+                        state.classified_time_ts = event.timestamp;
                     }
-                    return (None, needs_timer, transition_count, has_active);
+                    return (None, needs_timer, confirmed_flaps, has_active);
                 }
             }
 
@@ -1444,15 +1425,15 @@ impl Classifier {
                 };
             }
             state.classified_type = event.classification_type;
-            state.classified_time_ts = ctx.now;
+            state.classified_time_ts = event.timestamp;
             if let Some(ref ld) = event.leak_detail {
                 state.leak_type = ld.leak_type;
                 state.leaker_asn = ld.leaker_asn;
                 state.victim_asn = ld.victim_asn;
             }
-            return (Some(event), needs_timer, transition_count, has_active);
+            return (Some(event), needs_timer, confirmed_flaps, has_active);
         }
-        (None, needs_timer, transition_count, has_active)
+        (None, needs_timer, confirmed_flaps, has_active)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1463,7 +1444,7 @@ impl Classifier {
         peer_last_attrs: &HashMap<SharedStr, LastAttrs>,
         ctx: &MessageContext,
         raw_path: &[u32],
-        was_withdrawn: bool,
+        returned: bool,
         path_changed: bool,
         is_bogon: bool,
         historical_origin_asn: u32,
@@ -1477,7 +1458,7 @@ impl Classifier {
         outage_candidate_ts: Option<i64>,
         outage_metrics: OutageMetrics,
         timer_already_scheduled: bool,
-        flap_count: u32,
+        last_confirmed_flap: i64,
         active_incident_id: Option<&SharedStr>,
         old_classified_type: ClassificationType,
     ) -> (Option<PendingEvent>, bool) {
@@ -1571,7 +1552,7 @@ impl Classifier {
                         lon,
                         city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                         country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                        num_flaps: flap_count,
+                        num_flaps: 0,
                     });
                 }
             }
@@ -1616,7 +1597,7 @@ impl Classifier {
                         lon,
                         city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                         country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                        num_flaps: flap_count,
+                        num_flaps: 0,
                     });
                 }
             } else if !timer_already_scheduled && min_priority < 90 {
@@ -1676,7 +1657,7 @@ impl Classifier {
                         lon,
                         city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                         country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                        num_flaps: flap_count,
+                        num_flaps: 0,
                     });
                 }
             }
@@ -1708,7 +1689,7 @@ impl Classifier {
                 lon,
                 city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                 country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                num_flaps: flap_count,
+                num_flaps: 0,
             });
         }
 
@@ -1749,7 +1730,7 @@ impl Classifier {
                         lon,
                         city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                         country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                        num_flaps: flap_count,
+                        num_flaps: 0,
                     }),
                     needs_timer,
                 );
@@ -1760,17 +1741,28 @@ impl Classifier {
             return (None, needs_timer);
         }
 
-        // 6. Flap (40)
-        // Require at least 2 independent hosts/peers that have EACH personally observed
-        // >= 3 W->A flap cycles within the last 3 minutes, triggered only on flap transitions.
+        // A confirmed cycle needs two independent collectors, each with three
+        // returns in the rolling 180s. Both must have withdrawn again since the
+        // last confirmation, so additional witnesses cannot multiply the count.
         let total_known = s.unique_peers_count + s.withdrawn_peers_count;
-        if (ctx.is_withdrawal || was_withdrawn) && total_known >= 2 {
-            let flap_cutoff = ctx.now - 180;
+        if returned && ctx.origin_asn != 0 && ctx.now > last_confirmed_flap {
+            // Different collectors can report the same cycle out of timestamp order.
+            // End the window at the newest return among those observations.
+            let flap_ts = peer_last_attrs
+                .values()
+                .filter(|a| !a.withdrawn && a.origin_asn == ctx.origin_asn)
+                .map(|a| a.returns[2])
+                .max()
+                .unwrap_or(ctx.now)
+                .max(ctx.now);
             let mut flapping_hosts: FastStrSet<'_> = Default::default();
             for attr in peer_last_attrs.values() {
-                if attr.recent_flaps >= 3
-                    && attr.last_flap_ts >= flap_cutoff
-                    && attr.flap_window_start_ts >= flap_cutoff
+                if !attr.withdrawn
+                    && attr.origin_asn == ctx.origin_asn
+                    && attr.returns[0] > 0
+                    && attr.returns[0] >= flap_ts - 180
+                    && attr.withdrawal_ts > last_confirmed_flap
+                    && attr.returns[2] >= attr.withdrawal_ts
                 {
                     flapping_hosts.insert(attr.host.as_str());
                 }
@@ -1784,7 +1776,7 @@ impl Classifier {
                         as_name: get_resolved_as_name(),
                         peer_ip: ctx.peer.to_string(),
                         historical_asn: historical_origin_asn,
-                        timestamp: ctx.now,
+                        timestamp: flap_ts,
                         classification_type: ClassificationType::Flap,
                         old_classification: ClassificationType::None,
                         incident_id: active_incident_id.map(|s| s.to_string()),
@@ -1802,7 +1794,7 @@ impl Classifier {
                         lon,
                         city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                         country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                        num_flaps: flap_count,
+                        num_flaps: 1,
                     }),
                     needs_timer,
                 );
@@ -1853,7 +1845,7 @@ impl Classifier {
                         lon,
                         city: city.as_ref().map(|s: &SharedStr| s.to_string()),
                         country: country.as_ref().map(|s: &SharedStr| s.to_string()),
-                        num_flaps: flap_count,
+                        num_flaps: 0,
                     }),
                     needs_timer,
                 );
@@ -1901,7 +1893,7 @@ impl Classifier {
         ctx: &MessageContext,
         session_key: &SharedStr,
     ) -> (bool, bool) {
-        let (path_changed, len_inc, len_dec, was_withdrawn) = if let Some(last) =
+        let (path_changed, len_inc, len_dec, returned) = if let Some(last) =
             state.peer_last_attrs.get_mut(session_key.as_ref())
         {
             let pc = last.path != ctx.path_str;
@@ -1915,7 +1907,10 @@ impl Classifier {
             } else {
                 0
             };
-            let ww = last.withdrawn;
+            let returned = last.withdrawn
+                && last.withdrawal_ts > 0
+                && ctx.now > last.returns[2]
+                && last.origin_asn == ctx.origin_asn;
             if pc {
                 last.path = ctx.path_str.clone();
                 if last.path_window_start_ts == 0 || ctx.now - last.path_window_start_ts > 120 {
@@ -1927,14 +1922,12 @@ impl Classifier {
                     last.recent_path_len_inc = last.recent_path_len_inc.saturating_add(inc as u16);
                 }
             }
-            if ww {
-                if last.flap_window_start_ts == 0 || ctx.now - last.flap_window_start_ts > 180 {
-                    last.flap_window_start_ts = ctx.now;
-                    last.recent_flaps = 1;
-                } else {
-                    last.recent_flaps = last.recent_flaps.saturating_add(1);
-                }
-                last.last_flap_ts = ctx.now;
+            if last.origin_asn != ctx.origin_asn {
+                last.returns = [0; 3];
+            } else if returned {
+                // Source timestamps have second precision. Collapse same-second replays.
+                last.returns.rotate_left(1);
+                last.returns[2] = ctx.now;
             }
             last.last_path_len = ctx.path_len as i32;
             last.origin_asn = ctx.origin_asn;
@@ -1945,7 +1938,7 @@ impl Classifier {
                 last.host = ctx.host.clone();
             }
             last.withdrawn = false;
-            (pc, inc, dec, ww)
+            (pc, inc, dec, returned)
         } else {
             // Cap peers to prevent memory explosion
             if state.peer_last_attrs.len() >= 100 {
@@ -1970,9 +1963,8 @@ impl Classifier {
                     last_update_ts: ctx.now,
                     host: ctx.host.clone(),
                     withdrawn: false,
-                    recent_flaps: 0,
-                    flap_window_start_ts: 0,
-                    last_flap_ts: 0,
+                    returns: [0; 3],
+                    withdrawal_ts: 0,
                     recent_path_changes: 0,
                     recent_path_len_inc: 0,
                     path_window_start_ts: 0,
@@ -1983,7 +1975,7 @@ impl Classifier {
 
         let bucket = state.buckets.entry(minute_ts).or_default();
         bucket.announcements += 1;
-        if was_withdrawn {
+        if returned {
             bucket.flaps += 1;
         }
         if path_changed {
@@ -1991,7 +1983,7 @@ impl Classifier {
             bucket.path_length_increases += len_inc;
             bucket.path_length_decreases += len_dec;
         }
-        (was_withdrawn, path_changed)
+        (returned, path_changed)
     }
 
     fn get_historical_asn(&self, prefix: &str, prefix_net: Option<IpNet>) -> (u32, bool) {
@@ -2987,9 +2979,7 @@ mod tests {
         let classifier = setup_classifier();
         let prefix = "2.2.2.0/24".to_string();
 
-        // Use 2 hosts to meet the host threshold
-        // Host 1: A -> W -> A (Flap 1) -> W -> A (Flap 2)
-        // Host 2: A -> W -> A (Flap 3)
+        // Both collectors must complete three cycles.
 
         // Initial Announce
         classifier.classify_event(
@@ -3038,9 +3028,9 @@ mod tests {
             None,
             None,
         );
-        // Prefix announced again -> transition!
+        // A single recovery is not a confirmed flap.
         assert!(res_h1.is_some());
-        assert_eq!(res_h1.as_ref().unwrap().num_flaps, 1);
+        assert_eq!(res_h1.as_ref().unwrap().num_flaps, 0);
 
         let (res_h2, _) = classifier.classify_event(
             prefix.clone(),
@@ -3136,7 +3126,56 @@ mod tests {
             res.as_ref().unwrap().classification_type,
             ClassificationType::Flap
         );
-        assert_eq!(res.unwrap().num_flaps, 0);
+        assert_eq!(res.unwrap().num_flaps, 1);
+    }
+
+    #[test]
+    fn confirmed_cycles_require_fresh_independent_witnesses() {
+        let classifier = setup_classifier();
+        let prefix = "2.2.2.0/24";
+        let observe = |ts, host: &str, peer: &str, withdrawal| {
+            let ctx = mock_ctx(ts, host, peer, withdrawal, 100);
+            let event = classifier
+                .classify_event(prefix.into(), &ctx, 0.0, 0.0, None, None)
+                .0;
+            if let Some(e) = event {
+                assert_eq!(
+                    e.num_flaps == 1,
+                    e.classification_type == ClassificationType::Flap
+                );
+                e.num_flaps
+            } else {
+                0
+            }
+        };
+        // One steady peer prevents full withdrawal. Two peers on one collector
+        // cannot establish a flap. Four witnesses still only yield one cycle.
+        let peers = [("a", "1"), ("a", "2"), ("b", "3"), ("c", "4"), ("d", "5")];
+        observe(1000, "stable", "0", false);
+        for (host, peer) in peers {
+            observe(1000, host, peer, false);
+        }
+        for (cycle, ts) in [1010, 1100, 1180, 1200].into_iter().enumerate() {
+            for (host, peer) in peers {
+                assert_eq!(observe(ts, host, peer, true), 0);
+            }
+            for (i, (host, peer)) in peers.into_iter().enumerate() {
+                let counted = observe(ts + 1, host, peer, false);
+                assert_eq!(counted, u32::from(cycle >= 2 && i == 2));
+                assert_eq!(observe(ts, host, peer, true), 0, "delayed withdrawal");
+                assert_eq!(
+                    observe(ts + 1, host, peer, false),
+                    0,
+                    "duplicate announcement"
+                );
+            }
+        }
+        for (host, peer) in peers {
+            assert_eq!(observe(1201, host, peer, true), 0);
+            assert_eq!(observe(1201, host, peer, false), 0);
+            assert_eq!(observe(1500, host, peer, true), 0);
+            assert_eq!(observe(1501, host, peer, false), 0);
+        }
     }
 
     #[test]
@@ -3914,9 +3953,8 @@ mod tests {
                     last_update_ts: 1_700_000_000,
                     host: Arc::new("rrc00".to_string()),
                     withdrawn: false,
-                    recent_flaps: 0,
-                    flap_window_start_ts: 0,
-                    last_flap_ts: 0,
+                    returns: [0; 3],
+                    withdrawal_ts: 0,
                     recent_path_changes: 0,
                     recent_path_len_inc: 0,
                     path_window_start_ts: 0,

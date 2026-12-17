@@ -37,6 +37,23 @@ CLOUDFLARE_API_TOKEN=your_token just collector
 
 The collector listens on `127.0.0.1:50051` for Connect, gRPC, and gRPC-Web requests. Use `--cors-origin` to restrict browser origins in production.
 
+#### Collector tuning
+
+`--bgp-workers N` runs N parser threads and N classification threads. The default is two pairs, with a supported range of 1–8. Parsers take up to 128 available messages at once, splitting batches above 64 KiB between messages. Each prefix goes to one worker, which reads the batches in arrival order. The queues are bounded, so a hot prefix or slow batch can still back up ingestion. Watch the raw queue depth and source lag in the ten-second ingest log.
+
+Compare one, two and four worker pairs with the synthetic RIS benchmark. It checks the number of delivered prefixes and prints median throughput over three runs. It excludes network I/O, database writes and geolocation files.
+
+```bash
+cargo test --release --bin bgp-collector benchmark_bgp_workers -- --ignored --nocapture
+```
+
+#### Reading the numbers
+
+- A flap counts when two collectors have each seen three withdrawal and return cycles for the same prefix and origin within 180 seconds. Both must see another withdrawal before the next count. Reports in the same second count at most once per prefix.
+- The leaderboard requires five confirmed cycles in 24 hours and at least one in the last five minutes. It ranks by the five-minute count, then the daily count. The displayed prefix is the network's busiest one over five minutes. Legacy recovery counts are excluded, so the first upgrade starts with an empty leaderboard.
+- Alerts compare distinct affected prefixes in the last completed 60 seconds with the preceding four minutes. They require at least two prefixes, a positive increase over the rounded-up mean, a score of at least one standard deviation (with a one-prefix floor), and the impact threshold for their scope. The viewer omits the percentage when the baseline is zero.
+- `GetRecentAlerts` with `live_only = true` returns the latest observations from the last three minutes. The default request keeps the indexer's daily top ten per classification, using four-hour peaks per target.
+
 ### 2. Start the Broadcast Viewer (WebGL2)
 
 ```bash

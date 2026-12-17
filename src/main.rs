@@ -2,8 +2,8 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use bgpkit_parser::models::{AsPath, AsPathSegment, Asn, Community, MetaCommunity};
-use bgpkit_parser::parse_ris_live_message;
 use bgpkit_parser::parser::bmp::messages::BmpMessageBody;
+use bgpkit_parser::parser::rislive::messages::{RisLiveMessage, RisMessageEnum};
 use bgpkit_parser::{Elementor, parse_bmp_msg, parse_openbmp_header};
 use bytes::Bytes;
 use chrono::Utc;
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -233,14 +233,22 @@ impl LiveMapTrait for LiveMapServiceImpl {
     async fn get_recent_alerts(
         &self,
         _ctx: RequestContext,
-        _req: ServiceRequest<'_, GetRecentAlertsRequest>,
+        req: ServiceRequest<'_, GetRecentAlertsRequest>,
     ) -> ServiceResult<GetRecentAlertsResponse> {
-        let alerts = self
-            .classifier
-            .state_db
-            .as_ref()
-            .map(|db: &Arc<Db>| db.get_recent_alerts())
-            .unwrap_or_default();
+        let live_only = req.live_only;
+        let alerts = if let Some(db) = self.classifier.state_db.clone() {
+            tokio::task::spawn_blocking(move || {
+                if live_only {
+                    db.get_live_alerts(Utc::now().timestamp())
+                } else {
+                    db.get_recent_alerts()
+                }
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Ok(Response::new(GetRecentAlertsResponse {
             alerts,
             ..Default::default()
@@ -253,21 +261,22 @@ impl LiveMapTrait for LiveMapServiceImpl {
         req: ServiceRequest<'_, livemap_proto::GetFlappiestNetworksRequest>,
     ) -> ServiceResult<livemap_proto::GetFlappiestNetworksResponse> {
         let limit = req.limit.clamp(1, 100);
-        let flappiest = self
-            .classifier
-            .state_db
-            .as_ref()
-            .map(|db| db.get_flappiest_asns(limit))
-            .unwrap_or_default();
+        let flappiest = if let Some(db) = self.classifier.state_db.clone() {
+            tokio::task::spawn_blocking(move || db.get_flappiest_asns(limit))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         let mut stats = Vec::new();
         for f in flappiest {
             stats.push(livemap_proto::FlappiestNetworkStats {
                 asn: f.asn,
                 network_name: self.classifier.get_as_name(f.asn).unwrap_or_default(),
-                event_rate: 0.0,
+                event_rate: f.event_rate,
                 flap_count: f.flap_count,
-                prefix: String::new(),
+                prefix: f.prefix,
                 flapping_since: f.flapping_since,
                 leader_since: f.leader_since,
                 ..Default::default()
@@ -416,12 +425,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
                 .classifier
                 .state_db
                 .as_ref()
-                .map(|db| {
-                    db.get_recent_alerts()
-                        .into_iter()
-                        .filter(|a| now - a.timestamp <= 900)
-                        .collect::<Vec<_>>()
-                })
+                .map(|db| db.get_live_alerts(now))
                 .unwrap_or_default();
             if !events.is_empty() || !ongoing_cf.is_empty() || !recent_alerts.is_empty() {
                 frames.push(ActivityFrame {
@@ -615,12 +619,6 @@ fn empty_shared_str() -> SharedStr {
     EMPTY.get_or_init(|| Arc::new(String::new())).clone()
 }
 
-fn routeviews_shared_str() -> SharedStr {
-    static RV: OnceLock<SharedStr> = OnceLock::new();
-    RV.get_or_init(|| Arc::new("routeviews".to_string()))
-        .clone()
-}
-
 fn extract_as_path(as_path: Option<&AsPath>) -> (Vec<u32>, usize, SharedStr) {
     let Some(p) = as_path else {
         return (Vec::new(), 0, empty_shared_str());
@@ -673,10 +671,151 @@ enum RawWorkItem {
     RouteViews(Vec<u8>),
 }
 
+struct Observation {
+    net: IpNet,
+    peer_ip: std::net::IpAddr,
+    ctx: MessageContext,
+}
+
+fn session_context(
+    source: &str,
+    host: String,
+    peer_ip: std::net::IpAddr,
+    timestamp: f64,
+) -> MessageContext {
+    let peer = Arc::new(peer_ip.to_string());
+    let received = Utc::now().timestamp();
+    let now = if timestamp > 0.0 {
+        (timestamp as i64).min(received)
+    } else {
+        received
+    };
+    MessageContext {
+        now,
+        session_key: Arc::new(format!("{host}:{peer}")),
+        host: Arc::new(host),
+        peer,
+        source: source.to_owned(),
+        is_withdrawal: true,
+        path_str: empty_shared_str(),
+        raw_path: Vec::new(),
+        path_len: 0,
+        comm_str: empty_shared_str(),
+        is_ddos_community: false,
+        prefix_net: None,
+        origin_asn: 0,
+    }
+}
+
+fn decode_update(item: RawWorkItem, batches: &mut [Vec<Observation>]) -> Option<()> {
+    let mut emit = |peer_ip, net, mut ctx: MessageContext| {
+        ctx.prefix_net = Some(net);
+        let index = prefix_worker(net, batches.len());
+        batches[index].push(Observation { net, peer_ip, ctx });
+    };
+    match item {
+        RawWorkItem::RisLive(text) => {
+            // Keep the collector name and decode common path attributes once per UPDATE.
+            let RisLiveMessage::RisMessage(msg) = serde_json::from_str(text.as_str()).ok()? else {
+                return None;
+            };
+            let RisMessageEnum::UPDATE {
+                path,
+                community,
+                announcements,
+                withdrawals,
+                ..
+            } = msg.msg?
+            else {
+                return None;
+            };
+            let host = msg.host.trim().trim_end_matches(".ripe.net");
+            if host.is_empty() {
+                return None;
+            }
+            let session = session_context("ris", format!("ris:{host}"), msg.peer, msg.timestamp);
+            if let Some(announcements) = announcements {
+                let mut ctx = session.clone();
+                ctx.is_withdrawal = false;
+                (ctx.raw_path, ctx.path_len, ctx.path_str) = extract_as_path(path.as_ref());
+                ctx.origin_asn = ctx.raw_path.last().copied().unwrap_or_default();
+                let communities = community.map(|v| {
+                    v.into_iter()
+                        .map(|(asn, value)| {
+                            MetaCommunity::Plain(Community::Custom(Asn::from(asn), value))
+                        })
+                        .collect()
+                });
+                for prefix in announcements.into_iter().flat_map(|a| a.prefixes) {
+                    if let Ok(net) = prefix.parse() {
+                        ctx.is_ddos_community = has_ddos_community(communities.as_ref(), net);
+                        emit(msg.peer, net, ctx.clone());
+                    }
+                }
+            }
+            for prefix in withdrawals.into_iter().flatten() {
+                if let Ok(net) = prefix.parse() {
+                    emit(msg.peer, net, session.clone());
+                }
+            }
+        }
+        RawWorkItem::RouteViews(payload) => {
+            let mut bytes = Bytes::from(payload);
+            let header = parse_openbmp_header(&mut bytes).ok()?;
+            let msg = parse_bmp_msg(&mut bytes).ok()?;
+            let ph = msg.per_peer_header?;
+            let BmpMessageBody::RouteMonitoring(rm) = msg.message_body else {
+                return None;
+            };
+            let ts = if ph.timestamp > 0.0 {
+                ph.timestamp
+            } else {
+                header.timestamp
+            };
+            let collector = header
+                .router_group
+                .filter(|g| !g.is_empty())
+                .unwrap_or_else(|| header.router_ip.to_string());
+            let session = session_context(
+                "routeviews",
+                format!("routeviews:{collector}"),
+                ph.peer_ip,
+                ts,
+            );
+            for elem in Elementor::bgp_to_elems(rm.bgp_message, ts, &ph.peer_ip, &ph.peer_asn) {
+                let mut ctx = session.clone();
+                let net = elem.prefix.prefix;
+                if elem.elem_type != bgpkit_parser::models::ElemType::WITHDRAW {
+                    ctx.is_withdrawal = false;
+                    (ctx.raw_path, ctx.path_len, ctx.path_str) =
+                        extract_as_path(elem.as_path.as_ref());
+                    ctx.origin_asn = elem
+                        .origin_asns
+                        .as_ref()
+                        .and_then(|v| v.first())
+                        .map(|a| u32::from(*a))
+                        .filter(|asn| *asn != 0)
+                        .or_else(|| ctx.raw_path.last().copied())
+                        .unwrap_or_default();
+                    ctx.is_ddos_community = has_ddos_community(elem.communities.as_ref(), net);
+                }
+                emit(ph.peer_ip, net, ctx);
+            }
+        }
+    }
+    Some(())
+}
+
+fn prefix_worker(net: IpNet, workers: usize) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    net.hash(&mut hash);
+    hash.finish() as usize % workers
+}
+
 #[derive(Clone)]
 struct BgpWorkerPool {
-    senders: Arc<Vec<mpsc::Sender<RawWorkItem>>>,
-    counter: Arc<AtomicUsize>,
+    input: mpsc::Sender<RawWorkItem>,
 }
 
 impl BgpWorkerPool {
@@ -687,179 +826,158 @@ impl BgpWorkerPool {
         tx: mpsc::Sender<(PendingEvent, bool)>,
         handle: tokio::runtime::Handle,
     ) -> Self {
-        let mut senders = Vec::with_capacity(num_workers);
-        for worker_idx in 0..num_workers {
-            let (work_tx, mut work_rx) = mpsc::channel::<RawWorkItem>(16384);
-            senders.push(work_tx);
+        // Deal short batches to parallel parsers. Each parser has a dedicated
+        // bounded FIFO to each prefix worker. Reading those FIFOs in the same
+        // rotation preserves arrival order even when parsing finishes out of order.
+        const BATCH: usize = 128;
+        let mut lanes: Vec<Vec<_>> = (0..num_workers).map(|_| Vec::new()).collect();
+        let mut parsers = Vec::new();
+        for index in 0..num_workers {
+            let (send, mut raw) = mpsc::channel::<Vec<RawWorkItem>>(16);
+            parsers.push(send);
+            let mut outputs = Vec::new();
+            for lane in &mut lanes {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Observation>>(4);
+                lane.push(rx);
+                outputs.push(tx);
+            }
+            std::thread::Builder::new()
+                .name(format!("bgp-decode-{index}"))
+                .spawn(move || {
+                    while let Some(messages) = raw.blocking_recv() {
+                        let mut batches: Vec<Vec<Observation>> =
+                            (0..num_workers).map(|_| Vec::new()).collect();
+                        for message in messages {
+                            decode_update(message, &mut batches);
+                        }
+                        // Empty batches advance that worker's rotation, including on parse errors.
+                        for (output, batch) in outputs.iter().zip(batches) {
+                            if output.send(batch).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                })
+                .expect("Failed to spawn BGP decoder");
+        }
+        for (index, inputs) in lanes.into_iter().enumerate() {
             let c = classifier.clone();
             let g = geo.clone();
             let t = tx.clone();
             let h = handle.clone();
             std::thread::Builder::new()
-                .name(format!("bgp-worker-{}", worker_idx))
+                .name(format!("bgp-worker-{index}"))
                 .spawn(move || {
-                    while let Some(first) = work_rx.blocking_recv() {
-                        Self::run_item(first, &c, &g, &t, &h);
-                        let mut drained = 0usize;
-                        while drained < 64 {
-                            match work_rx.try_recv() {
-                                Ok(item) => {
-                                    Self::run_item(item, &c, &g, &t, &h);
-                                    drained += 1;
-                                }
-                                Err(_) => break,
-                            }
+                    for input in inputs.iter().cycle() {
+                        let Ok(batch) = input.recv() else {
+                            break;
+                        };
+                        for observation in batch {
+                            process_observation(observation, &c, &g, &t, &h);
                         }
                     }
                 })
                 .expect("Failed to spawn bgp worker thread");
         }
-        Self {
-            senders: Arc::new(senders),
-            counter: Arc::new(AtomicUsize::new(0)),
-        }
+        let (input, mut raw) = mpsc::channel(32_768);
+        handle.spawn(async move {
+            let mut parser = 0;
+            let mut incoming = Vec::with_capacity(BATCH);
+            while raw.recv_many(&mut incoming, BATCH).await > 0 {
+                // Never wait for a batch to fill. Bound the raw bytes as well as
+                // message count because one UPDATE can expand to many prefixes.
+                let mut batch = Vec::with_capacity(incoming.len());
+                let mut bytes = 0;
+                for item in incoming.drain(..) {
+                    let len = match &item {
+                        RawWorkItem::RisLive(text) => text.len(),
+                        RawWorkItem::RouteViews(payload) => payload.len(),
+                    };
+                    if !batch.is_empty() && bytes + len > 64 * 1024 {
+                        if parsers[parser]
+                            .send(std::mem::take(&mut batch))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        parser = (parser + 1) % num_workers;
+                        bytes = 0;
+                    }
+                    bytes += len;
+                    batch.push(item);
+                }
+                if parsers[parser].send(batch).await.is_err() {
+                    return;
+                }
+                parser = (parser + 1) % num_workers;
+            }
+        });
+        Self { input }
     }
 
-    #[inline]
-    fn run_item(
-        item: RawWorkItem,
-        classifier: &Arc<Classifier>,
-        geo: &Arc<Geolocation>,
-        tx: &mpsc::Sender<(PendingEvent, bool)>,
-        handle: &tokio::runtime::Handle,
-    ) {
-        match item {
-            RawWorkItem::RisLive(text) => {
-                process_ris_live_message_sync(text, classifier, geo, tx, handle);
-            }
-            RawWorkItem::RouteViews(payload) => {
-                process_routeviews_message_sync(payload, classifier, geo, tx, handle);
-            }
-        }
-    }
-
-    #[inline]
     async fn submit(&self, item: RawWorkItem) {
-        // Group 32 consecutive messages per worker for cache locality and fewer wakeups
-        let idx = (self.counter.fetch_add(1, Ordering::Relaxed) >> 5) % self.senders.len();
-        let _ = self.senders[idx].send(item).await;
+        let _ = self.input.send(item).await;
     }
 }
 
-fn process_ris_live_message_sync(
-    text: Utf8Bytes,
+fn process_observation(
+    Observation { net, peer_ip, ctx }: Observation,
     classifier: &Arc<Classifier>,
     geo: &Arc<Geolocation>,
     tx: &mpsc::Sender<(PendingEvent, bool)>,
     handle: &tokio::runtime::Handle,
 ) {
-    let bgp_msg = match parse_ris_live_message(text.as_str()) {
-        Ok(msg) => msg,
-        Err(_) => {
-            return;
-        }
+    let geo_data = geo.lookup(net.addr()).or_else(|| geo.lookup(peer_ip));
+    let (lat, lon, city, country) = match geo_data {
+        Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
+        None => (0.0, 0.0, None, None),
     };
-    let now = Utc::now().timestamp();
-    let mut last_peer: Option<(std::net::IpAddr, SharedStr, SharedStr)> = None;
 
-    for elem in bgp_msg {
-        let is_withdrawal = elem.elem_type == bgpkit_parser::models::ElemType::WITHDRAW;
-        let (raw_path, path_len, path_str) = if is_withdrawal {
-            (Vec::new(), 0, empty_shared_str())
+    let prefix_str = net.to_string();
+    let (event_opt, needs_timer) =
+        classifier.classify_event(prefix_str.clone(), &ctx, lat, lon, city, country);
+    let is_classified = event_opt.is_some();
+    let pending = event_opt.unwrap_or_else(|| PendingEvent {
+        prefix: if needs_timer {
+            prefix_str.clone()
         } else {
-            extract_as_path(elem.as_path.as_ref())
-        };
-        let mut origin_asn = elem
-            .origin_asns
-            .as_ref()
-            .and_then(|v| v.first())
-            .map(|asn: &Asn| u32::from(*asn))
-            .unwrap_or_default();
-        if origin_asn == 0
-            && let Some(&last_asn) = raw_path.last()
-        {
-            origin_asn = last_asn;
-        }
+            String::new()
+        },
+        prefix_net: Some(net),
+        asn: ctx.origin_asn,
+        as_name: String::new(),
+        peer_ip: String::new(),
+        historical_asn: 0,
+        timestamp: ctx.now,
+        classification_type: ClassificationType::None,
+        old_classification: ClassificationType::None,
+        incident_id: None,
+        incident_start_time: 0,
+        leak_detail: None,
+        anomaly_details: None,
+        source: ctx.source,
+        lat,
+        lon,
+        city: None,
+        country: None,
+        num_flaps: 0,
+    });
+    if let Err(mpsc::error::TrySendError::Full(event)) = tx.try_send((pending, is_classified)) {
+        let _ = tx.blocking_send(event);
+    }
 
-        let net = elem.prefix.prefix;
-        let geo_data = geo.lookup(net.addr()).or_else(|| geo.lookup(elem.peer_ip));
-        let (lat, lon, city, country) = match geo_data {
-            Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
-            None => (0.0, 0.0, None, None),
-        };
-
-        let (peer_shared, session_key) = match &last_peer {
-            Some((ip, ps, sk)) if *ip == elem.peer_ip => (ps.clone(), sk.clone()),
-            _ => {
-                let peer_s = elem.peer_ip.to_string();
-                let sk = Arc::new(format!("{}:{}", peer_s, peer_s));
-                let ps = Arc::new(peer_s);
-                last_peer = Some((elem.peer_ip, ps.clone(), sk.clone()));
-                (ps, sk)
+    if needs_timer {
+        let p = prefix_str;
+        let c = classifier.clone();
+        let t = tx.clone();
+        handle.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(OUTAGE_HOLDOFF_SECS as u64)).await;
+            let check_now = Utc::now().timestamp();
+            if let Some(event) = c.check_outage(&p, check_now) {
+                let _ = t.send((event, true)).await;
             }
-        };
-
-        let is_ddos_community =
-            !is_withdrawal && has_ddos_community(elem.communities.as_ref(), net);
-        let prefix_str = elem.prefix.to_string();
-
-        let ctx = MessageContext {
-            now,
-            host: peer_shared.clone(),
-            peer: peer_shared.clone(),
-            session_key,
-            is_withdrawal,
-            path_str,
-            raw_path,
-            comm_str: empty_shared_str(),
-            is_ddos_community,
-            prefix_net: Some(net),
-            origin_asn,
-            path_len,
-            source: "ris".to_string(),
-        };
-        let (event_opt, needs_timer) =
-            classifier.classify_event(prefix_str.clone(), &ctx, lat, lon, city, country);
-        let is_classified = event_opt.is_some();
-        let pending = event_opt.unwrap_or_else(|| PendingEvent {
-            prefix: if needs_timer {
-                prefix_str.clone()
-            } else {
-                String::new()
-            },
-            prefix_net: Some(net),
-            asn: origin_asn,
-            as_name: String::new(),
-            peer_ip: String::new(),
-            historical_asn: 0,
-            timestamp: now,
-            classification_type: ClassificationType::None,
-            old_classification: ClassificationType::None,
-            incident_id: None,
-            incident_start_time: 0,
-            leak_detail: None,
-            anomaly_details: None,
-            source: "ris".to_string(),
-            lat,
-            lon,
-            city: None,
-            country: None,
-            num_flaps: 0,
         });
-        let _ = tx.blocking_send((pending, is_classified));
-
-        if needs_timer {
-            let p = prefix_str;
-            let c = classifier.clone();
-            let t = tx.clone();
-            handle.spawn(async move {
-                tokio::time::sleep(Duration::from_secs(OUTAGE_HOLDOFF_SECS as u64)).await;
-                let check_now = Utc::now().timestamp();
-                if let Some(event) = c.check_outage(&p, check_now) {
-                    let _ = t.send((event, true)).await;
-                }
-            });
-        }
     }
 }
 
@@ -897,121 +1015,6 @@ async fn consume_ris_live(workers: BgpWorkerPool, subscription: String) {
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(60));
-    }
-}
-
-fn process_routeviews_message_sync(
-    payload: Vec<u8>,
-    classifier: &Arc<Classifier>,
-    geo: &Arc<Geolocation>,
-    tx: &mpsc::Sender<(PendingEvent, bool)>,
-    handle: &tokio::runtime::Handle,
-) {
-    let mut bytes = Bytes::from(payload);
-    let header = match parse_openbmp_header(&mut bytes) {
-        Ok(h) => h,
-        Err(_) => return,
-    };
-    let msg = match parse_bmp_msg(&mut bytes) {
-        Ok(m) => m,
-        Err(_) => return,
-    };
-    let now = Utc::now().timestamp();
-    if let (Some(ph), BmpMessageBody::RouteMonitoring(rm)) = (msg.per_peer_header, msg.message_body)
-    {
-        let host_shared = routeviews_shared_str();
-        let peer_s = ph.peer_ip.to_string();
-        let session_key = Arc::new(format!("routeviews:{}", peer_s));
-        let peer_shared = Arc::new(peer_s);
-
-        for elem in
-            Elementor::bgp_to_elems(rm.bgp_message, header.timestamp, &ph.peer_ip, &ph.peer_asn)
-        {
-            let is_withdrawal = elem.elem_type == bgpkit_parser::models::ElemType::WITHDRAW;
-            let (raw_path, path_len, path_str) = if is_withdrawal {
-                (Vec::new(), 0, empty_shared_str())
-            } else {
-                extract_as_path(elem.as_path.as_ref())
-            };
-            let mut origin_asn = elem
-                .origin_asns
-                .as_ref()
-                .and_then(|v| v.first())
-                .map(|asn: &Asn| u32::from(*asn))
-                .unwrap_or_default();
-            if origin_asn == 0
-                && let Some(&last_asn) = raw_path.last()
-            {
-                origin_asn = last_asn;
-            }
-            let net = elem.prefix.prefix;
-            let geo_data = geo.lookup(net.addr()).or_else(|| geo.lookup(elem.peer_ip));
-            let (lat, lon, city, country) = match geo_data {
-                Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
-                None => (0.0, 0.0, None, None),
-            };
-            let is_ddos_community =
-                !is_withdrawal && has_ddos_community(elem.communities.as_ref(), net);
-            let prefix_str = elem.prefix.to_string();
-
-            let ctx = MessageContext {
-                now,
-                host: host_shared.clone(),
-                peer: peer_shared.clone(),
-                session_key: session_key.clone(),
-                is_withdrawal,
-                path_str,
-                raw_path,
-                comm_str: empty_shared_str(),
-                is_ddos_community,
-                prefix_net: Some(net),
-                origin_asn,
-                path_len,
-                source: "routeviews".to_string(),
-            };
-            let (event_opt, needs_timer) =
-                classifier.classify_event(prefix_str.clone(), &ctx, lat, lon, city, country);
-            let is_classified = event_opt.is_some();
-            let pending = event_opt.unwrap_or_else(|| PendingEvent {
-                prefix: if needs_timer {
-                    prefix_str.clone()
-                } else {
-                    String::new()
-                },
-                prefix_net: Some(net),
-                asn: origin_asn,
-                as_name: String::new(),
-                peer_ip: String::new(),
-                historical_asn: 0,
-                timestamp: now,
-                classification_type: ClassificationType::None,
-                old_classification: ClassificationType::None,
-                incident_id: None,
-                incident_start_time: 0,
-                leak_detail: None,
-                anomaly_details: None,
-                source: "routeviews".to_string(),
-                lat,
-                lon,
-                city: None,
-                country: None,
-                num_flaps: 0,
-            });
-            let _ = tx.blocking_send((pending, is_classified));
-
-            if needs_timer {
-                let p = prefix_str;
-                let c = classifier.clone();
-                let t = tx.clone();
-                handle.spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(OUTAGE_HOLDOFF_SECS as u64)).await;
-                    let check_now = Utc::now().timestamp();
-                    if let Some(event) = c.check_outage(&p, check_now) {
-                        let _ = t.send((event, true)).await;
-                    }
-                });
-            }
-        }
     }
 }
 
@@ -1069,6 +1072,10 @@ use clap::Parser;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
+    /// Number of parallel BGP parsers and prefix workers (one thread of each kind per pair)
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=8))]
+    bgp_workers: u8,
+
     /// Paths to MMDB files for geolocation
     #[arg(short, long, required = true)]
     mmdb: Vec<String>,
@@ -1137,14 +1144,11 @@ fn get_alert_key(alert: &Alert) -> String {
         Some(AlertType::ByOrganization) => alert.organization.clone(),
         _ => "unknown".to_string(),
     };
-    // Use a 4-hour window for de-duplication
-    let window = alert.timestamp / (4 * 3600);
     format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{}",
         alert.alert_type.to_i32(),
         alert.classification.to_i32(),
-        target,
-        window
+        target
     )
 }
 
@@ -1232,18 +1236,148 @@ fn select_dominant_location(
     }
 }
 
-fn compute_alert_spike(total_count: usize, count_recent: i32) -> (i32, f32) {
-    let count_old = total_count as i32 - count_recent;
-    let avg_old = (count_old as f32 / 4.0).ceil() as i32;
-    let delta = count_recent - avg_old;
-    let percentage_increase = if avg_old > 0 {
-        ((delta as f32 / avg_old as f32) * 100.0).min(999.0)
-    } else if count_recent >= 2 {
-        ((count_recent as f32) * 100.0).min(999.0)
+enum AlertScope<'a> {
+    Location(i32, i32),
+    Asn(u32),
+    Country(&'a str, usize),
+    Organization(&'a str),
+}
+
+// Use five adjacent, half-open minutes relative to the evaluation instant.
+// A peer echo or repeated notification for a prefix gets one vote per minute.
+fn alert_candidate(
+    scope: AlertScope<'_>,
+    class: ClassificationType,
+    entries: &[Arc<WindowEntry>],
+    now: i64,
+) -> Option<AlertCandidate> {
+    if entries.len() < 2 {
+        return None;
+    }
+    let mut minutes: [HashMap<&str, &Arc<WindowEntry>>; 5] = Default::default();
+    for entry in entries {
+        // Evaluate completed seconds so observations arriving later in the tick
+        // second are included at the next tick.
+        let age = now - 1 - entry.ts;
+        if !(0..300).contains(&age) {
+            continue;
+        }
+        let bucket = &mut minutes[(age / 60) as usize];
+        let last = bucket.entry(entry.prefix.as_str()).or_insert(entry);
+        if entry.ts > last.ts {
+            *last = entry;
+        }
+    }
+
+    let current = &minutes[0];
+    let count = current.len();
+    if count < 2 {
+        return None;
+    }
+    let baseline = &minutes[1..];
+    let mean = baseline.iter().map(|m| m.len()).sum::<usize>() as f32 / 4.0;
+    let delta = count as i32 - mean.ceil() as i32;
+    if delta <= 0 {
+        return None;
+    }
+    let variance = baseline
+        .iter()
+        .map(|m| (m.len() as f32 - mean).powi(2))
+        .sum::<f32>()
+        / 4.0;
+    // A floor of one prefix keeps the score finite for a quiet or flat baseline.
+    let anomaly_score = (count as f32 - mean) / variance.sqrt().max(1.0);
+    if anomaly_score < 1.0 {
+        return None;
+    }
+    let percentage_increase = if mean > 0.0 {
+        ((count as f32 - mean) * 100.0 / mean).min(999.0)
     } else {
         0.0
     };
-    (delta, percentage_increase)
+
+    let prefixes = current.keys().copied().collect::<HashSet<_>>();
+    let impacted_ipv4_ips = aggregate_alert_ipv4(&prefixes);
+    let impacted_ipv6_prefixes = current.values().filter(|e| e.is_ipv6).count() as u32;
+    let mut recent = current.values().map(|e| Arc::clone(e)).collect::<Vec<_>>();
+    recent.sort_unstable_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.prefix.cmp(&b.prefix)));
+    let (unique_asns, unique_orgs, unique_cities) = count_scope_diversity(&recent);
+    let mut alert = Alert {
+        classification: map_classification(class).into(),
+        timestamp: now,
+        events_count: count as u32,
+        delta,
+        percentage_increase,
+        anomaly_score,
+        impacted_ipv4_ips,
+        impacted_ipv6_prefixes,
+        asn_count: unique_asns as u32,
+        ..Default::default()
+    };
+    let mut location = select_dominant_location(&recent, None);
+    let kind = match scope {
+        AlertScope::Location(lat, lon) => {
+            if (lat == 0 && lon == 0) || location.city.is_empty() {
+                return None;
+            }
+            location.lat = lat as f32 / 10.0;
+            location.lon = lon as f32 / 10.0;
+            location.radius_km = 11.0;
+            AlertType::ByLocation
+        }
+        AlertScope::Asn(asn) => {
+            if asn == 0 {
+                return None;
+            }
+            alert.asn = asn;
+            if let Some(e) = recent.iter().find(|e| !e.as_name.is_empty()) {
+                alert.as_name = e.as_name.as_str().to_owned();
+            }
+            AlertType::ByAsn
+        }
+        AlertScope::Country(country, total) => {
+            if !meets_country_alert_threshold(
+                class,
+                impacted_ipv4_ips,
+                impacted_ipv6_prefixes,
+                count,
+                total,
+                unique_asns,
+                unique_orgs,
+            ) {
+                return None;
+            }
+            alert.country = country.to_owned();
+            AlertType::ByCountry
+        }
+        AlertScope::Organization(org) => {
+            if unique_asns < 2 {
+                return None;
+            }
+            alert.organization = org.to_owned();
+            AlertType::ByOrganization
+        }
+    };
+    if kind != AlertType::ByCountry
+        && !meets_alert_volume_threshold(kind, class, impacted_ipv4_ips, impacted_ipv6_prefixes)
+    {
+        return None;
+    }
+    alert.alert_type = kind.into();
+    alert.location = MessageField::some(location);
+    alert.sample_events = recent
+        .iter()
+        .take(5)
+        .map(|e| entry_to_transition(e, class))
+        .collect();
+    Some(AlertCandidate {
+        alert_key: get_alert_key(&alert),
+        alert,
+        prefixes: prefixes.into_iter().map(str::to_owned).collect(),
+        unique_asns,
+        unique_orgs,
+        unique_cities,
+    })
 }
 
 fn aggregate_alert_ipv4(unique_prefixes: &HashSet<&str>) -> u64 {
@@ -1395,6 +1529,7 @@ fn deduplicate_alerts_by_scope(
     });
 
     let mut accepted: Vec<AlertCandidate> = Vec::new();
+    let mut per_scope = HashMap::new();
     for c in candidates {
         let overlaps_accepted = accepted.iter().any(|kept| {
             if kept.alert.classification != c.alert.classification {
@@ -1410,8 +1545,14 @@ fn deduplicate_alerts_by_scope(
 
         // Mark cooldown for both the winning scope and suppressed duplicates so narrower/broader
         // scopes of the same incident do not stagger out on subsequent 60-second ticks.
-        emitted_alerts.insert(c.alert_key.clone(), now_tick);
-        if !overlaps_accepted {
+        if overlaps_accepted {
+            emitted_alerts.insert(c.alert_key, now_tick);
+            continue;
+        }
+        let count = per_scope.entry(c.alert.alert_type.to_i32()).or_insert(0);
+        if *count < 2 {
+            *count += 1;
+            emitted_alerts.insert(c.alert_key.clone(), now_tick);
             accepted.push(c);
         }
     }
@@ -1945,11 +2086,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect();
                 let db_for_io = hist_db.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    let recent_alerts: Vec<_> = db_for_io
-                        .get_recent_alerts()
-                        .into_iter()
-                        .filter(|a| now - a.timestamp <= 600)
-                        .collect();
+                    let recent_alerts = db_for_io.get_live_alerts(now);
                     let frame = ActivityFrame {
                         timestamp: now,
                         window_seconds: 60,
@@ -1964,8 +2101,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    info!(
+        "Using {} BGP parsers and {} prefix workers",
+        args.bgp_workers, args.bgp_workers
+    );
     let workers = BgpWorkerPool::new(
-        2,
+        args.bgp_workers.into(),
         classifier.clone(),
         geo.clone(),
         tx.clone(),
@@ -2001,12 +2142,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             interval.tick().await;
             let now = Utc::now().timestamp();
             info!(
-                "[INGEST] Total: {:.1} msg/s (RIS: {:.1}, RV: {:.1}) | Total: {} | Lag: {}s",
+                "[INGEST] Total: {:.1} msg/s (RIS: {:.1}, RV: {:.1}) | Total: {} | Lag: {}s | Raw queue: {}/{}",
                 s_log.global_stats.get_rate_for_window(now, 10),
                 s_log.ris_live_stats.get_rate_for_window(now, 10),
                 s_log.routeviews_stats.get_rate_for_window(now, 10),
                 s_log.global_stats.msg_count.load(Ordering::Relaxed),
-                s_log.max_lag.load(Ordering::Relaxed)
+                s_log.max_lag.load(Ordering::Relaxed),
+                workers.input.max_capacity() - workers.input.capacity(),
+                workers.input.max_capacity()
             );
         }
     });
@@ -2041,9 +2184,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let mut new_flappiest = Vec::new();
                 for f in ts.flappiest_networks {
-                    if f.flap_count < 5 {
-                        continue;
-                    }
                     let network_name = c_stats
                         .get_as_name(f.asn)
                         .unwrap_or_else(|| format!("AS{}", f.asn));
@@ -2598,18 +2738,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut emitted_alerts: HashMap<String, i64> = HashMap::new();
         loop {
             interval.tick().await;
             let now_tick = Utc::now().timestamp();
-            let mut alerts;
-
-            // To avoid holding the lock for a long time we yield frequently during cleanup,
-            // or we clone just the parts we need, but for now we'll do the cleanup and clone
-            // very quickly. But wait, if rolling windows is large, clone might be slow.
-            // Let's spawn a blocking task to do the processing so it doesn't block the async executor thread.
-            // Actually, we can just spawn blocking for the entire alert calculation block to not block the executor.
-
             let rw_cloned = {
                 let mut rw = rw_alert.write();
                 rw.cleanup(now_tick, 300); // 5 minutes window
@@ -2621,362 +2754,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|entry| (entry.key().clone(), entry.value().read().len()))
                 .collect();
             let emitted_alerts_val = emitted_alerts.clone();
-            alerts = match tokio::task::spawn_blocking(move || {
+            let alerts = match tokio::task::spawn_blocking(move || {
                 let mut emitted_alerts_clone = emitted_alerts_val;
-                let mut candidates: Vec<AlertCandidate> = Vec::new();
-                let rw = rw_cloned;
-                emitted_alerts_clone.retain(|_, v| now_tick - *v < 3600); // 1 hour window
-
-                // Check by Location
-                for (&(lat_q, lon_q, class), v) in &rw.by_location {
-                    if lat_q == 0 && lon_q == 0 {
-                        continue;
-                    }
-                    let mut unique_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    let mut unique_asns = std::collections::HashSet::new();
-                    let mut ipv6_prefixes = 0u32;
-                    let mut city_counts: std::collections::HashMap<&str, usize> =
-                        std::collections::HashMap::new();
-                    let mut country_counts: std::collections::HashMap<&str, usize> =
-                        std::collections::HashMap::new();
-
-                    let mut count_recent = 0;
-                    let mut recent_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    for e in v {
-                        unique_asns.insert(e.asn);
-                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
-                            ipv6_prefixes += 1;
-                        }
-                        if e.ts >= now_tick - 60 {
-                            count_recent += 1;
-                            recent_prefixes.insert(e.prefix.as_str());
-                        }
-                        if let Some(ref c) = e.city {
-                            *city_counts.entry(c.as_str()).or_insert(0) += 1;
-                        }
-                        if let Some(ref c) = e.country {
-                            *country_counts.entry(c.as_str()).or_insert(0) += 1;
-                        }
-                    }
-                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
-                    let count = v.len() as u32;
-                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
-                    let mut anomaly_score = 0.0;
-                    for &p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p) {
-                            anomaly_score += ph.z_score(now_tick);
-                        }
-                    }
-                    let top_city = city_counts
-                        .into_iter()
-                        .max_by_key(|&(_, c)| c)
-                        .map(|(c, _)| c)
-                        .unwrap_or("");
-                    if top_city.is_empty() {
-                        continue;
-                    }
-                    let top_country = country_counts
-                        .into_iter()
-                        .max_by_key(|&(_, c)| c)
-                        .map(|(c, _)| c)
-                        .unwrap_or("");
-
-                    let alert_key =
-                        format!("loc:{}:{}:{}:{}", lat_q, lon_q, top_country, class as i32);
-                    let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    if count_recent >= 1
-                        && meets_alert_volume_threshold(
-                            AlertType::ByLocation,
-                            class,
-                            ipv4_count,
-                            ipv6_prefixes,
-                        )
-                        && now_tick - last_emitted >= 300
+                emitted_alerts_clone.retain(|_, ts| now_tick - *ts < 300);
+                let mut candidates = Vec::new();
+                let mut consider = |scope, class, entries: &[Arc<WindowEntry>]| {
+                    if let Some(c) = alert_candidate(scope, class, entries, now_tick)
+                        && !emitted_alerts_clone.contains_key(&c.alert_key)
                     {
-                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
-                            count_scope_diversity(v);
-                        candidates.push(AlertCandidate {
-                            alert_key,
-                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
-                            unique_asns: unique_asns_n,
-                            unique_orgs: unique_orgs_n,
-                            unique_cities: unique_cities_n,
-                            alert: Alert {
-                                alert_type: AlertType::ByLocation.into(),
-                                location: MessageField::some(livemap_proto::AlertLocation {
-                                    city: top_city.to_string(),
-                                    country: top_country.to_string(),
-                                    lat: lat_q as f32 / 10.0,
-                                    lon: lon_q as f32 / 10.0,
-                                    radius_km: 11.0,
-                                    ..Default::default()
-                                }),
-                                asn: 0,
-                                country: String::new(),
-                                classification: map_classification(class).into(),
-                                events_count: count,
-                                delta,
-                                timestamp: now_tick,
-                                impacted_ipv4_ips: ipv4_count,
-                                impacted_ipv6_prefixes: ipv6_prefixes,
-                                percentage_increase,
-                                as_name: String::new(),
-                                organization: String::new(),
-                                asn_count: unique_asns.len() as u32,
-                                anomaly_score: anomaly_score as f32,
-                                sample_events: v
-                                    .iter()
-                                    .rev()
-                                    .take(5)
-                                    .map(|e| entry_to_transition(e, class))
-                                    .collect(),
-                                ..Default::default()
-                            },
-                        });
+                        candidates.push(c);
                     }
+                };
+                for (&(lat, lon, class), v) in &rw_cloned.by_location {
+                    consider(AlertScope::Location(lat, lon), class, v);
                 }
-
-                // Check by ASN
-                for (&(asn, class), v) in &rw.by_asn {
-                    let mut unique_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    let mut ipv6_prefixes = 0u32;
-                    let mut as_name: &str = "";
-
-                    let mut count_recent = 0;
-                    let mut recent_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    for e in v {
-                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
-                            ipv6_prefixes += 1;
-                        }
-                        if e.ts >= now_tick - 60 {
-                            count_recent += 1;
-                            recent_prefixes.insert(e.prefix.as_str());
-                        }
-                        if !e.as_name.is_empty() {
-                            as_name = e.as_name.as_str();
-                        }
-                    }
-                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
-                    let count = v.len() as u32;
-                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
-                    let mut anomaly_score = 0.0;
-                    for &p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p) {
-                            anomaly_score += ph.z_score(now_tick);
-                        }
-                    }
-
-                    let alert_key = format!("asn:{}:{}", asn, class as i32);
-                    let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    if count_recent >= 1
-                        && meets_alert_volume_threshold(
-                            AlertType::ByAsn,
-                            class,
-                            ipv4_count,
-                            ipv6_prefixes,
-                        )
-                        && now_tick - last_emitted >= 300
-                    {
-                        let (unique_asns_n, unique_orgs_n, unique_cities_n) =
-                            count_scope_diversity(v);
-                        candidates.push(AlertCandidate {
-                            alert_key,
-                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
-                            unique_asns: unique_asns_n,
-                            unique_orgs: unique_orgs_n,
-                            unique_cities: unique_cities_n,
-                            alert: Alert {
-                                alert_type: AlertType::ByAsn.into(),
-                                location: MessageField::some(select_dominant_location(v, None)),
-                                asn,
-                                country: String::new(),
-                                classification: map_classification(class).into(),
-                                events_count: count,
-                                delta,
-                                timestamp: now_tick,
-                                impacted_ipv4_ips: ipv4_count,
-                                impacted_ipv6_prefixes: ipv6_prefixes,
-                                percentage_increase,
-                                as_name: as_name.to_string(),
-                                organization: String::new(),
-                                asn_count: 1,
-                                anomaly_score: anomaly_score as f32,
-                                sample_events: v
-                                    .iter()
-                                    .rev()
-                                    .take(5)
-                                    .map(|e| entry_to_transition(e, class))
-                                    .collect(),
-                                ..Default::default()
-                            },
-                        });
-                    }
+                for (&(asn, class), v) in &rw_cloned.by_asn {
+                    consider(AlertScope::Asn(asn), class, v);
                 }
-
-                // Check by Country
-                for ((country, class), v) in &rw.by_country {
-                    let mut unique_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    let mut unique_asns = std::collections::HashSet::new();
-                    let mut ipv6_prefixes = 0u32;
-
-                    let mut count_recent = 0;
-                    let mut recent_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    for e in v {
-                        unique_asns.insert(e.asn);
-                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
-                            ipv6_prefixes += 1;
-                        }
-                        if e.ts >= now_tick - 60 {
-                            count_recent += 1;
-                            recent_prefixes.insert(e.prefix.as_str());
-                        }
-                    }
-                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
-                    let count = v.len() as u32;
-                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
-                    let mut anomaly_score = 0.0;
-                    for &p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p) {
-                            anomaly_score += ph.z_score(now_tick);
-                        }
-                    }
-
-                    let alert_key = format!("country:{}:{}", country, *class as i32);
-                    let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    let (unique_asns_n, unique_orgs_n, unique_cities_n) = count_scope_diversity(v);
-                    let country_total = country_prefix_totals.get(country).copied().unwrap_or(0);
-                    if count_recent >= 1
-                        && meets_country_alert_threshold(
-                            *class,
-                            ipv4_count,
-                            ipv6_prefixes,
-                            unique_prefixes.len(),
-                            country_total,
-                            unique_asns_n,
-                            unique_orgs_n,
-                        )
-                        && now_tick - last_emitted >= 300
-                    {
-                        candidates.push(AlertCandidate {
-                            alert_key,
-                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
-                            unique_asns: unique_asns_n,
-                            unique_orgs: unique_orgs_n,
-                            unique_cities: unique_cities_n,
-                            alert: Alert {
-                                alert_type: AlertType::ByCountry.into(),
-                                location: MessageField::some(select_dominant_location(
-                                    v,
-                                    Some(country.as_str()),
-                                )),
-                                asn: 0,
-                                country: country.clone(),
-                                classification: map_classification(*class).into(),
-                                events_count: count,
-                                delta,
-                                timestamp: now_tick,
-                                impacted_ipv4_ips: ipv4_count,
-                                impacted_ipv6_prefixes: ipv6_prefixes,
-                                percentage_increase,
-                                as_name: String::new(),
-                                organization: String::new(),
-                                asn_count: unique_asns.len() as u32,
-                                anomaly_score: anomaly_score as f32,
-                                sample_events: v
-                                    .iter()
-                                    .rev()
-                                    .take(5)
-                                    .map(|e| entry_to_transition(e, *class))
-                                    .collect(),
-                                ..Default::default()
-                            },
-                        });
-                    }
+                for ((country, class), v) in &rw_cloned.by_country {
+                    let total = country_prefix_totals
+                        .get(country)
+                        .copied()
+                        .unwrap_or_default();
+                    consider(AlertScope::Country(country, total), *class, v);
                 }
-
-                // Check by Organization
-                for ((org, class), v) in &rw.by_organization {
-                    let mut unique_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    let mut unique_asns = std::collections::HashSet::new();
-                    let mut ipv6_prefixes = 0u32;
-
-                    let mut count_recent = 0;
-                    let mut recent_prefixes: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    for e in v {
-                        unique_asns.insert(e.asn);
-                        if unique_prefixes.insert(e.prefix.as_str()) && e.is_ipv6 {
-                            ipv6_prefixes += 1;
-                        }
-                        if e.ts >= now_tick - 60 {
-                            count_recent += 1;
-                            recent_prefixes.insert(e.prefix.as_str());
-                        }
-                    }
-                    let ipv4_count = aggregate_alert_ipv4(&unique_prefixes);
-                    let count = v.len() as u32;
-                    let (delta, percentage_increase) = compute_alert_spike(v.len(), count_recent);
-                    let mut anomaly_score = 0.0;
-                    for &p in &recent_prefixes {
-                        if let Some(ph) = rw.prefix_stats.get(p) {
-                            anomaly_score += ph.z_score(now_tick);
-                        }
-                    }
-
-                    let alert_key = format!("org:{}:{}", org, *class as i32);
-                    let last_emitted = emitted_alerts_clone.get(&alert_key).copied().unwrap_or(0);
-                    let (unique_asns_n, unique_orgs_n, unique_cities_n) = count_scope_diversity(v);
-                    if count_recent >= 1
-                        && unique_asns_n >= 2
-                        && meets_alert_volume_threshold(
-                            AlertType::ByOrganization,
-                            *class,
-                            ipv4_count,
-                            ipv6_prefixes,
-                        )
-                        && now_tick - last_emitted >= 300
-                    {
-                        candidates.push(AlertCandidate {
-                            alert_key,
-                            prefixes: unique_prefixes.iter().map(|s| (*s).to_string()).collect(),
-                            unique_asns: unique_asns_n,
-                            unique_orgs: unique_orgs_n,
-                            unique_cities: unique_cities_n,
-                            alert: Alert {
-                                alert_type: AlertType::ByOrganization.into(),
-                                location: MessageField::some(select_dominant_location(v, None)),
-                                asn: 0,
-                                country: String::new(),
-                                classification: map_classification(*class).into(),
-                                events_count: count,
-                                delta,
-                                timestamp: now_tick,
-                                impacted_ipv4_ips: ipv4_count,
-                                impacted_ipv6_prefixes: ipv6_prefixes,
-                                percentage_increase,
-                                as_name: String::new(),
-                                organization: org.clone(),
-                                asn_count: unique_asns.len() as u32,
-                                anomaly_score: anomaly_score as f32,
-                                sample_events: v
-                                    .iter()
-                                    .rev()
-                                    .take(5)
-                                    .map(|e| entry_to_transition(e, *class))
-                                    .collect(),
-                                ..Default::default()
-                            },
-                        });
-                    }
+                for ((org, class), v) in &rw_cloned.by_organization {
+                    consider(AlertScope::Organization(org), *class, v);
                 }
-
                 let alerts =
                     deduplicate_alerts_by_scope(candidates, &mut emitted_alerts_clone, now_tick);
                 (alerts, emitted_alerts_clone)
@@ -2991,66 +2795,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
 
             if !alerts.is_empty() {
-                alerts.sort_by(|a, b| {
-                    b.anomaly_score
-                        .partial_cmp(&a.anomaly_score)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| b.impacted_ipv4_ips.cmp(&a.impacted_ipv4_ips))
-                        .then_with(|| b.impacted_ipv6_prefixes.cmp(&a.impacted_ipv6_prefixes))
-                });
-
-                let mut loc_count = 0;
-                let mut asn_count = 0;
-                let mut country_count = 0;
-                let mut org_count = 0;
-
-                let mut filtered_alerts = Vec::new();
-                for alert in alerts {
-                    match alert.alert_type.as_known() {
-                        None | Some(livemap_proto::AlertType::Unspecified) => {}
-                        Some(livemap_proto::AlertType::ByLocation) => {
-                            if loc_count < 2 {
-                                filtered_alerts.push(alert);
-                                loc_count += 1;
-                            }
-                        }
-                        Some(livemap_proto::AlertType::ByAsn) => {
-                            if asn_count < 2 {
-                                filtered_alerts.push(alert);
-                                asn_count += 1;
-                            }
-                        }
-                        Some(livemap_proto::AlertType::ByCountry) => {
-                            if country_count < 2 {
-                                filtered_alerts.push(alert);
-                                country_count += 1;
-                            }
-                        }
-                        Some(livemap_proto::AlertType::ByOrganization) => {
-                            if org_count < 2 {
-                                filtered_alerts.push(alert);
-                                org_count += 1;
-                            }
-                        }
+                if let Some(db) = &c_alert.state_db {
+                    for alert in &alerts {
+                        db.record_alert(get_alert_key(alert), alert.clone()).await;
                     }
                 }
-
-                if !filtered_alerts.is_empty() {
-                    let mut alert_subs = s_alert.alert_subscribers.write();
-                    if let Some(db) = &c_alert.state_db {
-                        for alert in &filtered_alerts {
-                            db.record_alert(get_alert_key(alert), alert.clone());
-                        }
-                    }
-                    for alert in filtered_alerts {
-                        alert_subs.retain(|sub| {
-                            sub.try_send(Ok(StreamAlertsResponse {
-                                alert: MessageField::some(alert.clone()),
-                                ..Default::default()
-                            }))
-                            .is_ok()
-                        });
-                    }
+                let mut alert_subs = s_alert.alert_subscribers.write();
+                for alert in alerts {
+                    alert_subs.retain(|sub| {
+                        sub.try_send(Ok(StreamAlertsResponse {
+                            alert: MessageField::some(alert.clone()),
+                            ..Default::default()
+                        }))
+                        .is_ok()
+                    });
                 }
             }
         }
@@ -3103,14 +2861,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
 
                         if pending.num_flaps > 0 {
-                            for _ in 0..pending.num_flaps {
-                                db_ingest.record_event(
-                                    &pending.prefix,
-                                    pending.asn,
-                                    ClassificationType::Flap as i32,
-                                    now,
-                                );
-                            }
+                            db_ingest.record_flap(&pending.prefix, pending.asn, pending.timestamp).await;
                         }
 
                         let is_beacon = pending
@@ -3129,7 +2880,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         *aggregate_buffer.entry(key).or_insert(0) += 1;
 
-                        if matches!(
+                        if pending.classification_type != pending.old_classification && matches!(
                             pending.classification_type,
                             ClassificationType::RouteLeak
                                 | ClassificationType::MinorRouteLeak
@@ -3153,7 +2904,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 pending.country.clone(),
                                 pending.city.clone(),
                                 alert_class,
-                                now,
+                                pending.timestamp,
                                 pending.prefix.clone(),
                                 pending.prefix_net,
                             ));
@@ -3367,6 +3118,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(test)]
+mod ingest_benchmark;
+#[cfg(test)]
 mod rolling_windows_test;
 #[cfg(test)]
 mod stats_test;
@@ -3376,24 +3129,142 @@ mod alert_helper_tests {
     use super::*;
 
     #[test]
-    fn test_compute_alert_spike_handles_zero_baseline_and_caps() {
-        // Sudden spike from 0 prior events
-        let (delta, pct) = compute_alert_spike(5, 5);
-        assert_eq!(delta, 5);
-        assert_eq!(pct, 500.0);
+    fn routeviews_collectors_keep_separate_sessions() {
+        // OpenBMP header, BMP Route Monitoring header and a BGP UPDATE
+        // withdrawing 192.0.2.0/24, with the same peer at both collectors.
+        let update = |group: &[u8]| {
+            let mut raw = b"OBMP".to_vec();
+            raw.extend([1, 7]);
+            raw.extend(((78 + group.len()) as u16).to_be_bytes());
+            raw.extend(75_u32.to_be_bytes());
+            raw.extend([0x80, 12]);
+            raw.extend(1_700_000_001_u32.to_be_bytes());
+            raw.extend([0; 4 + 16 + 2 + 16]);
+            raw.extend([192, 0, 2, 10]);
+            raw.extend([0; 12]);
+            raw.extend((group.len() as u16).to_be_bytes());
+            raw.extend(group);
+            raw.extend(1_u32.to_be_bytes());
+            raw.extend([3, 0, 0, 0, 75, 0]);
+            raw.extend([0; 2 + 8 + 12]);
+            raw.extend([192, 0, 2, 1]);
+            raw.extend(100_u32.to_be_bytes());
+            raw.extend([192, 0, 2, 1]);
+            raw.extend(1_700_000_000_u32.to_be_bytes());
+            raw.extend([0; 4]);
+            raw.extend([255; 16]);
+            raw.extend([0, 27, 2, 0, 4, 24, 192, 0, 2, 0, 0]);
+            RawWorkItem::RouteViews(raw)
+        };
+        let mut batches = [vec![], vec![]];
+        decode_update(update(b"rv1"), &mut batches).unwrap();
+        decode_update(update(b"rv2"), &mut batches).unwrap();
+        let batch = batches.iter().find(|b| !b.is_empty()).unwrap();
+        assert_eq!(batch.len(), 2);
+        assert!(batch[0].ctx.is_withdrawal);
+        assert_eq!(batch[0].ctx.now, 1_700_000_000);
+        assert_ne!(batch[0].ctx.host, batch[1].ctx.host);
+        assert_ne!(batch[0].ctx.session_key, batch[1].ctx.session_key);
+    }
 
-        // Single stray event from 0 prior events should not spike
-        let (_, pct_single) = compute_alert_spike(1, 1);
-        assert_eq!(pct_single, 0.0);
+    #[tokio::test]
+    async fn ordered_ris_updates_preserve_collectors_and_source_time() {
+        let (tx, mut rx) = mpsc::channel(128);
+        let workers = BgpWorkerPool::new(
+            2,
+            Arc::new(Classifier::new(128, None, None)),
+            Arc::new(Geolocation::new(vec![])),
+            tx,
+            tokio::runtime::Handle::current(),
+        );
+        let start = 1_700_000_000;
+        // Two collectors, same peer address. Supply the older observation second.
+        // A batch with no observations must still advance every FIFO.
+        for _ in 0..128 {
+            workers.submit(RawWorkItem::RisLive("{}".into())).await;
+        }
+        for step in 0..=158 {
+            for (host, offset) in [("rrc01", 1), ("rrc02.ripe.net", 0)] {
+                let mut data = json!({
+                    "host":host,"peer":"192.0.2.1","peer_asn":"100","type":"UPDATE",
+                    "timestamp":start + step*5 + offset, "id":format!("{host}-{step}")
+                });
+                if step % 2 == 0 {
+                    data["path"] = json!([100]);
+                    data["announcements"] =
+                        json!([{"next_hop":"192.0.2.1","prefixes":["2.2.2.0/24"]}]);
+                } else {
+                    data["withdrawals"] = json!(["2.2.2.0/24"]);
+                }
+                let message = json!({"type":"ris_message","data":data}).to_string();
+                workers.submit(RawWorkItem::RisLive(message.into())).await;
+            }
+        }
+        drop(workers);
+        let mut counted = Vec::new();
+        let mut received = 0;
+        while let Some((event, _)) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("ordered worker stalled")
+        {
+            received += 1;
+            if event.num_flaps > 0 {
+                assert_eq!(event.asn, 100);
+                assert_eq!(event.classification_type, ClassificationType::Flap);
+                counted.push(event.timestamp);
+            }
+        }
+        assert_eq!(received, 318);
+        assert_eq!(
+            counted,
+            (3..=79).map(|i| start + 10 * i + 1).collect::<Vec<_>>()
+        );
+    }
 
-        // Extreme spike capped at 999%
-        let (_, pct_capped) = compute_alert_spike(101, 100);
-        assert_eq!(pct_capped, 999.0);
-
-        // Steady traffic (no increase)
-        let (delta_flat, pct_flat) = compute_alert_spike(25, 5);
-        assert_eq!(delta_flat, 0);
-        assert_eq!(pct_flat, 0.0);
+    #[test]
+    fn test_alert_windows_across_minute_boundary() {
+        let now = 1206;
+        let mut rw = RollingWindows::default();
+        let class = ClassificationType::Outage;
+        let add = |rw: &mut RollingWindows, prefix: &str, age| {
+            rw.add_event(
+                1.0,
+                2.0,
+                100,
+                "test".into(),
+                None,
+                None,
+                None,
+                class,
+                now - age,
+                prefix.into(),
+            );
+        };
+        let candidate = |rw: &RollingWindows| {
+            alert_candidate(AlertScope::Asn(100), class, &rw.by_asn[&(100, class)], now)
+        };
+        add(&mut rw, "10.0.0.0/8", 301);
+        add(&mut rw, "10.0.0.0/8", 0);
+        add(&mut rw, "10.0.0.0/16", 61);
+        add(&mut rw, "10.1.0.0/20", 60);
+        add(&mut rw, "10.1.0.0/20", 10);
+        assert!(candidate(&rw).is_none());
+        add(&mut rw, "10.2.0.0/24", 41);
+        assert!(candidate(&rw).is_none(), "old volume must not count");
+        add(&mut rw, "10.3.0.0/20", 7);
+        let alert = candidate(&rw).unwrap().alert;
+        assert_eq!(alert.events_count, 3);
+        assert_eq!(alert.impacted_ipv4_ips, 8448);
+        assert_eq!(alert.delta, 2);
+        assert!(alert.anomaly_score > 0.0);
+        assert_eq!(alert.sample_events.len(), 3);
+        assert!(alert.sample_events.iter().all(|e| e.start_time > now - 60));
+        for age in [61, 121, 181, 241] {
+            for i in 1..=3 {
+                add(&mut rw, &format!("10.{i}.0.0/20"), age);
+            }
+        }
+        assert!(candidate(&rw).is_none(), "steady traffic must not spike");
     }
 
     #[test]

@@ -116,7 +116,7 @@ const SLIDE_META: Record<
     title: 'Flappiest Networks',
     dot: '#ffa033',
     explainer:
-      'A wall of shame for network engineers. Flapping prefixes bounce up and down from bad configs or flaky links, forcing routers worldwide to recalculate.',
+      'Ranked by confirmed flaps in the last five minutes. Two collectors must each see a prefix return three times in three minutes.',
     liveDurationMs: 24_000,
   },
   countries: {
@@ -1821,10 +1821,8 @@ export function BroadcastDeck({
                             <span />
                           )}
                           <span className="font-mono-num text-[0.82rem] font-semibold text-[#ffc56b] shrink-0">
-                            {formatShortNumber(flappiestLeader.flapCount)} flaps
-                            {flappiestLeader.eventRate >= 0.05
-                              ? ` (${flappiestLeader.eventRate.toFixed(1)}/s)`
-                              : ''}
+                            {formatShortNumber(Math.round(flappiestLeader.eventRate * 300))} in 5m
+                            {' · '}{formatShortNumber(flappiestLeader.flapCount)} in 24h
                           </span>
                         </div>
                         {(flappiestLeaderStreak || leaderFlappingFor) && (
@@ -1880,8 +1878,8 @@ export function BroadcastDeck({
                               </div>
                             </div>
                             <span className="font-mono-num text-[0.76rem] font-semibold text-[#ffc56b] shrink-0 leading-[1.2]">
-                              {formatShortNumber(net.flapCount)} flaps
-                              {net.eventRate >= 0.05 ? ` (${net.eventRate.toFixed(1)}/s)` : ''}
+                              {formatShortNumber(Math.round(net.eventRate * 300))} in 5m
+                              {' · '}{formatShortNumber(net.flapCount)} in 24h
                             </span>
                           </div>
                           <div className="flex flex-wrap items-baseline justify-between gap-x-[0.5rem] gap-y-[0.06rem] pl-[1.15rem] min-w-0">

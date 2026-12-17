@@ -605,73 +605,27 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
   };
 }
 
-function anomalyScopeRank(a: CriticalAnomalyItem): number {
-  const asnCount = a.asnCount ?? 1;
-  switch (a.alertType) {
-    case AlertType.BY_COUNTRY:
-      return asnCount >= 2 ? 5 : 0;
-    case AlertType.BY_LOCATION:
-      return asnCount >= 2 ? 4 : 1;
-    case AlertType.BY_ORGANIZATION:
-      return asnCount >= 2 ? 3 : 1;
-    case AlertType.BY_ASN:
-      return 2;
-    default:
-      return 2;
-  }
-}
-
-function isSameIncidentAcrossScopes(a: CriticalAnomalyItem, b: CriticalAnomalyItem): boolean {
-  if (a.classification !== b.classification) return false;
-  if (Math.abs(a.timestampMs - b.timestampMs) > 2 * 60 * 1000) return false;
-  if (a.asn && b.asn && a.asn === b.asn) return true;
-  if (
-    a.lat !== undefined &&
-    a.lon !== undefined &&
-    b.lat !== undefined &&
-    b.lon !== undefined &&
-    Math.abs(a.lat - b.lat) < 1.0 &&
-    Math.abs(a.lon - b.lon) < 1.0
-  ) {
-    return true;
-  }
-  if (
-    a.countryCode &&
-    b.countryCode &&
-    a.countryCode === b.countryCode &&
-    (a.alertType === AlertType.BY_COUNTRY || b.alertType === AlertType.BY_COUNTRY)
-  ) {
-    return true;
-  }
-  return false;
-}
-
 export function mergeAnomaly(
   list: CriticalAnomalyItem[],
   item: CriticalAnomalyItem,
   nowMs: number,
 ): { list: CriticalAnomalyItem[]; isNew: boolean } {
   const cutoff = nowMs - BGP_WARNING_TTL_MS;
-  const fresh = list.filter((a) => a.timestampMs > cutoff && a.id !== item.id);
-  if (item.timestampMs <= cutoff) {
+  // The collector resolves scope overlap using actual prefixes. Proximity alone
+  // would merge unrelated networks sharing a city or country centroid.
+  const fresh = list.filter((a) => a.timestampMs > cutoff);
+  const existing = fresh.find((a) => a.id === item.id);
+  if (item.timestampMs <= cutoff || (existing && existing.timestampMs >= item.timestampMs)) {
     return { list: fresh, isNew: false };
   }
-
-  // Cross-scope dedup: if an overlapping alert already exists at a better scope, keep the better one
-  const itemRank = anomalyScopeRank(item);
-  const overlapping = fresh.filter((a) => isSameIncidentAcrossScopes(a, item));
-  if (overlapping.some((a) => anomalyScopeRank(a) > itemRank)) {
-    return { list: fresh, isNew: false };
-  }
-  const filtered = fresh.filter((a) => !isSameIncidentAcrossScopes(a, item));
-  const isNew = !list.some((a) => a.id === item.id) && overlapping.length === 0;
-  const next = [item, ...filtered];
+  const isNew = !existing;
+  const next = [item, ...fresh.filter((a) => a.id !== item.id)];
   next.sort((a, b) => {
     if (a.resolved !== b.resolved) return a.resolved ? 1 : -1;
     if (a.priority !== b.priority) return b.priority - a.priority;
     return b.timestampMs - a.timestampMs;
   });
-  return { list: next.slice(0, 20), isNew };
+  return { list: next, isNew };
 }
 
 export interface LiveMapStreamCallbacks {
@@ -690,13 +644,6 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
       resolve();
     }, ms);
     signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-function waitForAbort(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    signal.addEventListener('abort', () => resolve(), { once: true });
   });
 }
 
@@ -755,7 +702,7 @@ export class ConnectLiveMapClient {
 
         // Populate recent aggregated alerts on connect (without interrupting current panel view)
         void client
-          .getRecentAlerts({}, { signal: ac.signal })
+          .getRecentAlerts({ liveOnly: true }, { signal: ac.signal })
           .then((res) => {
             const nowMs = Date.now();
             this.callbacks.onTelemetryUpdate((prev) => {
@@ -870,34 +817,30 @@ export class ConnectLiveMapClient {
     client: ReturnType<typeof createClient<typeof LiveMapService>>,
     signal: AbortSignal,
   ): Promise<void> {
-    try {
-      for await (const resp of client.streamAlerts({}, { signal })) {
-        if (!resp.alert) continue;
-        const item = alertToAnomaly(resp.alert);
-        if (!item) continue;
-        const nowMs = Date.now();
-        this.callbacks.onTelemetryUpdate((prev) => {
-          const merged = mergeAnomaly(prev.anomalies, item, nowMs);
-          return {
-            ...prev,
-            anomalies: merged.list,
-            lastAnomalyAddedAtMs: merged.isNew ? nowMs : prev.lastAnomalyAddedAtMs,
-          };
-        });
-        const prevBurstAt = this.lastAlertBurstAt.get(item.id) ?? 0;
-        if (item.lat !== undefined && item.lon !== undefined && nowMs - prevBurstAt >= 60_000) {
-          this.lastAlertBurstAt.set(item.id, nowMs);
-          if (this.lastAlertBurstAt.size > 128) {
-            for (const [k, ts] of this.lastAlertBurstAt) {
-              if (nowMs - ts > 20 * 60 * 1000) this.lastAlertBurstAt.delete(k);
-            }
+    for await (const resp of client.streamAlerts({}, { signal })) {
+      if (!resp.alert) continue;
+      const item = alertToAnomaly(resp.alert);
+      if (!item) continue;
+      const nowMs = Date.now();
+      if (item.timestampMs <= nowMs - BGP_WARNING_TTL_MS) continue;
+      this.callbacks.onTelemetryUpdate((prev) => {
+        const merged = mergeAnomaly(prev.anomalies, item, nowMs);
+        return {
+          ...prev,
+          anomalies: merged.list,
+          lastAnomalyAddedAtMs: merged.isNew ? nowMs : prev.lastAnomalyAddedAtMs,
+        };
+      });
+      const prevBurstAt = this.lastAlertBurstAt.get(item.id) ?? 0;
+      if (item.lat !== undefined && item.lon !== undefined && nowMs - prevBurstAt >= 60_000) {
+        this.lastAlertBurstAt.set(item.id, nowMs);
+        if (this.lastAlertBurstAt.size > 128) {
+          for (const [k, ts] of this.lastAlertBurstAt) {
+            if (nowMs - ts > 20 * 60 * 1000) this.lastAlertBurstAt.delete(k);
           }
-          this.pulseBuffer.ingest(item.lat, item.lon, item.classification, 12);
         }
+        this.pulseBuffer.ingest(item.lat, item.lon, item.classification, 12);
       }
-    } catch {
-      // Wait cleanly for the connection cycle to abort rather than leaking an unsettled Promise
-      await waitForAbort(signal);
     }
   }
 }
@@ -930,7 +873,7 @@ export async function fetchSnapshotBundle(
 
   const [aggRes, alertsRes, cfRes] = await Promise.allSettled([
     client.getActivityAggregate({ windowSeconds }, { signal }),
-    client.getRecentAlerts({}, { signal }),
+    client.getRecentAlerts({ liveOnly: true }, { signal }),
     client.getCloudflareOutages({}, { signal }),
   ]);
 

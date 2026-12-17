@@ -5,6 +5,7 @@ check:
 
 test:
 	cargo test
+	cd viewer && mise exec -- pnpm test
 
 viewer-install:
 	cd viewer && mise exec -- pnpm install
