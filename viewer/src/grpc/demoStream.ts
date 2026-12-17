@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf';
 import {
   Classification,
   FlappiestNetworkStatsSchema,
+  MitigationMarkerSchema,
   RPKIStatus,
 } from '../gen/livemap/v1/livemap_pb';
 import { getClassificationMeta, SUMMARY_DISPLAY_ORDER } from '../engine/classifications';
@@ -629,9 +630,20 @@ export class DemoStreamRunner {
           notFoundIpv6: 111_210n,
         },
         flappiestNetworks,
+        flappingNetworkCount: baseCounts[Classification.FLAP].asns,
         topFlappiestAsn: topAsn,
         flappiestChangedAtMs,
         anomalies,
+        mitigations: [
+          create(MitigationMarkerSchema, {
+            asn: 64496, asName: 'Pacific Edge', prefixCount: 6,
+            geo: { lat: 1.35, lon: 103.82 }, expiresAt: BigInt(Math.floor(nowMs / 1000) + 75),
+          }),
+          create(MitigationMarkerSchema, {
+            asn: 64497, asName: 'Prairie Transit', prefixCount: 1,
+            geo: { lat: 41.88, lon: -87.63 }, expiresAt: BigInt(Math.floor(nowMs / 1000) + 75),
+          }),
+        ],
         lastAnomalyAddedAtMs,
         volatileCountries: [
           { countryCode: 'YE', eventCount: 68, percentage: 7.4 },

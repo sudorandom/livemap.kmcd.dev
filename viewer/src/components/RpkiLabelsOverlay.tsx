@@ -15,6 +15,10 @@ interface RpkiLabelsOverlayProps {
   aspect: number;
 }
 
+function formatValidShare(percent: number): string {
+  return `${percent.toFixed(1)}% valid`;
+}
+
 /**
  * Highlights top highest and bottom lowest RPKI valid-share countries
  * alongside major internet economies (US, JP, CN, IN, DE, FR, NL, BR, GB, AU)
@@ -55,7 +59,7 @@ export function RpkiLabelsOverlay({
     seen.add(c.code);
     items.push({
       code: c.code,
-      subtitle: `${c.validPct.toFixed(1)}%`,
+      subtitle: formatValidShare(c.validPct),
       tone: 'emerald',
     });
   }
@@ -65,7 +69,7 @@ export function RpkiLabelsOverlay({
     seen.add(c.code);
     items.push({
       code: c.code,
-      subtitle: `${c.validPct.toFixed(1)}%`,
+      subtitle: formatValidShare(c.validPct),
       tone: 'rose',
     });
   }
@@ -77,12 +81,12 @@ export function RpkiLabelsOverlay({
     seen.add(code);
     items.push({
       code,
-      subtitle: `${stat.validPct.toFixed(1)}%`,
+      subtitle: formatValidShare(stat.validPct),
       tone: stat.validPct >= 60 ? 'emerald' : 'amber',
     });
   }
 
   return (
-    <CountryLabelsOverlay items={items} camera={camera} mapScale={mapScale} aspect={aspect} />
+    <CountryLabelsOverlay large items={items} camera={camera} mapScale={mapScale} aspect={aspect} />
   );
 }

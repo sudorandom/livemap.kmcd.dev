@@ -9,6 +9,7 @@ import {
   type CloudflareOutage,
   type FlappiestNetworkStats,
   type GetSummaryResponse,
+  type MitigationMarker,
 } from '../gen/livemap/v1/livemap_pb';
 import {
   formatShortNumber,
@@ -165,9 +166,11 @@ export interface TelemetrySnapshot {
   rows: ClassificationSummaryRow[];
   rpki: RpkiSnapshot;
   flappiestNetworks: FlappiestNetworkStats[];
+  flappingNetworkCount: number | undefined;
   flappiestChangedAtMs: number;
   topFlappiestAsn: number;
   anomalies: CriticalAnomalyItem[];
+  mitigations: MitigationMarker[];
   lastAnomalyAddedAtMs: number;
   volatileCountries: VolatileCountryItem[];
   countryNetworkStats: CountryNetworkStatItem[];
@@ -222,9 +225,11 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
       notFoundIpv6: 0n,
     },
     flappiestNetworks: [],
+    flappingNetworkCount: undefined,
     flappiestChangedAtMs: 0,
     topFlappiestAsn: 0,
     anomalies: [],
+    mitigations: [],
     lastAnomalyAddedAtMs: 0,
     volatileCountries: [],
     countryNetworkStats: [],
@@ -385,6 +390,7 @@ export function mapSummaryResponse(
   return {
     ...prev,
     anomalies,
+    mitigations: resp.mitigations,
     maxPrependedPath,
     largestOrgName: resp.largestOrgName || prev.largestOrgName,
     largestOrgIpv4Count:
@@ -412,6 +418,7 @@ export function mapSummaryResponse(
       notFoundIpv6: resp.rpkiNotFoundIpv6,
     },
     flappiestNetworks: flappiest,
+    flappingNetworkCount: resp.flappingNetworkCount,
     topFlappiestAsn: topAsn,
     flappiestChangedAtMs,
     volatileCountries: resp.topVolatileCountries.map((c) => ({

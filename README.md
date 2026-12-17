@@ -49,7 +49,9 @@ cargo test --release --bin bgp-collector benchmark_bgp_workers -- --ignored --no
 
 #### Reading the numbers
 
+- Purple shields on the live map show BGP blackholing signals associated with DDoS mitigation. They do not confirm an attack. Each shield marks the most recent geolocated prefix for an origin ASN in the last 75 seconds. The collector reports up to 16 networks, ranked by distinct prefixes. Where space permits, the map labels up to four networks with at least three prefixes. These signals do not increase the alert count.
 - A flap counts when two collectors have each seen three withdrawal and return cycles for the same prefix and origin within 180 seconds. Both must see another withdrawal before the next count. Reports in the same second count at most once per prefix.
+- The Flappiest Networks panel counts each origin ASN with a confirmed flap in the last five minutes once, even if several of its prefixes flapped.
 - The leaderboard requires five confirmed cycles in 24 hours and at least one in the last five minutes. It ranks by the five-minute count, then the daily count. The displayed prefix is the network's busiest one over five minutes. Legacy recovery counts are excluded, so the first upgrade starts with an empty leaderboard.
 - Alerts compare distinct affected prefixes in the last completed 60 seconds with the preceding four minutes. They require at least two prefixes, a positive increase over the rounded-up mean, a score of at least one standard deviation (with a one-prefix floor), and the impact threshold for their scope. The viewer omits the percentage when the baseline is zero.
 - `GetRecentAlerts` with `live_only = true` returns the latest observations from the last three minutes. The default request keeps the indexer's daily top ten per classification, using four-hour peaks per target.

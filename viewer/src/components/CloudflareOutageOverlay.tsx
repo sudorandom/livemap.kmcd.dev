@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Classification, RPKIStatus } from '../gen/livemap/v1/livemap_pb';
+import { Classification, RPKIStatus, type MitigationMarker } from '../gen/livemap/v1/livemap_pb';
 import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
 import {
   getAnomalyScaleInfo,
@@ -13,10 +13,12 @@ import {
   type CriticalAnomalyItem,
 } from '../grpc/liveMapClient';
 import type { CameraState } from '../renderer/mollweide';
+import { MitigationMarkers } from './MitigationMarkers';
 
 export interface MapAlertsOverlayProps {
   outages: CloudflareOutageItem[];
   anomalies: CriticalAnomalyItem[];
+  mitigations?: MitigationMarker[];
   camera: CameraState;
   mapScale: number;
   aspect: number;
@@ -811,6 +813,7 @@ function clearAlertTimers(timers: AlertTimers | undefined): void {
 export function CloudflareOutageOverlay({
   outages,
   anomalies,
+  mitigations,
   camera,
   mapScale,
   aspect,
@@ -1015,7 +1018,7 @@ export function CloudflareOutageOverlay({
     [combinedMarkers, fullFrame, outskirtCards, retainedIds],
   );
 
-  if (combinedMarkers.length === 0) return null;
+  if (combinedMarkers.length === 0 && !mitigations?.length) return null;
 
   const hasLeaders =
     outskirtCards ||
@@ -1096,6 +1099,17 @@ export function CloudflareOutageOverlay({
                 );
               })}
         </svg>
+      )}
+
+      {mitigations && mitigations.length > 0 && (
+        <MitigationMarkers
+          items={mitigations}
+          camera={camera}
+          mapScale={mapScale}
+          aspect={aspect}
+          alerts={combinedMarkers}
+          connections={outskirtPlacements}
+        />
       )}
 
       {/* Proportional-scale beacon halos & dots (located alerts only; disconnect immediately on clearance) */}

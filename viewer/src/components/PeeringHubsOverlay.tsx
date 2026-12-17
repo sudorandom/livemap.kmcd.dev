@@ -64,13 +64,13 @@ export function PeeringHubsOverlay({
       {placed.map((m) => (
         <div
           key={`region-backbone-${m.region}`}
-          className="absolute -translate-x-1/2 -translate-y-1/2 inline-flex flex-col items-center gap-[0.14rem] whitespace-nowrap rounded-[0.28rem] px-[0.52rem] py-[0.26rem] bg-[#060c18]/90 shadow-[0_8px_20px_rgba(0,0,0,0.75)] border border-[rgba(95,212,255,0.48)]"
+          className="absolute -translate-x-1/2 -translate-y-1/2 inline-flex flex-col items-center gap-[0.22rem] whitespace-nowrap rounded-[0.28rem] px-[0.68rem] py-[0.38rem] bg-[#060c18]/90 shadow-[0_8px_20px_rgba(0,0,0,0.75)] border border-[rgba(95,212,255,0.48)]"
           style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
         >
-          <span className="font-display font-bold text-[0.64rem] tracking-[0.06em] text-[#f5f9ff] uppercase leading-none">
+          <span className="font-display font-bold text-[0.96rem] tracking-[0.06em] text-[#f5f9ff] uppercase leading-none">
             {m.region}
           </span>
-          <div className="inline-flex items-center gap-[0.28rem] font-mono-num text-[0.52rem] font-semibold tracking-[0.04em] leading-none">
+          <div className="inline-flex items-center gap-[0.38rem] font-mono-num text-[0.8rem] font-semibold tracking-[0.04em] leading-none">
             <span className="text-[#7ce0ff]">{m.tbps}</span>
             <span className="text-[#6f89a8]">·</span>
             <span className="text-[#c9abff]">{m.cables}</span>

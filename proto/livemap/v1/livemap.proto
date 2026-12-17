@@ -94,6 +94,9 @@ message GetSummaryResponse {
     repeated CountryNetworkStats country_network_stats = 31;
     repeated PeeringHubStats peering_hubs = 32;
     repeated RegionalBackboneStats regional_backbone = 33;
+    // Distinct ASNs with a confirmed flap in the last five minutes, before ranking.
+    optional uint32 flapping_network_count = 34;
+    repeated MitigationMarker mitigations = 35;
 }
 
 message SourceStats {
@@ -340,4 +343,13 @@ message GetActivityHistoryRequest {
 message GetActivityHistoryResponse {
     uint32 bucket_seconds = 1;
     repeated ActivityFrame frames = 2;
+}
+
+// Recent BGP blackholing observations, grouped by origin ASN.
+message MitigationMarker {
+    uint32 asn = 1;
+    string as_name = 2;
+    uint32 prefix_count = 3;
+    GeoData geo = 4;
+    int64 expires_at = 5; // Unix seconds, based on the last located observation.
 }

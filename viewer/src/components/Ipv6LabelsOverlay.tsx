@@ -70,6 +70,6 @@ export function Ipv6LabelsOverlay({
   }
 
   return (
-    <CountryLabelsOverlay items={items} camera={camera} mapScale={mapScale} aspect={aspect} />
+    <CountryLabelsOverlay large items={items} camera={camera} mapScale={mapScale} aspect={aspect} />
   );
 }

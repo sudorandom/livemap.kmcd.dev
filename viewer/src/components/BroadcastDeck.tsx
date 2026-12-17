@@ -107,16 +107,16 @@ const SLIDE_META: Record<
   },
   states: {
     title: 'BGP State Breakdown',
-    dot: '#5fd4ff',
+    dot: '#b0b0b0',
     explainer:
-      'Every pulse on the map shows a routing behavior. Blue is normal chatter, purple probes backup paths, orange is a flapping link, and red marks a break.',
+      'Blue shows routine BGP updates, purple pulses show path hunting, orange marks flaps, and red marks breaks. Purple shields signal DDoS mitigation.',
     liveDurationMs: 28_000,
   },
   flappiest: {
     title: 'Flappiest Networks',
     dot: '#ffa033',
     explainer:
-      'Ranked by confirmed flaps in the last five minutes. Two collectors must each see a prefix return three times in three minutes.',
+      'Ranked by flaps over five minutes. Two collectors must each see a prefix return three times in three minutes.',
     liveDurationMs: 24_000,
   },
   countries: {
@@ -927,6 +927,7 @@ export function BroadcastDeck({
     anomalies,
     cloudflareOutages,
     flappiestNetworks,
+    flappingNetworkCount,
     volatileCountries,
     countryNetworkStats,
     ipv4PrefixCount,
@@ -969,7 +970,6 @@ export function BroadcastDeck({
     (connectionState === 'demo' || (connectionState !== 'connecting' && hasStateData));
   const hasDisruptions = disruptionPageCount > 0;
   const hasWarnings = warningPageCount > 0;
-  const hasFlappiest = flappiestNetworks.length > 0;
   const significantCountries = useMemo(
     () => volatileCountries.filter(isSignificantCountryVolatility),
     [volatileCountries],
@@ -999,6 +999,10 @@ export function BroadcastDeck({
     (largestOrgName.length > 0 && largestOrgIpv4Count > 0n);
 
   const [pinnedSlide, setPinnedSlide] = useState<SlideId | null>(() => readPinnedSlide());
+  const hasFlappiest =
+    flappiestNetworks.length > 0 ||
+    (flappingNetworkCount ?? 0) > 0 ||
+    (pinnedSlide === 'flappiest' && flappingNetworkCount === 0);
 
   const availableSet = useMemo(() => {
     const s = new Set<SlideId>();
@@ -1711,6 +1715,14 @@ export function BroadcastDeck({
               className="text-[0.81rem] leading-[1.35] text-[#c2d6ea] transition-opacity duration-250"
               style={{ opacity: contentFading ? 0 : 1 }}
             >
+              {displayedSlide === 'flappiest' && flappingNetworkCount !== undefined && (
+                <span className="block mb-[0.2rem] text-[0.88rem] leading-tight font-semibold text-[#ffca7a]">
+                  <span className="font-mono-num font-bold">
+                    {flappingNetworkCount.toLocaleString('en-US')}
+                  </span>
+                  {flappingNetworkCount === 1 ? ' network' : ' networks'} flapped in the last 5 min
+                </span>
+              )}
               {meta.explainer}
             </p>
 
@@ -1757,7 +1769,13 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'flappiest' &&
-              (isFlappyAnimating ? (
+              (!flappiestLeader ? (
+                <p className="text-center text-[0.9rem] text-[#c2d6ea]">
+                  {flappingNetworkCount === 0
+                    ? 'No confirmed flaps in the last five minutes.'
+                    : 'Networks enter the ranking after five confirmed flaps in 24 hours.'}
+                </p>
+              ) : isFlappyAnimating ? (
                 <div className="h-full flex items-center justify-center gap-[0.85rem]">
                   <img
                     src="/assets/flappy.png"
@@ -1765,12 +1783,12 @@ export function BroadcastDeck({
                     className="w-[3.2rem] h-auto animate-flappy-hop drop-shadow-[0_0_12px_rgba(255,160,51,0.5)]"
                   />
                   <span className="font-mono-num text-[0.88rem] font-bold text-[#ffca7a] tracking-[0.06em]">
-                    NEW #1 FLAPPIEST NETWORK · AS{flappiestNetworks[0]?.asn}
+                    NEW #1 FLAPPIEST NETWORK · AS{flappiestLeader.asn}
                   </span>
                 </div>
               ) : (
                 <div className="grid grid-cols-[1.05fr_1fr] gap-x-[1.35rem] items-center h-full">
-                  {flappiestLeader && (() => {
+                  {(() => {
                     const leaderFlappingFor = formatDurationSinceUnix(
                       flappiestLeader.flappingSince,
                       nowMs,

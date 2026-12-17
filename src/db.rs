@@ -59,7 +59,9 @@ const FLAP_STREAK_GAP_SECS: i64 = 1800;
 const META_FLAPPIEST_LEADER_ASN: &str = "confirmed_flappiest_leader_asn";
 const META_FLAPPIEST_LEADER_SINCE: &str = "confirmed_flappiest_leader_since";
 
+#[derive(Default)]
 pub struct TopStats {
+    pub flapping_network_count: Option<u32>,
     pub flappiest_networks: Vec<FlappyNetwork>,
 }
 
@@ -622,6 +624,7 @@ impl Db {
     pub fn get_flappiest_asns(&self, limit: u32) -> Vec<FlappyNetwork> {
         self.rank_flaps(chrono::Utc::now().timestamp(), limit, false)
             .unwrap_or_default()
+            .flappiest_networks
     }
 
     pub fn get_top_stats(&self) -> TopStats {
@@ -629,20 +632,15 @@ impl Db {
     }
 
     pub fn get_top_stats_at(&self, now: i64) -> TopStats {
-        TopStats {
-            flappiest_networks: self.rank_flaps(now, 5, true).unwrap_or_default(),
-        }
+        self.rank_flaps(now, 5, true).unwrap_or_default()
     }
 
-    fn rank_flaps(
-        &self,
-        now: i64,
-        limit: u32,
-        track_leader: bool,
-    ) -> anyhow::Result<Vec<FlappyNetwork>> {
+    fn rank_flaps(&self, now: i64, limit: u32, track_leader: bool) -> anyhow::Result<TopStats> {
         let conn = self.pool.get()?;
         // Only confirmed cycles are eligible. The old events table includes single
         // recoveries, so its rows cannot be backfilled into this ranking.
+        // Count the grouped ASNs before applying the daily minimum or limit.
+        // The left join preserves the count even when nobody qualifies for the list.
         let mut stmt = conn.prepare_cached(
             "WITH active AS (
                 SELECT asn, COUNT(*) AS recent FROM confirmed_flaps
@@ -653,28 +651,34 @@ impl Db {
                      WHERE f.asn = a.asn AND f.ts > ?3 AND f.ts <= ?2) AS total
                 FROM active a
              )
-             SELECT r.asn, r.recent, r.total, COALESCE(s.flapping_since, 0)
-             FROM ranked r LEFT JOIN confirmed_flap_streaks s ON r.asn = s.asn
-             WHERE r.total >= 5
+             SELECT n.active_count, r.asn, r.recent, r.total, COALESCE(s.flapping_since, 0)
+             FROM (SELECT COUNT(*) AS active_count FROM ranked) n
+             LEFT JOIN ranked r ON r.total >= 5
+             LEFT JOIN confirmed_flap_streaks s ON r.asn = s.asn
              ORDER BY r.recent DESC, r.total DESC, r.asn LIMIT ?4",
         )?;
-        let mut networks = stmt
-            .query_map(params![now - 300, now, now - 86400, limit], |row| {
-                Ok(FlappyNetwork {
-                    asn: row.get(0)?,
-                    event_rate: row.get::<_, u32>(1)? as f32 / 300.0,
-                    flap_count: row.get(2)?,
-                    flapping_since: row.get(3)?,
-                    leader_since: 0,
-                    prefix: String::new(),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stats = TopStats::default();
+        let networks = &mut stats.flappiest_networks;
+        let mut rows = stmt.query(params![now - 300, now, now - 86400, limit])?;
+        while let Some(row) = rows.next()? {
+            stats.flapping_network_count = Some(row.get(0)?);
+            let Some(asn) = row.get::<_, Option<u32>>(1)? else {
+                continue;
+            };
+            networks.push(FlappyNetwork {
+                asn,
+                event_rate: row.get::<_, u32>(2)? as f32 / 300.0,
+                flap_count: row.get(3)?,
+                flapping_since: row.get(4)?,
+                leader_since: 0,
+                prefix: String::new(),
+            });
+        }
         let mut prefix = conn.prepare_cached(
             "SELECT prefix FROM confirmed_flaps WHERE asn = ?1 AND ts > ?2 AND ts <= ?3
              GROUP BY prefix ORDER BY COUNT(*) DESC, prefix LIMIT 1",
         )?;
-        for network in &mut networks {
+        for network in networks.iter_mut() {
             network.prefix =
                 prefix.query_row(params![network.asn, now - 300, now], |r| r.get(0))?;
         }
@@ -692,7 +696,7 @@ impl Db {
                 params![META_FLAPPIEST_LEADER_ASN, META_FLAPPIEST_LEADER_SINCE],
             )?;
         }
-        Ok(networks)
+        Ok(stats)
     }
 
     pub fn get_classification_stats(&self) -> HashMap<ClassificationType, ClassificationStats> {
@@ -1325,7 +1329,9 @@ mod tests {
             tx.commit().unwrap();
         }
 
-        assert!(db.get_top_stats_at(now).flappiest_networks.is_empty());
+        let legacy = db.get_top_stats_at(now);
+        assert!(legacy.flappiest_networks.is_empty());
+        assert_eq!(legacy.flapping_network_count, Some(0));
         let mut batch = Vec::new();
         for i in 0..60 {
             for asn in [0, 100, 100] {
@@ -1356,12 +1362,49 @@ mod tests {
         );
 
         let top = db.get_top_stats_at(now);
+        assert_eq!(top.flapping_network_count, Some(1));
         assert_eq!(top.flappiest_networks.len(), 1);
         assert_eq!(top.flappiest_networks[0].asn, 100);
         assert_eq!(top.flappiest_networks[0].flap_count, 60);
         assert!((top.flappiest_networks[0].event_rate - 0.2).abs() < 0.01);
         assert_eq!(top.flappiest_networks[0].flapping_since, now - 59);
         assert!(top.flappiest_networks[0].leader_since > 0);
+    }
+
+    #[tokio::test]
+    async fn flapping_count_includes_unranked_asns_once_in_the_five_minute_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::new(dir.path().join("flaps.db").to_str().unwrap(), None);
+        let now = chrono::Utc::now().timestamp();
+        let mut batch = Vec::new();
+        for asn in 1..=7 {
+            for i in 0..5 {
+                batch.push(DbWriteOp::RecordFlap {
+                    prefix: format!("10.{asn}.{i}.0/24"),
+                    asn,
+                    ts: now - 100 - i,
+                });
+            }
+        }
+        for (asn, ts) in [(8, now), (9, now - 300), (10, now + 500)] {
+            batch.push(DbWriteOp::RecordFlap {
+                prefix: format!("10.{asn}.0.0/24"),
+                asn,
+                ts,
+            });
+        }
+        Db::flush_buffer(&db.get_pool(), None, batch);
+
+        let stats = db.get_top_stats_at(now);
+        assert_eq!(stats.flapping_network_count, Some(8));
+        assert_eq!(stats.flappiest_networks.len(), 5);
+        let unranked = db.get_top_stats_at(now + 200);
+        assert_eq!(unranked.flapping_network_count, Some(1));
+        assert!(unranked.flappiest_networks.is_empty());
+        assert_eq!(
+            db.get_top_stats_at(now + 300).flapping_network_count,
+            Some(0)
+        );
     }
 
     #[tokio::test]

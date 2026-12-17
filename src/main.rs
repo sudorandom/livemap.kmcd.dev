@@ -32,6 +32,7 @@ pub mod classifier;
 pub mod cloudflare;
 pub mod db;
 pub mod map;
+mod mitigations;
 
 pub mod rolling_windows;
 pub mod stats;
@@ -120,6 +121,12 @@ struct Checkpoint {
     pub timestamp: i64,
 }
 
+#[derive(Clone, Default)]
+struct FlapSummary {
+    network_count: Option<u32>,
+    leaders: Vec<livemap_proto::FlappiestNetworkStats>,
+}
+
 #[allow(clippy::type_complexity)]
 struct AppState {
     subscribers: RwLock<Vec<mpsc::Sender<Result<SubscribeEventsResponse, ConnectError>>>>,
@@ -148,7 +155,8 @@ struct AppState {
     cached_class_ipv4_counts: RwLock<HashMap<ClassificationType, u64>>,
     loading_historical: AtomicBool,
 
-    top_flappiest_networks: RwLock<Vec<livemap_proto::FlappiestNetworkStats>>,
+    flap_summary: RwLock<FlapSummary>,
+    mitigations: RwLock<Vec<livemap_proto::MitigationMarker>>,
     top_largest_org_name: RwLock<String>,
     top_largest_org_ipv4_count: AtomicU64,
     top_rpki_valid_ipv4: AtomicU64,
@@ -503,6 +511,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
                 ..Default::default()
             });
         }
+        let flaps = self.state.flap_summary.read().clone();
         let largest_org_name = self.state.top_largest_org_name.read().clone();
         let largest_org_ipv4_count = self
             .state
@@ -532,7 +541,9 @@ impl LiveMapTrait for LiveMapServiceImpl {
             loading_historical: self.state.loading_historical.load(Ordering::Relaxed),
             event_composition: Vec::new(),
             last_rpki_status: EnumValue::from(RPKIStatus::Unspecified),
-            flappiest_network_stats: self.state.top_flappiest_networks.read().clone(),
+            flappiest_network_stats: flaps.leaders,
+            flapping_network_count: flaps.network_count,
+            mitigations: self.state.mitigations.read().clone(),
             largest_org_name,
             largest_org_ipv4_count,
             rpki_valid_ipv4: self.state.top_rpki_valid_ipv4.load(Ordering::Relaxed),
@@ -928,7 +939,9 @@ fn process_observation(
     tx: &mpsc::Sender<(PendingEvent, bool)>,
     handle: &tokio::runtime::Handle,
 ) {
-    let geo_data = geo.lookup(net.addr()).or_else(|| geo.lookup(peer_ip));
+    let prefix_geo = geo.lookup(net.addr());
+    let has_prefix_geo = prefix_geo.is_some();
+    let geo_data = prefix_geo.or_else(|| geo.lookup(peer_ip));
     let (lat, lon, city, country) = match geo_data {
         Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
         None => (0.0, 0.0, None, None),
@@ -937,7 +950,6 @@ fn process_observation(
     let prefix_str = net.to_string();
     let (event_opt, needs_timer) =
         classifier.classify_event(prefix_str.clone(), &ctx, lat, lon, city, country);
-    let is_classified = event_opt.is_some();
     let pending = event_opt.unwrap_or_else(|| PendingEvent {
         prefix: if needs_timer {
             prefix_str.clone()
@@ -963,7 +975,7 @@ fn process_observation(
         country: None,
         num_flaps: 0,
     });
-    if let Err(mpsc::error::TrySendError::Full(event)) = tx.try_send((pending, is_classified)) {
+    if let Err(mpsc::error::TrySendError::Full(event)) = tx.try_send((pending, has_prefix_geo)) {
         let _ = tx.blocking_send(event);
     }
 
@@ -975,7 +987,7 @@ fn process_observation(
             tokio::time::sleep(Duration::from_secs(OUTAGE_HOLDOFF_SECS as u64)).await;
             let check_now = Utc::now().timestamp();
             if let Some(event) = c.check_outage(&p, check_now) {
-                let _ = t.send((event, true)).await;
+                let _ = t.send((event, false)).await;
             }
         });
     }
@@ -2032,7 +2044,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cached_class_ipv4_counts: RwLock::new(HashMap::new()),
         loading_historical: AtomicBool::new(true),
 
-        top_flappiest_networks: RwLock::new(Vec::new()),
+        flap_summary: RwLock::default(),
+        mitigations: RwLock::default(),
         top_largest_org_name: RwLock::new(String::new()),
         top_largest_org_ipv4_count: AtomicU64::new(0),
         top_rpki_valid_ipv4: AtomicU64::new(iv4v),
@@ -2198,7 +2211,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ..Default::default()
                     });
                 }
-                *s_stats.top_flappiest_networks.write() = new_flappiest;
+                *s_stats.flap_summary.write() = FlapSummary {
+                    network_count: ts.flapping_network_count,
+                    leaders: new_flappiest,
+                };
             }
         }
     });
@@ -2819,6 +2835,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(500));
         let mut aggregate_buffer: HashMap<AggregationKey, u32> = HashMap::new();
+        let mut mitigations = mitigations::MitigationWindow::default();
+        let mut last_mitigation_tick = 0;
         let mut last_emitted_transitions: HashMap<String, i64> = HashMap::new();
 
         let mut batched = Vec::with_capacity(5000);
@@ -2841,7 +2859,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     local_as_names.clear();
                     local_as_orgs.clear();
 
-                    for (pending, _) in batched.drain(..) {
+                    for (pending, has_prefix_geo) in batched.drain(..) {
                         let lag = now - pending.timestamp;
                         if lag > max_lag {
                             max_lag = lag;
@@ -2879,6 +2897,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             classification: pending.classification_type,
                         };
                         *aggregate_buffer.entry(key).or_insert(0) += 1;
+
+                        if pending.classification_type == ClassificationType::DDoSMitigation
+                            && let Some(prefix) = pending.prefix_net
+                        {
+                            let location = has_prefix_geo.then_some((pending.lat, pending.lon));
+                            mitigations.record(pending.asn, &pending.as_name, prefix, location, pending.timestamp, now);
+                        }
 
                         if pending.classification_type != pending.old_classification && matches!(
                             pending.classification_type,
@@ -3036,6 +3061,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 _ = interval.tick() => {
                     let now_tick = Utc::now().timestamp();
+                    if now_tick != last_mitigation_tick {
+                        last_mitigation_tick = now_tick;
+                        let markers = mitigations.snapshot(now_tick);
+                        *s_ingest.mitigations.write() = markers;
+                    }
                     last_emitted_transitions.retain(|_, v| now_tick - *v < 3600); // 1 hour window
 
                     if !aggregate_buffer.is_empty() {
@@ -3397,7 +3427,8 @@ mod connect_rpc_tests {
                 256,
             )])),
             loading_historical: AtomicBool::new(false),
-            top_flappiest_networks: RwLock::new(Vec::new()),
+            flap_summary: RwLock::default(),
+            mitigations: RwLock::default(),
             top_largest_org_name: RwLock::new("TestOrg".to_string()),
             top_largest_org_ipv4_count: AtomicU64::new(1024),
             top_rpki_valid_ipv4: AtomicU64::new(10),
@@ -3425,7 +3456,18 @@ mod connect_rpc_tests {
     #[tokio::test]
     async fn test_connect_unary_streaming_and_cors() {
         let (state, classifier) = make_test_state();
+        state.flap_summary.write().network_count = Some(8);
         let now = Utc::now().timestamp();
+        let mut mitigations = mitigations::MitigationWindow::default();
+        mitigations.record(
+            64496,
+            "Example",
+            "192.0.2.1/32".parse().unwrap(),
+            Some((30.0, 40.0)),
+            now,
+            now,
+        );
+        *state.mitigations.write() = mitigations.snapshot(now);
         state.ris_live_stats.add_event(now);
         state.ris_live_stats.add_event(now);
         state.routeviews_stats.add_event(now);
@@ -3465,6 +3507,11 @@ mod connect_rpc_tests {
             .expect("GetSummary over Connect")
             .into_owned();
         assert_eq!(summary.asn_count, 42);
+        assert_eq!(summary.flapping_network_count, Some(8));
+        assert_eq!(summary.mitigations.len(), 1);
+        assert_eq!(summary.mitigations[0].asn, 64496);
+        assert_eq!(summary.mitigations[0].prefix_count, 1);
+        assert_eq!(summary.mitigations[0].expires_at, now + 75);
         assert_eq!(summary.prefix_count, 100);
         assert_eq!(summary.largest_org_name, "TestOrg");
         let outage_row = summary

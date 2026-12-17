@@ -14,6 +14,7 @@ export interface CountryLabelSpec {
 
 interface CountryLabelsOverlayProps {
   items: CountryLabelSpec[];
+  large?: boolean;
   camera: CameraState;
   mapScale: number;
   aspect: number;
@@ -136,6 +137,7 @@ function makeCenteredBox(cx: number, cy: number, w: number, h: number): Box {
  */
 export function CountryLabelsOverlay({
   items,
+  large = false,
   camera,
   mapScale,
   aspect,
@@ -169,9 +171,12 @@ export function CountryLabelsOverlay({
   const placed: PlacedItem[] = [];
   for (const m of rawItems) {
     const prefixLen = m.prefix ? m.prefix.length + 1 : 0;
-    const charCount = prefixLen + m.title.length + m.subtitle.length + 3;
-    const wPct = Math.max(4.2, charCount * 0.26 + 0.85);
-    const hPct = 2.0;
+    // At 16:9, 1rem spans 1% of the map width and 1.78% of its height.
+    // Include the separator, gaps, padding and borders in the collision box.
+    const wPct = large
+      ? m.title.length * 0.54 + (prefixLen + m.subtitle.length) * 0.51 + 2.1
+      : Math.max(4.2, (prefixLen + m.title.length + m.subtitle.length + 3) * 0.26 + 0.85);
+    const hPct = large ? 2.65 : 2.0;
     const halfW = wPct / 2;
     const halfH = hPct / 2;
     const ownDotBox: Box = {
@@ -319,7 +324,11 @@ export function CountryLabelsOverlay({
         return (
           <div
             key={`cl-label-${m.code}`}
-            className="absolute inline-flex items-center gap-[0.26rem] whitespace-nowrap rounded-[0.24rem] px-[0.38rem] py-[0.14rem] bg-[#060c18]/90 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border"
+            className={`absolute inline-flex items-center whitespace-nowrap rounded-[0.24rem] bg-[#060c18]/90 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border ${
+              large
+                ? 'gap-[0.34rem] px-[0.48rem] py-[0.21rem] text-[0.78rem]'
+                : 'gap-[0.26rem] px-[0.38rem] py-[0.14rem] text-[0.5rem]'
+            }`}
             style={{
               borderColor: style.border,
               ...posStyle,
@@ -333,12 +342,12 @@ export function CountryLabelsOverlay({
                 {m.prefix}
               </span>
             )}
-            <span className="font-display font-bold text-[0.58rem] tracking-[0.04em] text-[#f5f9ff] uppercase leading-none">
+            <span className={`font-display font-bold tracking-[0.04em] text-[#f5f9ff] uppercase leading-none ${large ? 'text-[0.86rem]' : 'text-[0.58rem]'}`}>
               {m.title}
             </span>
-            <span className="text-[#7892b4] text-[0.5rem] leading-none">·</span>
+            <span className="text-[#7892b4] leading-none">·</span>
             <span
-              className="font-mono-num text-[0.5rem] font-semibold tracking-[0.04em] leading-none"
+              className="font-mono-num font-semibold tracking-[0.04em] leading-none"
               style={{ color: style.value }}
             >
               {m.subtitle}

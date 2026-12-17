@@ -479,6 +479,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         <CloudflareOutageOverlay
           outages={telemetry.cloudflareOutages}
           anomalies={telemetry.anomalies}
+          mitigations={telemetry.mitigations}
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}
           aspect={aspect}
