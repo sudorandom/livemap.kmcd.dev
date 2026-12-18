@@ -10,22 +10,42 @@
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/live-pulses.jpg</image:loc>
       <image:title>Live BGP Pulses</image:title>
-      <image:caption>Real-time routing chatter, link flaps, and crimson route leaks over submarine cables.</image:caption>
+      <image:caption>Routing updates, outages, and BGP alerts alongside a breakdown of network activity.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/internet-backbone.jpg</image:loc>
       <image:title>Internet Backbone &amp; IXPs</image:title>
-      <image:caption>Regional public peering capacity, submarine cable interconnects, and major IXP hubs.</image:caption>
+      <image:caption>Submarine cables, internet exchange hubs, and public peering capacity by region.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/regional-volatility.jpg</image:loc>
       <image:title>Regional Volatility</image:title>
-      <image:caption>Country-level routing churn highlighting the most volatile regions and major networks.</image:caption>
+      <image:caption>Countries with the highest share of prefixes showing unusual routing activity.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/rpki-security.jpg</image:loc>
       <image:title>RPKI Route Security</image:title>
-      <image:caption>Global share of cryptographically signed IPv4 and IPv6 prefixes across each country.</image:caption>
+      <image:caption>The share of announced prefixes with a valid route origin in each country.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/ipv6-adoption.jpg</image:loc>
+      <image:title>IPv6 Adoption</image:title>
+      <image:caption>The percentage of announced prefixes that use IPv6 in each country.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/ddos-mitigation.jpg</image:loc>
+      <image:title>DDoS Mitigation</image:title>
+      <image:caption>Shields mark networks asking peers to drop traffic to targeted IP addresses.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/flappiest-networks.jpg</image:loc>
+      <image:title>Flappiest Networks</image:title>
+      <image:caption>Networks with the most repeated route withdrawals and announcements in five minutes.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://livemap.kmcd.dev/screenshots/exploited-cves.jpg</image:loc>
+      <image:title>Exploited CVEs</image:title>
+      <image:caption>New entries in CISA’s exploited vulnerabilities catalog and weekly trends by severity.</image:caption>
     </image:image>
   </url>
 </urlset>

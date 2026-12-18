@@ -8,6 +8,7 @@ import {
 } from '../gen/livemap/v1/livemap_pb';
 import { getClassificationMeta, SUMMARY_DISPLAY_ORDER } from '../engine/classifications';
 import type { PulseSmoothingBuffer } from '../engine/pulseBuffer';
+import { COUNTRY_TO_ID } from '../engine/countryIds';
 import { REAL_DEMO_CITIES } from './demoCities';
 import {
   mergeAnomaly,
@@ -256,6 +257,30 @@ const DEMO_COUNTRY_SPECS: [string, number, number, number][] = [
   ['LV', 4_400, 0.81, 0.25],
   ['EE', 4_200, 0.85, 0.33],
 ];
+
+const DEMO_LEADERS = [
+  { countryCode: 'YE', eventCount: 68, percentage: 7.4 },
+  { countryCode: 'SD', eventCount: 82, percentage: 5.8 },
+  { countryCode: 'UA', eventCount: 384, percentage: 3.1 },
+  { countryCode: 'BR', eventCount: 412, percentage: 2.8 },
+  { countryCode: 'IN', eventCount: 318, percentage: 2.1 },
+  { countryCode: 'ID', eventCount: 194, percentage: 1.7 },
+  { countryCode: 'US', eventCount: 684, percentage: 1.2 },
+  { countryCode: 'DE', eventCount: 142, percentage: 0.9 },
+  { countryCode: 'FR', eventCount: 118, percentage: 0.6 },
+  { countryCode: 'JP', eventCount: 92, percentage: 0.5 },
+];
+
+// Simulate the full color layer while keeping the same ranked examples.
+const DEMO_VOLATILITY = Object.entries(COUNTRY_TO_ID).map(([countryCode, id]) => {
+  const leader = DEMO_LEADERS.find((c) => c.countryCode === countryCode);
+  if (leader) {
+    return { ...leader, totalCount: Math.round(leader.eventCount * 100 / leader.percentage) };
+  }
+  const totalCount = 1000 + (id * 73) % 1200;
+  const eventCount = id % 5;
+  return { countryCode, totalCount, eventCount, percentage: eventCount * 100 / totalCount };
+}).sort((a, b) => b.percentage - a.percentage);
 
 const DEMO_COUNTRY_NETWORK_STATS: CountryNetworkStatItem[] = DEMO_COUNTRY_SPECS.map(
   ([countryCode, total, rpkiRatio, ipv6Ratio]) => {
@@ -676,18 +701,7 @@ export class DemoStreamRunner {
           largestIpv4PrefixLength: len4, largestIpv6PrefixLength: len6,
         })),
         lastAnomalyAddedAtMs,
-        volatileCountries: [
-          { countryCode: 'YE', eventCount: 68, percentage: 7.4 },
-          { countryCode: 'SD', eventCount: 82, percentage: 5.8 },
-          { countryCode: 'UA', eventCount: 384, percentage: 3.1 },
-          { countryCode: 'BR', eventCount: 412, percentage: 2.8 },
-          { countryCode: 'IN', eventCount: 318, percentage: 2.1 },
-          { countryCode: 'ID', eventCount: 194, percentage: 1.7 },
-          { countryCode: 'US', eventCount: 684, percentage: 1.2 },
-          { countryCode: 'DE', eventCount: 142, percentage: 0.9 },
-          { countryCode: 'FR', eventCount: 118, percentage: 0.6 },
-          { countryCode: 'JP', eventCount: 92, percentage: 0.5 },
-        ],
+        volatileCountries: DEMO_VOLATILITY,
         countryNetworkStats: DEMO_COUNTRY_NETWORK_STATS,
         peeringHubs: DEMO_PEERING_HUBS,
         regionalBackbone: DEMO_REGIONAL_BACKBONE,

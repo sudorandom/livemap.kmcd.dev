@@ -1692,6 +1692,43 @@ fn build_rpc_app(
         .layer(cors))
 }
 
+// The map needs every observed country, including those with no recent anomalies.
+// The viewer applies the stricter sample thresholds only to rankings and labels.
+fn country_volatility(
+    classifier: &Classifier,
+    anom_cutoff: i64,
+) -> Vec<livemap_proto::CountryInstabilityStats> {
+    let mut countries = Vec::with_capacity(classifier.country_total_prefixes.len());
+    for entry in classifier.country_total_prefixes.iter() {
+        let total_count = entry.value().read().len() as u32;
+        let event_count = classifier
+            .country_anomalous_prefixes
+            .get(entry.key())
+            .map_or(0, |anomalies| {
+                let mut prefixes = anomalies.write();
+                prefixes.retain(|_, ts| *ts >= anom_cutoff);
+                prefixes.len() as u32
+            });
+        if total_count == 0 {
+            continue;
+        }
+        countries.push(livemap_proto::CountryInstabilityStats {
+            country_code: entry.key().clone(),
+            event_count,
+            total_count,
+            percentage: (event_count as f32 / total_count as f32 * 100.0).min(100.0),
+            ..Default::default()
+        });
+    }
+    countries.sort_by(|a, b| {
+        b.percentage
+            .total_cmp(&a.percentage)
+            .then_with(|| b.event_count.cmp(&a.event_count))
+            .then_with(|| a.country_code.cmp(&b.country_code))
+    });
+    countries
+}
+
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -2298,7 +2335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *s_mem_stats.top_upstream_transits.write() = top_transits;
             }
 
-            // 2. Top volatile countries (10m incident window against 24h active prefix baseline)
+            // 2. Country volatility (10m incident window against 24h active prefix baseline)
             if tick_count.is_multiple_of(20) {
                 let c_prune = c_mem_stats.clone();
                 let _ = tokio::task::spawn_blocking(move || {
@@ -2308,42 +2345,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .await;
             }
-            let mut volatile: Vec<livemap_proto::CountryInstabilityStats> = Vec::new();
-            for entry in c_mem_stats.country_anomalous_prefixes.iter() {
-                let country_code = entry.key().clone();
-                let anom_count = {
-                    let mut w = entry.value().write();
-                    w.retain(|_, ts| *ts >= anom_cutoff);
-                    w.len() as u32
-                };
-                if anom_count < 5 {
-                    continue;
-                }
-                let total_count =
-                    if let Some(tmap) = c_mem_stats.country_total_prefixes.get(&country_code) {
-                        tmap.read().len() as u32
-                    } else {
-                        0
-                    };
-                if total_count >= 50 {
-                    let pct = ((anom_count as f32 / total_count as f32) * 100.0).min(100.0);
-                    volatile.push(livemap_proto::CountryInstabilityStats {
-                        country_code,
-                        event_count: anom_count,
-                        percentage: pct,
-                        total_count,
-                        ..Default::default()
-                    });
-                }
-            }
-            volatile.sort_by(|a, b| {
-                b.percentage
-                    .partial_cmp(&a.percentage)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| b.event_count.cmp(&a.event_count))
-            });
-            volatile.truncate(40);
-            *s_mem_stats.top_volatile_countries.write() = volatile;
+            let volatility = country_volatility(&c_mem_stats, anom_cutoff);
+            *s_mem_stats.top_volatile_countries.write() = volatility;
         }
     });
 
@@ -3173,6 +3176,40 @@ mod stats_test;
 #[cfg(test)]
 mod alert_helper_tests {
     use super::*;
+
+    #[test]
+    fn country_volatility_includes_quiet_and_small_countries_beyond_the_top_40() {
+        let classifier = Classifier::new(64, None, None);
+        for code in (0..41)
+            .map(|i| i.to_string())
+            .chain(["DK".into(), "US".into()])
+        {
+            classifier.country_total_prefixes.insert(
+                code,
+                RwLock::new(HashMap::from([("a".into(), 100), ("b".into(), 100)])),
+            );
+        }
+        classifier.country_anomalous_prefixes.insert(
+            "DK".into(),
+            RwLock::new(HashMap::from([("a".into(), 99), ("b".into(), 100)])),
+        );
+        classifier
+            .country_total_prefixes
+            .insert("GB".into(), RwLock::default());
+
+        let rows = country_volatility(&classifier, 100);
+        assert_eq!(rows.len(), 43);
+        assert_eq!(rows[0].country_code, "DK");
+        assert_eq!(rows[0].event_count, 1);
+        assert_eq!(rows[0].total_count, 2);
+        assert_eq!(rows[0].percentage, 50.0);
+        assert!(rows[1..].iter().all(|c| c.percentage == 0.0));
+        assert!(
+            country_volatility(&classifier, 101)
+                .iter()
+                .all(|c| c.event_count == 0)
+        );
+    }
 
     #[test]
     fn routeviews_collectors_keep_separate_sessions() {

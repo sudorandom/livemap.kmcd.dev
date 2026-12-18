@@ -53,7 +53,7 @@ const IPV6_STOPS: ColorStop[] = [
   { t: 1.0, r: 118, g: 232, b: 255, a: 245 },
 ];
 
-// Country volatility (0%..8%+ anomalous prefixes): dark calm slate -> warm amber -> blazing crimson
+// Country volatility (0%..6%+ anomalous prefixes): dark calm slate -> warm amber -> blazing crimson
 const VOLATILITY_STOPS: ColorStop[] = [
   { t: 0.0, r: 42, g: 54, b: 72, a: 185 },
   { t: 0.12, r: 158, g: 108, b: 40, a: 215 },
@@ -75,6 +75,12 @@ function fillBaseLand(out: Uint8Array, r: number, g: number, b: number, a: numbe
     out[o + 2] = b;
     out[o + 3] = a;
   }
+}
+
+// The collector ranks all measured countries by percentage. Keep the original
+// sample minimums and shortlist for callouts, independent of the color layer.
+export function volatilityLeaders(countries: VolatileCountryItem[]): VolatileCountryItem[] {
+  return countries.filter((c) => c.eventCount >= 5 && c.totalCount >= 50).slice(0, 40);
 }
 
 export function buildChoroplethPalette(

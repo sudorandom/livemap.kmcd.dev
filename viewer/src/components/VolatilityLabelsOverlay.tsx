@@ -1,3 +1,4 @@
+import { volatilityLeaders } from '../engine/choropleth';
 import { COUNTRY_CENTROIDS } from '../engine/countryCentroids';
 import type { VolatileCountryItem } from '../grpc/liveMapClient';
 import type { CameraState } from '../renderer/mollweide';
@@ -29,7 +30,7 @@ export function VolatilityLabelsOverlay({
   if (!visible || volatileCountries.length === 0) return null;
 
   const byCode = new Map<string, VolatileCountryItem>();
-  for (const c of volatileCountries) {
+  for (const c of volatilityLeaders(volatileCountries)) {
     const code = c.countryCode.toUpperCase();
     if (!COUNTRY_CENTROIDS[code]) continue;
     if (c.percentage <= 0) continue;

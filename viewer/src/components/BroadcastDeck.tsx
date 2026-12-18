@@ -9,7 +9,7 @@ import {
   type RpkiSnapshot,
   type TelemetrySnapshot,
 } from '../grpc/liveMapClient';
-import { LENS_LEGEND, type MapLens } from '../engine/choropleth';
+import { LENS_LEGEND, volatilityLeaders, type MapLens } from '../engine/choropleth';
 import { formatOutageCause } from './CloudflareOutageOverlay';
 import { ShapeGlyph } from './ShapeGlyph';
 import { VulnerabilityTrend } from './VulnerabilityTrend';
@@ -921,16 +921,6 @@ function spliceGrownPages(
   return items;
 }
 
-function isSignificantCountryVolatility(c: {
-  eventCount: number;
-  percentage: number;
-}): boolean {
-  return (
-    (c.eventCount >= 15 && c.percentage >= 2.0) ||
-    (c.eventCount >= 100 && c.percentage >= 1.0)
-  );
-}
-
 function hasRpkiData(rpki: RpkiSnapshot): boolean {
   return (
     rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n ||
@@ -995,11 +985,11 @@ export function BroadcastDeck({
     (connectionState === 'demo' || (connectionState !== 'connecting' && hasStateData));
   const hasDisruptions = disruptionPageCount > 0;
   const hasWarnings = warningPageCount > 0;
-  const significantCountries = useMemo(
-    () => volatileCountries.filter(isSignificantCountryVolatility),
+  const hasCountries = volatileCountries.length > 0;
+  const topCountries = useMemo(
+    () => volatilityLeaders(volatileCountries).slice(0, 4),
     [volatileCountries],
   );
-  const hasCountries = significantCountries.length > 0;
   const hasRpki = hasRpkiData(rpki);
   const topIpv6Countries = useMemo(() => {
     return countryNetworkStats
@@ -1627,8 +1617,6 @@ export function BroadcastDeck({
   const leftStateRows = rows.filter((r) => LEFT_STATE_TYPES.has(r.type));
   const rightStateRows = rows.filter((r) => !LEFT_STATE_TYPES.has(r.type));
 
-  // Always fill all 4 slots with the top volatile countries once the slide is shown
-  const topCountries = volatileCountries.slice(0, 4);
   const maxCountryPct = Math.max(0.05, ...topCountries.map((c) => c.percentage));
 
   const hasV4Rpki = rpki.validIpv4 + rpki.invalidIpv4 + rpki.notFoundIpv4 > 0n;
@@ -2012,7 +2000,15 @@ export function BroadcastDeck({
                 </div>
               ))}
 
-            {displayedSlide === 'countries' && (
+            {displayedSlide === 'countries' && topCountries.length === 0 && (
+              <p className="text-center text-deck-emphasis text-[#c2d6ea]">
+                {hasCountries
+                  ? `Countries with anomalous prefixes in the last 10 minutes · ${volatileCountries.filter((c) => c.eventCount > 0).length} of ${volatileCountries.length}`
+                  : 'Waiting for regional routing data.'}
+              </p>
+            )}
+
+            {displayedSlide === 'countries' && topCountries.length > 0 && (
               <div className="grid grid-cols-2 gap-x-[1.6rem] gap-y-[0.65rem] items-center h-full content-center">
                 {topCountries.map((c) => {
                   const pct = Math.max(0, Math.min(100, c.percentage));

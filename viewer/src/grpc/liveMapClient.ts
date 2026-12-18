@@ -94,6 +94,7 @@ export interface MaxPrependInfo {
 }
 
 export interface VolatileCountryItem {
+  totalCount: number;
   countryCode: string;
   eventCount: number;
   percentage: number;
@@ -428,6 +429,7 @@ export function mapSummaryResponse(
     topFlappiestAsn: topAsn,
     flappiestChangedAtMs,
     volatileCountries: resp.topVolatileCountries.map((c) => ({
+      totalCount: c.totalCount,
       countryCode: c.countryCode,
       eventCount: c.eventCount,
       percentage: c.percentage,
