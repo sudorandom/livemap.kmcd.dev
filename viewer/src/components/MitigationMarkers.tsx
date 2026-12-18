@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { placeCardRow } from '../engine/cardRows';
+import { cardLeaderPoints } from '../engine/cardRows';
+import { placeMitigations } from '../engine/mitigationLayout';
 import { geoToViewportPercent } from '../engine/countryCentroids';
 import type { MitigationMarker } from '../gen/livemap/v1/livemap_pb';
 import type { CameraState } from '../renderer/mollweide';
@@ -139,7 +140,6 @@ function CompactMarkers({ items, camera, mapScale, aspect, alerts, connections }
   );
 }
 
-const CARDS_PER_PAGE = 6;
 const CARD_HEIGHT = 5.05;
 
 function prefixPreview(item: MitigationMarker) {
@@ -149,43 +149,14 @@ function prefixPreview(item: MitigationMarker) {
 }
 
 function PanelMarkers({ items, camera, mapScale, aspect }: PanelProps) {
-  // The collector sorts by distinct prefix count. Page the cards independently
-  // of the five-minute breakdown, which always covers the entire map.
-  const [page, setPage] = useState(0);
-  const pages = Math.ceil(items.length / CARDS_PER_PAGE);
-  useEffect(() => {
-    if (pages <= 1) return;
-    const timer = window.setInterval(() => setPage((n) => n + 1), 4000);
-    return () => window.clearInterval(timer);
-  }, [pages > 1]);
-  const start = (page % pages) * CARDS_PER_PAGE;
-  const size = Math.min(1, (16 / 9) / aspect);
   const anchors = items.map((item) => {
     const point = item.geo && geoToViewportPercent(item.geo.lat, item.geo.lon, camera, mapScale, aspect);
     return { item, hasLocation: !!point, xPct: point?.xPct ?? 0, yPct: point?.yPct ?? 0 };
   });
 
-  // Keep the northernmost points near the top and sort each row west to east.
-  const selected = anchors.slice(start, start + CARDS_PER_PAGE);
-  const located = selected.filter((m) => m.hasLocation)
-    .sort((a, b) => a.yPct - b.yPct || a.item.asn - b.item.asn);
-  const missing = selected.filter((m) => !m.hasLocation);
-  const north = located.filter((m) => m.yPct < 38).length;
-  const topCount = Math.min(3, Math.max(north, selected.length - 5));
-  const ordered = [...located, ...missing];
-  const row = (start: number, end: number) => ordered.slice(start, end)
-    .sort((a, b) => Number(b.hasLocation) - Number(a.hasLocation) || a.xPct - b.xPct);
-  const height = selected.some(({ item }) => item.recentPrefixes?.length) ? CARD_HEIGHT : 3.1;
-  const halfHeight = height * size * aspect / 2;
-  const dimensions = { width: 17 * size, gap: 1, halfHeight };
-  const cards = [
-    ...placeCardRow(row(0, topCount), {
-      ...dimensions, left: 24.5, right: 78, centerY: 1.4 + halfHeight, anchorEdge: 'bottom',
-    }),
-    ...placeCardRow(row(topCount, ordered.length), {
-      ...dimensions, left: 1.1, right: 98.9, centerY: 82.1 - halfHeight, anchorEdge: 'top',
-    }),
-  ];
+  const height = items.some((item) => item.recentPrefixes?.length) ? CARD_HEIGHT : 3.1;
+  const { size, cards, overflow } = placeMitigations(anchors, aspect, height);
+  const located = cards.map(({ marker }) => marker).filter((m) => m.hasLocation);
 
   // Multiple networks at one location share the same pin. Keep nearby but
   // distinct points at their true positions, using dots when shields would overlap.
@@ -195,13 +166,14 @@ function PanelMarkers({ items, camera, mapScale, aspect }: PanelProps) {
   return (
     <>
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full" aria-hidden="true">
-        {anchors.map(({ item, hasLocation, xPct, yPct }, i) => hasLocation && (i < start || i >= start + CARDS_PER_PAGE) && (
+        {overflow.map(({ item, hasLocation, xPct, yPct }) => hasLocation && (
           <ellipse key={item.asn} cx={xPct} cy={yPct} rx={0.16 * size} ry={0.16 * size * aspect}
             fill="#d296ff" fillOpacity="0.65" />
         ))}
-        {cards.map(({ marker, anchorX, anchorY, elbowX, elbowY }) => {
+        {cards.map((card) => {
+          const { marker } = card;
           if (!marker.hasLocation) return null;
-          const points = `${marker.xPct},${marker.yPct} ${elbowX},${elbowY} ${anchorX},${anchorY}`;
+          const points = cardLeaderPoints(card, aspect);
           return (
             <g key={marker.item.asn} fill="none" strokeLinejoin="round">
               <polyline points={points} stroke="#080412" strokeWidth="max(3.5px, 0.18vw)" vectorEffect="non-scaling-stroke" />
@@ -227,7 +199,13 @@ function PanelMarkers({ items, camera, mapScale, aspect }: PanelProps) {
           </div>
         );
       })}
-      {cards.map(({ marker, cardLeft, cardCenterY, cardWidth, anchorEdge, anchorDotXPct }) => {
+      {overflow.length > 0 && (
+        <div className="absolute left-[1.1%] top-[6.6%] text-[0.85rem] font-semibold text-[#dfafff]">
+          Showing {cards.length} of {items.length} ASNs by prefix count
+        </div>
+      )}
+      {cards.map(({ marker, cardLeft, cardCenterY, anchorEdge }) => {
+        const side = anchorEdge === 'left' || anchorEdge === 'right';
         const { item, hasLocation } = marker;
         const asn = `AS${item.asn}`;
         const name = item.asName && item.asName !== asn ? item.asName : '';
@@ -243,11 +221,11 @@ function PanelMarkers({ items, camera, mapScale, aspect }: PanelProps) {
             role="img"
             aria-label={[`${asn}${name && ' · ' + name}`, 'DDoS Mitigation', summary, status, ...details].filter(Boolean).join(', ')}
             className="absolute -translate-y-1/2 flex flex-col rounded-[0.35em] border border-[#d296ff]/65 bg-[#100a20]/95 px-[0.65em] pt-[0.32em] leading-tight shadow-lg"
-            style={{ left: `${cardLeft}%`, top: `${cardCenterY}%`, fontSize: `${size}vw`, width: `${cardWidth}%`, height: `${height}em` }}
+            style={{ left: `${cardLeft}%`, top: `${cardCenterY}%`, fontSize: `${size}vw`, width: '17em', height: `${height}em` }}
           >
             {hasLocation && (
-              <span className="absolute -translate-x-1/2 size-[0.45em] rounded-full border border-white bg-[#d296ff] shadow-[0_0_8px_#ad56ff]"
-                style={{ [anchorEdge]: '-0.225em', left: `${anchorDotXPct}%` }} />
+              <span className="absolute size-[0.45em] rounded-full border border-white bg-[#d296ff] shadow-[0_0_8px_#ad56ff]"
+                style={{ [anchorEdge]: '-0.225em', [side ? 'top' : 'left']: 'calc(50% - 0.225em)' }} />
             )}
             <div className="flex items-baseline justify-between gap-[0.4em]">
               <span className="font-display font-bold text-white truncate">{name || asn}</span>

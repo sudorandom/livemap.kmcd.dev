@@ -1,7 +1,35 @@
-interface MapPoint {
+export interface MapPoint {
   hasLocation: boolean;
   xPct: number;
   yPct: number;
+}
+
+export type CardEdge = 'top' | 'bottom' | 'left' | 'right';
+
+// Keep short, straight ends at the pin and card with a diagonal between them.
+// The same geometry works on side cards by exchanging the two axes.
+export function cardLeaderPoints(
+  { marker, anchorX, anchorY, anchorEdge, channel }: {
+    marker: MapPoint; anchorX: number; anchorY: number; anchorEdge: CardEdge;
+    channel?: { x: number; y: number };
+  },
+  aspect: number,
+) {
+  const { xPct: x, yPct: y } = marker;
+  const side = anchorEdge === 'left' || anchorEdge === 'right';
+  if (channel) {
+    const end = side ? `${channel.x},${anchorY}` : `${anchorX},${channel.y}`;
+    return `${x},${y} ${channel.x},${channel.y} ${end} ${anchorX},${anchorY}`;
+  }
+  const dx = anchorX - x;
+  const dy = anchorY - y;
+  const step = side
+    ? Math.sign(dx) * Math.min(Math.abs(dx) * 0.22, 1.6)
+    : Math.sign(dy) * Math.min(Math.abs(dy) * 0.22, 1.6 * aspect);
+  const mid = side
+    ? `${x + step},${y} ${anchorX - step},${anchorY}`
+    : `${x},${y + step} ${anchorX},${anchorY - step}`;
+  return `${x},${y} ${mid} ${anchorX},${anchorY}`;
 }
 
 /**
@@ -74,19 +102,15 @@ export function placeCardRow<T extends MapPoint>(items: T[], row: CardRow) {
   if (!items.length) return [];
   const { left, right, width, gap, centerY, halfHeight, anchorEdge } = row;
   const { xs, cardW } = solveHorizontalRow(items, left, right, width, gap);
-  const above = anchorEdge === 'bottom';
-  const anchorY = centerY + (above ? halfHeight : -halfHeight);
+  const anchorY = centerY + (anchorEdge === 'bottom' ? halfHeight : -halfHeight);
   return items.map((marker, i) => {
     const cardLeft = xs[i] - cardW / 2;
     const anchorX = marker.hasLocation
-      ? Math.max(cardLeft + 2, Math.min(cardLeft + cardW - 2, marker.xPct))
+      ? Math.max(cardLeft + 2, Math.min(cardLeft + cardW - 2, (marker.xPct + xs[i]) / 2))
       : xs[i];
-    const elbowY = above
-      ? Math.max(anchorY + 0.4, Math.min(marker.yPct - 1.4, anchorY + 2.4))
-      : Math.max(marker.yPct + 1.5, anchorY - 2.4);
     return {
       marker, anchorEdge, cardLeft, cardCenterY: centerY, cardWidth: cardW,
-      anchorX, anchorY, elbowX: anchorX, elbowY,
+      anchorX, anchorY,
       anchorDotXPct: ((anchorX - cardLeft) / cardW) * 100,
     };
   });

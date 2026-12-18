@@ -1,4 +1,4 @@
-import { placeCardRow } from '../engine/cardRows';
+import { cardLeaderPoints, placeCardRow } from '../engine/cardRows';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Classification, RPKIStatus, type MitigationMarker } from '../gen/livemap/v1/livemap_pb';
 import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
@@ -901,12 +901,13 @@ export function CloudflareOutageOverlay({
           aria-hidden="true"
         >
           {outskirtCards
-            ? outskirtPlacements.map(({ marker: m, anchorX, anchorY, elbowX, elbowY }) => {
+            ? outskirtPlacements.map((placement) => {
+                const m = placement.marker;
                 const state = phaseById.get(m.id);
                 if (!m.hasLocation || !state?.showConnection) return null;
                 const isAlert = m.severity === 'alert';
                 const stroke = isAlert ? 'rgba(255, 68, 76, 0.72)' : 'rgba(255, 174, 72, 0.68)';
-                const points = `${m.xPct},${m.yPct} ${elbowX},${elbowY} ${anchorX},${anchorY}`;
+                const points = cardLeaderPoints(placement, aspect);
                 return (
                   <g
                     key={`outskirt-leader-${m.id}`}

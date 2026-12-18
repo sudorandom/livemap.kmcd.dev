@@ -139,29 +139,85 @@ test('one tagged prefix can occupy a whole bar, with other buckets at zero', () 
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
-test('a busy map connects only the current page and shares a pin for co-located networks', () => {
+const { placeMitigations } = await vite.ssrLoadModule('/src/engine/mitigationLayout.ts');
+
+function layout(count, yPct = 43.5, aspect = view.aspect) {
+  const anchors = Array.from({ length: count }, (_, i) => ({
+    item: { asn: 1000 + i }, xPct: 50, yPct, hasLocation: true,
+  }));
+  return placeMitigations(anchors, aspect, 5.05);
+}
+
+test('geography selects either horizontal row before using the Pacific margins', () => {
+  assert.equal(layout(1, 23).cards[0].anchorEdge, 'bottom');
+  assert.equal(layout(1, 60).cards[0].anchorEdge, 'top');
+  const eight = layout(8).cards;
+  assert.equal(eight.filter(c => c.anchorEdge === 'top').length, 5);
+  assert.equal(eight.filter(c => c.anchorEdge === 'bottom').length, 3);
+  assert.equal(layout(12).cards.filter(c => c.zone === 'side').length, 4);
+  assert.equal(layout(25).cards.filter(c => c.zone === 'pacific').length, 2);
+});
+
+test('cards leave room for the HUD, the deck and one another at every density', () => {
+  for (const aspect of [4 / 3, 16 / 9, 21 / 9]) {
+    for (const count of [1, 5, 8, 12, 20, 21, 25, 50]) {
+      const { cards, size, overflow } = layout(count, 43.5, aspect);
+      assert.equal(cards.length + overflow.length, count);
+      const width = 17 * size;
+      const height = 5.05 * aspect * size;
+      for (const [i, card] of cards.entries()) {
+        assert.ok(card.cardLeft >= 1 && card.cardLeft + width <= 99);
+        assert.ok(card.cardCenterY - height / 2 >= 1 && card.cardCenterY + height / 2 < 82.2);
+        if (card.cardCenterY - height / 2 < 10) {
+          assert.ok(card.cardLeft >= 24.5 && card.cardLeft + width <= 78);
+        }
+        assert.ok(cards.slice(i + 1).every(other =>
+          Math.abs(card.cardLeft - other.cardLeft) >= width ||
+          Math.abs(card.cardCenterY - other.cardCenterY) >= height));
+      }
+    }
+  }
+});
+
+test('a busy map connects all 20 cards to one shared pin with two bends per line', () => {
   const items = Array.from({ length: 20 }, (_, i) => ({ ...marker, recentPrefixes, asn: 1000 + i }));
   const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
-  assert.equal(html.match(/role="img"/g)?.length, 6);
-  assert.equal(html.match(/<ellipse /g)?.length, 14);
+  assert.equal(html.match(/role="img"/g)?.length, 20);
+  assert.doesNotMatch(html, /<ellipse |Showing /);
   assert.equal(html.match(/viewBox="0 0 24 24"/g)?.length, 1);
-  assert.doesNotMatch(html, /AS1006|AS1019/);
   const leaders = [...html.matchAll(/<polyline points="([^"]+)" stroke="#d296ff"/g)];
-  assert.equal(leaders.length, 6);
+  assert.equal(leaders.length, 20);
   const ends = new Set();
   for (const [, points] of leaders) {
-    const [pin, , end] = points.split(' ');
-    const [x, y] = pin.split(',').map(Number);
+    const path = points.split(' ');
+    assert.equal(new Set(path).size, 4);
+    const [x, y] = path[0].split(',').map(Number);
     assert.ok(Math.abs(x - 61.25) < 1e-6 && Math.abs(y - 43.5) < 1e-6);
-    ends.add(end);
+    ends.add(path.at(-1));
   }
-  assert.equal(ends.size, 6);
-  const positions = [...html.matchAll(/role="img"[^>]+style="left:([^%]+)%;top:([^%]+)%/g)];
-  assert.equal(positions.length, 6);
-  for (const [i, [, x, y]] of positions.entries()) {
-    assert.ok(+y < 8 || (+y > 75 && +y < 81));
-    assert.ok(+x >= 1 && +x + 17 <= 99);
-    assert.ok(positions.slice(i + 1).every(([, x2, y2]) => y !== y2 || Math.abs(+x - +x2) >= 17));
+  assert.equal(ends.size, 20);
+});
+
+test('overflow uses prefix rank, shows the count and keeps dots for unlabelled networks', () => {
+  const items = Array.from({ length: 30 }, (_, i) => ({ ...marker, recentPrefixes, asn: 1000 + i }));
+  const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
+  assert.match(html, /Showing 25 of 30 ASNs by prefix count/);
+  assert.match(html, /AS1024/);
+  assert.doesNotMatch(html, /AS1025/);
+  assert.equal(html.match(/<ellipse /g)?.length, 5);
+});
+
+test('live and full-frame alert cards share two-bend connectors', () => {
+  for (const fullFrame of [false, true]) {
+    const html = renderToStaticMarkup(createElement(CloudflareOutageOverlay, {
+      ...view, fullFrame, outages: [], outskirtCards: true, showAllAlerts: true,
+      anomalies: [{ id: 'bgp', lat: 20, lon: -30, shortLabel: 'Test alert', classification: 2,
+        impactLine: '256 IPv4', typeLabel: 'Outage' }],
+    }));
+    const strokes = [...html.matchAll(/<polyline points="([^"]+)"/g)];
+    assert.equal(strokes.length, 2);
+    assert.equal(strokes[0][1], strokes[1][1]);
+    assert.equal(new Set(strokes[0][1].split(' ')).size, 4);
   }
 });
 
