@@ -210,9 +210,18 @@ impl MitigationWindow {
             true
         });
         let mut countries: Vec<_> = countries.into_values().collect();
+        // Each occurrence represents a distinct prefix for this ASN in this
+        // country. Rank by local prefix count, using ASN to break ties.
+        let mut ranked = Vec::new();
         for country in &mut countries {
             country.asns.sort_unstable();
-            country.asns.dedup();
+            ranked.clear();
+            for group in country.asns.chunk_by(|a, b| a == b) {
+                ranked.push((Reverse(group.len()), group[0]));
+            }
+            ranked.sort_unstable();
+            country.asns.clear();
+            country.asns.extend(ranked.iter().map(|&(_, asn)| asn));
         }
         countries.sort_unstable_by(|a, b| {
             (b.single_ips + b.address_blocks)
@@ -238,6 +247,33 @@ mod tests {
             location,
             country: None,
         }
+    }
+
+    #[test]
+    fn country_networks_rank_by_local_prefix_count() {
+        let mut window = MitigationWindow::default();
+        for (asn, last, code) in [
+            (1, 1, *b"DK"),
+            (2, 1, *b"DK"),
+            (2, 2, *b"DK"),
+            (3, 3, *b"DK"),
+            (1, 4, *b"DE"),
+            (1, 5, *b"DE"),
+        ] {
+            window.record(
+                asn,
+                "",
+                format!("192.0.2.{last}/32").parse().unwrap(),
+                MitigationSignal {
+                    country: Some(code),
+                    ..standard(None)
+                },
+                100,
+                100,
+            );
+        }
+        let snapshot = window.snapshot(100);
+        assert_eq!(snapshot.countries[0].asns, [2, 1, 3]);
     }
 
     #[test]

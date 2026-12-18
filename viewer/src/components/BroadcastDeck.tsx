@@ -945,11 +945,6 @@ export function BroadcastDeck({
     nowMs - flappiestChangedAtMs < 3000;
 
   const flappiestLeader = flappiestNetworks[0];
-  const flappiestLeaderStreak =
-    flappiestLeader && flappiestLeader.leaderSince > 0n
-      ? formatDurationSinceUnix(flappiestLeader.leaderSince, nowMs)
-      : '';
-
   const maxRate = Math.max(1, ...rows.map((r) => r.rate));
   const leftStateRows = rows.filter((r) => LEFT_STATE_TYPES.has(r.type));
   const rightStateRows = rows.filter((r) => !LEFT_STATE_TYPES.has(r.type));
@@ -1122,7 +1117,9 @@ export function BroadcastDeck({
                     {' · '}last 5 min
                   </span>
                 )}
-                {meta.explainer}
+                {displayedSlide === 'flappiest' && telemetry.flappingCountries.length > 0
+                  ? 'Routes flap when they repeatedly disappear and return. The map uses the country of each network’s most unstable prefix.'
+                  : meta.explainer}
                 {displayedSlide === 'vulnerabilities' && catalog?.refreshFailed && catalog.updatedAt > 0n && (
                   <span className="text-[#ffca7a]"> · Cached</span>
                 )}
@@ -1194,150 +1191,60 @@ export function BroadcastDeck({
                     ? 'No confirmed flaps in the last five minutes.'
                     : 'Networks enter the ranking after five confirmed flaps in 24 hours.'}
                 </p>
-              ) : isFlappyAnimating ? (
-                <div className="h-full flex items-center justify-center gap-[0.85rem]">
-                  <img
-                    src="/assets/flappy.png"
-                    alt="New flappiest network leader"
-                    className="w-[3.2rem] h-auto animate-flappy-hop drop-shadow-[0_0_12px_rgba(255,160,51,0.5)]"
-                  />
-                  <span className="font-mono-num text-deck-emphasis font-bold text-[#ffca7a] tracking-[0.06em]">
-                    NEW #1 FLAPPIEST NETWORK · AS{flappiestLeader.asn}
-                  </span>
-                </div>
               ) : (
-                <div className="grid grid-cols-[0.96fr_1.04fr] gap-x-[1.35rem] items-center h-full">
-                  {(() => {
-                    const leaderFlappingFor = formatDurationSinceUnix(
-                      flappiestLeader.flappingSince,
-                      nowMs,
-                    );
-                    const hasRunnersUp = flappiestNetworks.length > 1;
-                    const leaderHasName =
-                      Boolean(flappiestLeader.networkName) &&
-                      flappiestLeader.networkName !== `AS${flappiestLeader.asn}`;
-                    const leaderTitle = leaderHasName
-                      ? flappiestLeader.networkName
-                      : `AS${flappiestLeader.asn}`;
-                    return (
-                      <div
-                        className={`flex flex-col justify-center gap-[0.22rem] min-w-0 ${
-                          hasRunnersUp ? 'border-r border-[#93c5fd]/14 pr-[1.35rem]' : ''
-                        }`}
-                      >
-                        <div className="flex items-start gap-[0.44rem] min-w-0">
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="currentColor"
-                            aria-hidden="true"
-                            className="w-[1.04rem] h-[1.04rem] mt-[0.08rem] text-[#ffc56b] shrink-0 drop-shadow-[0_0_6px_rgba(255,197,107,0.45)]"
-                          >
-                            <path d="M3 18h18v2H3v-2zm0-2L1.5 6.5 7.5 11 12 4l4.5 7 6-4.5L21 16H3z" />
-                          </svg>
-                          <div className="text-deck-title leading-[1.18] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
-                            {leaderTitle}
-                            {leaderHasName && (
-                              <span className="font-mono-num text-deck-value font-semibold text-[#8ea8c4] ml-[0.42rem] whitespace-nowrap">
-                                AS{flappiestLeader.asn}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-[0.6rem] gap-y-[0.1rem] min-w-0">
-                          {flappiestLeader.prefix ? (
-                            <span
-                              className={`font-mono-num leading-[1.2] text-[#b4c9df] break-all ${
-                                flappiestLeader.prefix.length > 26
-                                  ? 'text-deck-detail'
-                                  : 'text-deck-value'
-                              }`}
-                            >
-                              {flappiestLeader.prefix}
-                            </span>
-                          ) : (
-                            <span />
-                          )}
-                          <span className="font-mono-num text-deck-body font-semibold text-[#ffc56b] shrink-0">
-                            {formatShortNumber(Math.round(flappiestLeader.eventRate * 300))} in 5m
-                            {' · '}{formatShortNumber(flappiestLeader.flapCount)} in 24h
-                          </span>
-                        </div>
-                        {(flappiestLeaderStreak || leaderFlappingFor) && (
-                          <div className="flex flex-wrap items-baseline gap-x-[0.55rem] gap-y-[0.06rem] font-mono-num text-deck-value text-[#8ea8c4] mt-[0.04rem]">
-                            {flappiestLeaderStreak && (
-                              <span>
-                                Ranked #1 for{' '}
-                                <span className="text-[#ffc56b] font-semibold">
-                                  {flappiestLeaderStreak}
-                                </span>
-                              </span>
-                            )}
-                            {flappiestLeaderStreak && leaderFlappingFor && (
-                              <span className="text-[#5e7a96]">·</span>
-                            )}
-                            {leaderFlappingFor && (
-                              <span>
-                                flapping{' '}
-                                <span className="text-[#d5e5f5] font-semibold">
-                                  {leaderFlappingFor}
-                                </span>
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  <div className="flex flex-col justify-center gap-[0.3rem] min-w-0">
-                    {flappiestNetworks.slice(1, 3).map((net, idx) => {
-                      const flappingFor = formatDurationSinceUnix(net.flappingSince, nowMs);
-                      const hasName =
-                        Boolean(net.networkName) && net.networkName !== `AS${net.asn}`;
-                      const title = hasName ? net.networkName : `AS${net.asn}`;
+                <table className="w-full table-fixed text-right leading-none" aria-label="Networks ranked by flaps in the last five minutes">
+                  <colgroup>
+                    <col className="w-[1.65rem]" />
+                    <col />
+                    <col className="w-[7.2rem]" />
+                    <col className="w-[7.2rem]" />
+                    <col className="w-[7.6rem]" />
+                  </colgroup>
+                  <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.03em]">
+                    <tr className="h-[1.14rem]">
+                      <th scope="col" className="text-left">#</th>
+                      <th scope="col" className="text-left">Network</th>
+                      <th scope="col" className="text-[#ffca7a]" aria-sort="descending">Flaps · 5 min</th>
+                      <th scope="col">Flaps · 24 h</th>
+                      <th scope="col">Flapping for</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {flappiestNetworks.slice(0, 3).map((net, idx) => {
+                      const asn = `AS${net.asn}`;
+                      const hasName = net.networkName && net.networkName !== asn;
                       return (
-                        <div
-                          key={`${net.asn}-${net.prefix}-${idx + 1}`}
-                          className="flex flex-col gap-[0.12rem] min-w-0"
-                        >
-                          <div className="flex items-start justify-between gap-[0.55rem] min-w-0">
-                            <div className="flex items-baseline gap-[0.35rem] min-w-0">
-                              <span className="font-mono-num text-deck-body font-bold text-[#8ea8c4] shrink-0">
-                                {idx + 2}.
-                              </span>
-                              <div className="text-deck-body leading-[1.12] font-bold text-[#f4f8fd] line-clamp-2 break-words min-w-0">
-                                {title}
-                                {hasName && (
-                                  <span className="font-mono-num text-deck-detail font-semibold text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
-                                    AS{net.asn}
-                                  </span>
-                                )}
-                              </div>
+                        <tr key={net.asn} className="h-[2.1rem] border-t hud-divider">
+                          <td className={`text-left font-mono-num text-deck-value font-bold ${idx === 0 ? 'text-[#ffca7a]' : 'text-[#8ea8c4]'}`}>
+                            {idx === 0 && isFlappyAnimating ? (
+                              <img src="/assets/flappy.png" alt="New leader" className="w-[1.25rem] animate-flappy-hop" />
+                            ) : idx + 1}
+                          </td>
+                          <th scope="row" className="text-left">
+                            <div className="flex items-baseline gap-[0.45rem] text-deck-body text-[#f4f8fd]">
+                              <span className="truncate">{hasName ? net.networkName : asn}</span>
+                              {hasName && <span className="font-mono-num text-deck-detail text-[#9eb6cf] shrink-0">{asn}</span>}
                             </div>
-                            <span className="font-mono-num text-deck-value font-semibold text-[#ffc56b] shrink-0 leading-[1.2]">
-                              {formatShortNumber(Math.round(net.eventRate * 300))}/5m
-                              {' · '}{formatShortNumber(net.flapCount)}/24h
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-baseline justify-between gap-x-[0.5rem] gap-y-[0.06rem] pl-[1.15rem] min-w-0">
-                            <span
-                              className={`font-mono-num text-[#b4c9df] break-all leading-[1.2] ${
-                                net.prefix.length > 24 ? 'text-deck-detail' : 'text-deck-value'
-                              }`}
-                            >
-                              {net.prefix || `AS${net.asn}`}
-                            </span>
-                            {flappingFor && (
-                              <span className="font-mono-num text-deck-detail leading-tight text-[#8ea8c4] shrink-0">
-                                flapping {flappingFor}
-                              </span>
+                            {net.prefix && (
+                              <div className="mt-[0.08rem] font-mono-num text-deck-label font-medium text-[#a5bdd6] truncate">
+                                {net.prefix}
+                              </div>
                             )}
-                          </div>
-                        </div>
+                          </th>
+                          <td className="font-mono-num text-deck-emphasis font-bold text-[#ffca7a]">
+                            {Math.round(net.eventRate * 300).toLocaleString('en-US')}
+                          </td>
+                          <td className="font-mono-num text-deck-body text-[#e2eefb]">
+                            {net.flapCount.toLocaleString('en-US')}
+                          </td>
+                          <td className="font-mono-num text-deck-value text-[#bed1e5]">
+                            {formatDurationSinceUnix(net.flappingSince, nowMs) || '—'}
+                          </td>
+                        </tr>
                       );
                     })}
-                  </div>
-                </div>
+                  </tbody>
+                </table>
               ))}
 
             {displayedSlide === 'countries' && topCountries.length === 0 && (

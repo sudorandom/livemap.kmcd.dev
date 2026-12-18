@@ -8,6 +8,7 @@ import {
   type Alert,
   type CloudflareOutage,
   type FlappiestNetworkStats,
+  type FlappingCountry,
   type GetRecentVulnerabilitiesResponse,
   type GetSummaryResponse,
   type MitigationBreakdown,
@@ -170,6 +171,7 @@ export interface TelemetrySnapshot {
   rows: ClassificationSummaryRow[];
   rpki: RpkiSnapshot;
   flappiestNetworks: FlappiestNetworkStats[];
+  flappingCountries: FlappingCountry[];
   flappingNetworkCount: number | undefined;
   flappiestChangedAtMs: number;
   topFlappiestAsn: number;
@@ -233,6 +235,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
       notFoundIpv6: 0n,
     },
     flappiestNetworks: [],
+    flappingCountries: [],
     flappingNetworkCount: undefined,
     flappiestChangedAtMs: 0,
     topFlappiestAsn: 0,
@@ -439,6 +442,7 @@ export function mapSummaryResponse(
       notFoundIpv6: resp.rpkiNotFoundIpv6,
     },
     flappiestNetworks: flappiest,
+    flappingCountries: resp.flappingCountries,
     flappingNetworkCount: resp.flappingNetworkCount,
     topFlappiestAsn: topAsn,
     flappiestChangedAtMs,

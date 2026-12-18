@@ -41,7 +41,7 @@ function perimeter(points: MapPoint[], aspect: number, size: number, height: num
       anchorX: 100 - margin - width, anchorY: y, anchorEdge: 'left' });
   }
 
-  // A location near the edge of the projection needs space for its shield.
+  // A location near the edge of the projection needs space for its pin.
   const clear = (slot: Slot) => !points.some((p) => p.hasLocation &&
     Math.abs(p.xPct - slot.cardLeft - width / 2) < width / 2 + size &&
     Math.abs(p.yPct - slot.cardCenterY) < h / 2 + size * aspect);
@@ -60,7 +60,7 @@ function perimeter(points: MapPoint[], aspect: number, size: number, height: num
   return { slots: available.concat(pacific), pacific, width, h, size };
 }
 
-export function placeMitigations<T extends MapPoint & { id: string }>(
+export function placeMitigations<T extends MapPoint & { id: string; height?: number }>(
   points: T[], aspect: number, height: number,
 ) {
   const scale = Math.min(1, (16 / 9) / aspect);
@@ -71,7 +71,7 @@ export function placeMitigations<T extends MapPoint & { id: string }>(
   }
   const { slots, size, width, h, pacific } = layout;
 
-  // Prefix rank decides who gets a card. Stable IDs preserve placement
+  // Input order decides who gets a card. Stable IDs preserve placement
   // when a telemetry refresh only changes the ranking.
   const selected = points.slice(0, slots.length).sort((a, b) =>
     Number(b.hasLocation) - Number(a.hasLocation) || a.id.localeCompare(b.id));
@@ -103,8 +103,14 @@ export function placeMitigations<T extends MapPoint & { id: string }>(
   const west = occupied.some((s) => s.zone === 'side' && s.anchorEdge === 'right' && s.anchorY > 50);
   const east = occupied.filter((s) => s.zone === 'side' && s.anchorEdge === 'left');
   const pacificTop = Math.min(...pacific.map((s) => s.cardCenterY - h / 2));
-  const cards = occupied.map((slot, i) => {
+  const cards = occupied.map((reserved, i) => {
     const marker = selected[i];
+    // Slots reserve the largest card. Keep the outside edges aligned and
+    // attach the leader to this card's own inside edge.
+    const cardHeight = (marker.height ?? height) * size * aspect;
+    const shift = reserved.anchorEdge === 'top' ? h - cardHeight
+      : reserved.anchorEdge === 'bottom' ? cardHeight - h : 0;
+    const slot = { ...reserved, anchorY: reserved.anchorY + shift, cardCenterY: reserved.cardCenterY + shift / 2 };
     const { anchorX, anchorY, anchorEdge } = slot;
     const side = anchorEdge === 'left' || anchorEdge === 'right';
     // Pins in the Pacific can sit directly above or below a side card.
@@ -112,7 +118,7 @@ export function placeMitigations<T extends MapPoint & { id: string }>(
       const above = marker.yPct < anchorY;
       const edge: CardEdge = above ? 'top' : 'bottom';
       return { marker, ...slot, channel: undefined, anchorEdge: edge,
-        anchorX: slot.cardLeft + width / 2, anchorY: anchorY + (above ? -h : h) / 2 };
+        anchorX: slot.cardLeft + width / 2, anchorY: anchorY + (above ? -cardHeight : cardHeight) / 2 };
     }
 
     // Route corner connections through the gaps between neighboring cards.
@@ -122,9 +128,9 @@ export function placeMitigations<T extends MapPoint & { id: string }>(
       const right = 100 - margin - width;
       if (anchorX < left) {
         const inset = anchorX < margin + width ? 0.85 : 0.4;
-        channel = { x: left + inset, y: anchorY - inset };
+        channel = { x: left + inset, y: reserved.anchorY - inset };
       } else if (anchorX > right && east.some((s) => s.anchorY > Math.max(50, marker.yPct))) {
-        channel = { x: right - 2.2, y: anchorY - 0.7 };
+        channel = { x: right - 2.2, y: reserved.anchorY - 0.7 };
       }
     } else if (slot.zone === 'side' && anchorEdge === 'right' && anchorY > pacificTop) {
       const inset = 0.4 + (anchorY - pacificTop) / h * 0.22;

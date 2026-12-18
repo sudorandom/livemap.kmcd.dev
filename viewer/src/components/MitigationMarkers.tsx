@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { placeMitigations } from '../engine/mitigationLayout';
+import { countryCardLayout, MapCallouts, NetworkRows } from './MapCallouts';
 import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
 import { countryNameFromCode } from '../grpc/liveMapClient';
 import type { MitigationCountry, MitigationMarker } from '../gen/livemap/v1/livemap_pb';
@@ -149,8 +149,6 @@ function CompactMarkers({ items, camera, mapScale, aspect, alerts, connections }
   );
 }
 
-const CARD_HEIGHT = 5.05;
-
 function prefixPreview(item: MitigationMarker) {
   const recent = item.recentPrefixes ?? [];
   // Reserve both lines for a long IPv6 address so the mask stays visible.
@@ -169,6 +167,7 @@ function networkLabel(item: MitigationMarker, hasLocation: boolean) {
     `${cidr}, ${originCount} origin ${originCount === 1 ? 'ASN' : 'ASNs'}`);
   const status = hasLocation ? '' : item.geo ? 'Outside map' : 'No location';
   return {
+    height: 3.1 + (preview.some(p => p.cidr.length > 24) ? 2 : preview.length) * 0.975,
     label: [`${asn}${name && ' · ' + name}`, 'DDoS Mitigation', summary, status, ...details].filter(Boolean).join(', '),
     content: (
       <>
@@ -192,19 +191,21 @@ function networkLabel(item: MitigationMarker, hasLocation: boolean) {
   };
 }
 
-function countryLabel(country: MitigationCountry, names: Map<number, string>, rows: number) {
+function countryLabel(country: MitigationCountry, names: Map<number, string>) {
+  const { rows, height } = countryCardLayout(country.asns.length);
   const title = country.countryCode ? countryNameFromCode(country.countryCode) : 'Unknown country';
   const { singleIps, addressBlocks, asns } = country;
   const count = singleIps + addressBlocks;
   const prefixes = `${count.toLocaleString('en-US')} ${count === 1 ? 'prefix' : 'prefixes'}`;
   const hosts = `${singleIps.toLocaleString('en-US')} single ${singleIps === 1 ? 'IP' : 'IPs'}`;
   const blocks = `${addressBlocks.toLocaleString('en-US')} ${addressBlocks === 1 ? 'block' : 'blocks'}`;
-  const networks = asns.map((asn) => {
+  const networks = asns.slice(0, rows).map((asn) => {
     const name = names.get(asn);
     return { asn: `AS${asn}`, name: name && name !== `AS${asn}` ? name : '' };
   });
-  const remaining = networks.length - rows;
+  const remaining = asns.length - rows;
   return {
+    height,
     label: [title, 'DDoS Mitigation', prefixes, hosts, blocks,
       ...networks.map(({ asn, name }) => [asn, name].filter(Boolean).join(' '))].join(', '),
     content: (
@@ -217,12 +218,7 @@ function countryLabel(country: MitigationCountry, names: Map<number, string>, ro
           <span>{hosts} · {blocks}</span>
           {remaining > 0 && <span>+{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}</span>}
         </div>
-        {networks.slice(0, rows).map(({ asn, name }) => (
-          <div key={asn} className="flex gap-[0.6em] items-baseline text-[0.8em] leading-[1.2] text-[#e2eefb]">
-            <span className="font-mono-num shrink-0 text-[#b6c4df]">{asn}</span>
-            <span className="truncate font-semibold">{name}</span>
-          </div>
-        ))}
+        <NetworkRows networks={networks} />
       </>
     ),
   };
@@ -230,94 +226,27 @@ function countryLabel(country: MitigationCountry, names: Map<number, string>, ro
 
 function PanelMarkers({ items, countries, camera, mapScale, aspect }: PanelProps) {
   const names = new Map(items.map((item) => [item.asn, item.asName]));
-  const rows = countries ? Math.min(countries.length > 8 ? 3 : 5,
-    Math.max(1, ...countries.map((country) => country.asns.length))) : 0;
   const project = (lat: number, lon: number) => geoToViewportPercent(lat, lon, camera, mapScale, aspect);
   const anchors = countries ? countries.map((country) => {
     const coords = COUNTRY_CENTROIDS[country.countryCode];
     const point = coords && project(...coords);
     return {
-      id: country.countryCode || 'unknown', seed: country.asns[0] ?? 0,
+      id: country.countryCode || 'unknown', pin: <Shield asn={country.asns[0] ?? 0} />,
       hasLocation: !!point, xPct: point?.xPct ?? 0, yPct: point?.yPct ?? 0,
-      ...countryLabel(country, names, rows),
+      ...countryLabel(country, names),
     };
   }) : items.map((item) => {
     const point = item.geo && project(item.geo.lat, item.geo.lon);
     return {
-      id: String(item.asn), seed: item.asn,
+      id: String(item.asn), pin: <Shield asn={item.asn} />,
       hasLocation: !!point, xPct: point?.xPct ?? 0, yPct: point?.yPct ?? 0,
       ...networkLabel(item, !!point),
     };
   });
 
-  const height = countries ? 3.1 + rows * 0.96
-    : items.some((item) => item.recentPrefixes?.length) ? CARD_HEIGHT : 3.1;
-  const { size, cards, overflow } = placeMitigations(anchors, aspect, height);
-  const located = cards.map(({ marker }) => marker).filter((m) => m.hasLocation);
-
-  // Multiple networks at one location share the same pin. Keep nearby but
-  // distinct points at their true positions, using dots when shields would overlap.
-  const pins = [...new Map(located.map((m) => [`${m.xPct},${m.yPct}`, m])).values()];
-  const shieldWidth = SHIELD_SIZE * size;
-
   return (
-    <>
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full" aria-hidden="true">
-        {overflow.map(({ id, hasLocation, xPct, yPct }) => hasLocation && (
-          <ellipse key={id} cx={xPct} cy={yPct} rx={0.16 * size} ry={0.16 * size * aspect}
-            fill="#d296ff" fillOpacity="0.65" />
-        ))}
-        {cards.map((card) => {
-          const { marker, points } = card;
-          if (!points) return null;
-          return (
-            <g key={marker.id} fill="none" strokeLinejoin="round">
-              <polyline points={points} stroke="#080412" strokeWidth="max(3.5px, 0.18vw)" vectorEffect="non-scaling-stroke" />
-              <polyline points={points} stroke="#d296ff" strokeOpacity="0.8" strokeWidth="max(1.5px, 0.08vw)" vectorEffect="non-scaling-stroke" />
-            </g>
-          );
-        })}
-      </svg>
-      {pins.map((pin) => {
-        const crowded = pins.some((other) => other !== pin &&
-          Math.abs(other.xPct - pin.xPct) < shieldWidth &&
-          Math.abs(other.yPct - pin.yPct) < shieldWidth * aspect);
-        return (
-          <div
-            key={pin.id}
-            aria-hidden="true"
-            className="absolute -translate-x-1/2 -translate-y-1/2"
-            style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%`, width: `${crowded ? 0.42 * size : shieldWidth}vw` }}
-          >
-            {crowded
-              ? <div className="aspect-square rounded-full bg-[#e2bbff] shadow-[0_0_6px_#ad56ff]" />
-              : <Shield asn={pin.seed} />}
-          </div>
-        );
-      })}
-      {overflow.length > 0 && (
-        <div className="absolute left-[1.1%] top-[6.6%] text-[0.85rem] font-semibold text-[#dfafff]">
-          Showing {cards.length} of {anchors.length} {countries ? 'countries' : 'ASNs'} by prefix count
-        </div>
-      )}
-      {cards.map(({ marker, cardLeft, cardCenterY, anchorEdge, points }) => {
-        const side = anchorEdge === 'left' || anchorEdge === 'right';
-        return (
-          <div
-            key={marker.id}
-            role="img"
-            aria-label={marker.label}
-            className="absolute -translate-y-1/2 flex flex-col rounded-[0.35em] border border-[#d296ff]/65 bg-[#100a20]/95 px-[0.65em] pt-[0.32em] leading-tight shadow-lg"
-            style={{ left: `${cardLeft}%`, top: `${cardCenterY}%`, fontSize: `${size}vw`, width: '17em', height: `${height}em` }}
-          >
-            {points && (
-              <span className="absolute size-[0.45em] rounded-full border border-white bg-[#d296ff] shadow-[0_0_8px_#ad56ff]"
-                style={{ [anchorEdge]: '-0.225em', [side ? 'top' : 'left']: 'calc(50% - 0.225em)' }} />
-            )}
-            {marker.content}
-          </div>
-        );
-      })}
-    </>
+    <MapCallouts anchors={anchors} aspect={aspect} accent="#d296ff"
+      cardClassName="border-[#d296ff]/65 bg-[#100a20]/95"
+      ranking={countries ? 'countries by prefix count' : 'ASNs by prefix count'} />
   );
 }

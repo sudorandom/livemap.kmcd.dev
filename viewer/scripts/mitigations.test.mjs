@@ -274,3 +274,27 @@ test('state takes every other turn and all seven available panels get one equal 
   assert.equal(nextSlide({ slide: 'flappiest' }, available, true).slide, 'vulnerabilities');
   assert.equal(nextSlide({ slide: 'states' }, new Set(['states'])).slide, 'states');
 });
+
+test('DDoS country cards show three ranked ASNs, keep totals and fit each list', () => {
+  const items = [104, 103, 102, 101].map(asn => ({ ...marker, asn, asName: 'Metro' }));
+  const countries = [
+    { countryCode: 'DK', asns: [104, 103, 102, 101], singleIps: 7, addressBlocks: 2, expiresAt: marker.expiresAt },
+    { countryCode: 'ZA', asns: [104], singleIps: 1, addressBlocks: 0, expiresAt: marker.expiresAt },
+  ];
+  const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, countries, panel: true }));
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /Denmark 9 prefixes 7 single IPs · 2 blocks \+1 more ASN AS104 Metro AS103 Metro AS102 Metro/);
+  assert.doesNotMatch(html, /AS101|height:[\d.]+em/);
+  assert.match(text, /South Africa 1 prefix 1 single IP · 0 blocks AS104 Metro/);
+});
+
+test('short cards move their connector to the actual edge and keep the outside margin', () => {
+  const aspect = 16 / 9;
+  for (const yPct of [21, 60]) {
+    const { cards } = placeMitigations([{ id: 'ZA', hasLocation: true, xPct: 50, yPct, height: 4.06 }], aspect, 5.98);
+    const card = cards[0];
+    const expected = yPct === 21 ? 1.4 + 4.06 * aspect : 82.1 - 4.06 * aspect;
+    assert.ok(Math.abs(card.anchorY - expected) < 1e-6);
+    assert.ok(card.points.endsWith(',' + card.anchorY));
+  }
+});

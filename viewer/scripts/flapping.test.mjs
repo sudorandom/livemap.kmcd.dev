@@ -12,6 +12,7 @@ const vite = await createServer({
   optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
+const { FlappingMarkers } = await vite.ssrLoadModule('/src/components/FlappingMarkers.tsx');
 const { BroadcastDeck } = await vite.ssrLoadModule('/src/components/BroadcastDeck.tsx');
 const { createInitialTelemetry, mapSummaryResponse } = await vite.ssrLoadModule('/src/grpc/liveMapClient.ts');
 const { GetSummaryResponseSchema } = await vite.ssrLoadModule('/src/gen/livemap/v1/livemap_pb.ts');
@@ -40,4 +41,66 @@ test('the panel reports activity below the ranking minimum and a confirmed zero'
   assert.match(panel, /1 network flapped in the last 5 min/);
   assert.match(panel, /five confirmed flaps in 24 hours/);
   assert.match(panelText({ flappingNetworkCount: 0 }), /0 networks flapped in the last 5 min/);
+});
+
+function mapMarkup(summary) {
+  const response = create(GetSummaryResponseSchema, summary);
+  const telemetry = mapSummaryResponse(response, createInitialTelemetry('', false), Date.now());
+  return renderToStaticMarkup(createElement(FlappingMarkers, {
+    countries: telemetry.flappingCountries, camera: { cx: 0, cy: 0, zoom: 1 }, mapScale: 0.8, aspect: 16 / 9,
+  }));
+}
+
+const country = {
+  countryCode: 'DK', networkCount: 6, flapCount: 1234,
+  topNetworks: ['Metro Transit', 'Fiber', 'Transit', 'Edge', 'Telecom'].map((networkName, i) => ({
+    asn: 64496 + i, networkName, flapCount: [1000, 100, 70, 53, 10][i],
+  })),
+  expiresAt: BigInt(Math.floor(Date.now() / 1000) + 300),
+};
+
+test('the map uses all active networks independently of leaderboard eligibility', () => {
+  const html = mapMarkup({ flappingCountries: [country], flappingNetworkCount: 6 });
+  assert.match(html, /Denmark, Flapping networks, 6 networks, 1,234 flaps in 5 min, AS64496 Metro Transit 1,000 flaps/);
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /\+3 more ASNs AS64496 Metro Transit 1,000/);
+  assert.match(text, /AS64498 Transit 70/);
+  assert.doesNotMatch(html, /AS64499|AS64500/);
+  const leader = html.match(/<polyline points="([^"]+)" stroke="#ffb454"/);
+  assert.equal(leader[1].split(' ').length, 4);
+  assert.doesNotMatch(html, /DDoS|NaN/);
+});
+
+test('one unknown network gets a card without an invented pin or connector', () => {
+  const html = mapMarkup({ flappingCountries: [{
+    ...country, countryCode: '', networkCount: 1, flapCount: 1,
+    topNetworks: [{ asn: 64496, networkName: 'AS64496', flapCount: 1 }],
+  }] });
+  assert.match(html, /Unknown country, Flapping networks, 1 network, 1 flap in 5 min, AS64496/);
+  assert.doesNotMatch(html, /polyline|circle|AS64496, AS64496|NaN/);
+});
+
+test('expired or empty countries and leaderboard-only collectors leave the map clear', () => {
+  assert.equal(mapMarkup({ flappiestNetworkStats: [{ asn: 64496 }], flappingNetworkCount: 1 }), '');
+  assert.equal(mapMarkup({ flappingCountries: [{ ...country, expiresAt: 1n }, { ...country, networkCount: 0 }] }), '');
+});
+
+test('more than eight countries use compact three-network cards and the side slots', () => {
+  const codes = ['CA', 'US', 'BR', 'DE', 'DK', 'JP', 'AU', 'ZA', 'VN', 'CN', 'AR', 'IN'];
+  const html = mapMarkup({ flappingCountries: codes.map(countryCode => ({ ...country, countryCode })) });
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.equal(html.match(/role="img"/g)?.length, codes.length);
+  assert.equal(text.match(/\+3 more ASNs/g)?.length, codes.length);
+  assert.equal(text.match(/AS64498 Transit 70/g)?.length, codes.length);
+  assert.doesNotMatch(text, /AS64499|AS64500/);
+});
+
+test('the three leaders share labeled columns with exact five-minute and daily counts', () => {
+  const panel = panelText({ flappiestNetworkStats: [100, 200, 300, 400].map(asn => ({
+    asn, eventRate: 14.6, flapCount: 18420, prefix: '192.0.2.0/24',
+  })) });
+  assert.match(panel, /NetworkFlaps · 5 minFlaps · 24 hFlapping for/);
+  assert.match(panel, /AS100192\.0\.2\.0\/244,38018,420/);
+  assert.match(panel, /AS300/);
+  assert.doesNotMatch(panel, /AS400|Ranked #1 for|K\/5m/);
 });

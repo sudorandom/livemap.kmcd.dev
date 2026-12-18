@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { activeAlertCountries, CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
+import { FlappingMarkers } from './components/FlappingMarkers';
 import { Ipv6LabelsOverlay } from './components/Ipv6LabelsOverlay';
 import { MitigationMarkers } from './components/MitigationMarkers';
 import { PeeringHubsOverlay } from './components/PeeringHubsOverlay';
@@ -459,6 +460,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
   );
 
   const showMitigationMap = !minimalUi && activeSlide === 'ddos';
+  const showFlappingMap = !minimalUi && activeSlide === 'flappiest' && telemetry.flappingCountries.length > 0;
   const isBackboneLens = desiredMapLens === 'backbone';
   const effectiveMapLens: MapLens = isBackboneLens
     ? 'backbone'
@@ -475,7 +477,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     renderer.setBackboneMode(isBackboneLens, immediate);
   }, [activeChoroplethLut, isBackboneLens, contextEpoch, initialConfig.pinnedFromUrl]);
 
-  const showAlerts = !hideUi && effectiveMapLens === 'live' && !showMitigationMap;
+  const showAlerts = !hideUi && effectiveMapLens === 'live' && !showMitigationMap && !showFlappingMap;
   useEffect(() => {
     rendererRef.current?.setAlertCountries(
       showAlerts ? activeAlertCountries(telemetry.cloudflareOutages, telemetry.anomalies) : [],
@@ -512,6 +514,14 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
               panel
               items={telemetry.mitigations}
               countries={telemetry.mitigationCountries}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+          <OverlayLayer active={effectiveMapLens === 'live' && showFlappingMap}>
+            <FlappingMarkers
+              countries={telemetry.flappingCountries}
               camera={GLOBAL_CAMERA}
               mapScale={rendererRef.current?.getMapScale() ?? 0.80}
               aspect={aspect}

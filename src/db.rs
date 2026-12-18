@@ -63,6 +63,14 @@ const META_FLAPPIEST_LEADER_SINCE: &str = "confirmed_flappiest_leader_since";
 pub struct TopStats {
     pub flapping_network_count: Option<u32>,
     pub flappiest_networks: Vec<FlappyNetwork>,
+    pub active_flaps: Vec<ActiveFlap>,
+}
+
+pub struct ActiveFlap {
+    pub asn: u32,
+    pub busiest_prefix: String,
+    pub recent: u32,
+    pub expires_at: i64,
 }
 
 pub struct FlappyNetwork {
@@ -639,49 +647,55 @@ impl Db {
         let conn = self.pool.get()?;
         // Only confirmed cycles are eligible. The old events table includes single
         // recoveries, so its rows cannot be backfilled into this ranking.
-        // Count the grouped ASNs before applying the daily minimum or limit.
-        // The left join preserves the count even when nobody qualifies for the list.
+        // A single snapshot supplies both the country map and the leaderboard.
+        // Rank prefixes first so each ASN contributes once, including networks
+        // below the daily minimum or outside the displayed leaders.
         let mut stmt = conn.prepare_cached(
-            "WITH active AS (
-                SELECT asn, COUNT(*) AS recent FROM confirmed_flaps
-                WHERE ts > ?1 AND ts <= ?2 AND asn != 0 GROUP BY asn
-             ), ranked AS MATERIALIZED (
-                SELECT a.asn, a.recent,
-                    (SELECT COUNT(*) FROM confirmed_flaps f
-                     WHERE f.asn = a.asn AND f.ts > ?3 AND f.ts <= ?2) AS total
-                FROM active a
+            "WITH prefixes AS (
+                SELECT asn, prefix, COUNT(*) AS cycles, MAX(ts) AS last_ts
+                FROM confirmed_flaps WHERE ts > ?1 AND ts <= ?2 AND asn != 0
+                GROUP BY asn, prefix
+             ), active AS (
+                SELECT asn, prefix,
+                    SUM(cycles) OVER (PARTITION BY asn) AS recent,
+                    MAX(last_ts) OVER (PARTITION BY asn) AS last_ts,
+                    ROW_NUMBER() OVER (PARTITION BY asn ORDER BY cycles DESC, prefix) AS position
+                FROM prefixes
              )
-             SELECT n.active_count, r.asn, r.recent, r.total, COALESCE(s.flapping_since, 0)
-             FROM (SELECT COUNT(*) AS active_count FROM ranked) n
-             LEFT JOIN ranked r ON r.total >= 5
-             LEFT JOIN confirmed_flap_streaks s ON r.asn = s.asn
-             ORDER BY r.recent DESC, r.total DESC, r.asn LIMIT ?4",
+             SELECT a.asn, a.prefix, a.recent, a.last_ts,
+                    (SELECT COUNT(*) FROM confirmed_flaps f
+                     WHERE f.asn = a.asn AND f.ts > ?3 AND f.ts <= ?2) AS total,
+                    COALESCE(s.flapping_since, 0)
+             FROM active a LEFT JOIN confirmed_flap_streaks s ON a.asn = s.asn
+             WHERE a.position = 1
+             ORDER BY a.recent DESC, total DESC, a.asn",
         )?;
         let mut stats = TopStats::default();
         let networks = &mut stats.flappiest_networks;
-        let mut rows = stmt.query(params![now - 300, now, now - 86400, limit])?;
+        let mut rows = stmt.query(params![now - 300, now, now - 86400])?;
         while let Some(row) = rows.next()? {
-            stats.flapping_network_count = Some(row.get(0)?);
-            let Some(asn) = row.get::<_, Option<u32>>(1)? else {
-                continue;
-            };
-            networks.push(FlappyNetwork {
+            let asn = row.get(0)?;
+            let prefix: String = row.get(1)?;
+            let recent = row.get(2)?;
+            let total = row.get(4)?;
+            if total >= 5 && networks.len() < limit as usize {
+                networks.push(FlappyNetwork {
+                    asn,
+                    event_rate: recent as f32 / 300.0,
+                    flap_count: total,
+                    flapping_since: row.get(5)?,
+                    leader_since: 0,
+                    prefix: prefix.clone(),
+                });
+            }
+            stats.active_flaps.push(ActiveFlap {
                 asn,
-                event_rate: row.get::<_, u32>(2)? as f32 / 300.0,
-                flap_count: row.get(3)?,
-                flapping_since: row.get(4)?,
-                leader_since: 0,
-                prefix: String::new(),
+                busiest_prefix: prefix,
+                recent,
+                expires_at: row.get::<_, i64>(3)? + 300,
             });
         }
-        let mut prefix = conn.prepare_cached(
-            "SELECT prefix FROM confirmed_flaps WHERE asn = ?1 AND ts > ?2 AND ts <= ?3
-             GROUP BY prefix ORDER BY COUNT(*) DESC, prefix LIMIT 1",
-        )?;
-        for network in networks.iter_mut() {
-            network.prefix =
-                prefix.query_row(params![network.asn, now - 300, now], |r| r.get(0))?;
-        }
+        stats.flapping_network_count = Some(stats.active_flaps.len() as u32);
         if let Some(first) = networks.first_mut() {
             if track_leader {
                 first.leader_since = Self::update_flappiest_leader(&conn, first.asn, now);
@@ -1398,9 +1412,16 @@ mod tests {
         let stats = db.get_top_stats_at(now);
         assert_eq!(stats.flapping_network_count, Some(8));
         assert_eq!(stats.flappiest_networks.len(), 5);
+        assert_eq!(stats.active_flaps.len(), 8);
+        assert_eq!(stats.active_flaps[0].busiest_prefix, "10.1.0.0/24");
+        assert_eq!(stats.active_flaps[0].recent, 5);
+        assert_eq!(stats.active_flaps[0].expires_at, now + 200);
+        assert_eq!(stats.active_flaps[7].asn, 8);
         let unranked = db.get_top_stats_at(now + 200);
         assert_eq!(unranked.flapping_network_count, Some(1));
         assert!(unranked.flappiest_networks.is_empty());
+        assert_eq!(unranked.active_flaps.len(), 1);
+        assert_eq!(unranked.active_flaps[0].recent, 1);
         assert_eq!(
             db.get_top_stats_at(now + 300).flapping_network_count,
             Some(0)

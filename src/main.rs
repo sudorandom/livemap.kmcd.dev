@@ -127,6 +127,50 @@ struct Checkpoint {
 struct FlapSummary {
     network_count: Option<u32>,
     leaders: Vec<livemap_proto::FlappiestNetworkStats>,
+    countries: Vec<livemap_proto::FlappingCountry>,
+}
+
+fn flapping_countries(
+    active: &[db::ActiveFlap],
+    lookup: impl Fn(std::net::IpAddr) -> Option<String>,
+) -> Vec<livemap_proto::FlappingCountry> {
+    let mut groups = HashMap::new();
+    // The query already orders every active ASN by five-minute flap count.
+    // Assign each once, using the same representative prefix as the leaderboard.
+    for network in active {
+        let code = network
+            .busiest_prefix
+            .parse::<IpNet>()
+            .ok()
+            .and_then(|prefix| lookup(prefix.network()))
+            .unwrap_or_default();
+        let country =
+            groups
+                .entry(code)
+                .or_insert_with_key(|code| livemap_proto::FlappingCountry {
+                    country_code: code.clone(),
+                    ..Default::default()
+                });
+        // Keep the summary bounded while counting every network in the totals.
+        if country.top_networks.len() < 3 {
+            country.top_networks.push(livemap_proto::FlappingNetwork {
+                asn: network.asn,
+                flap_count: network.recent,
+                ..Default::default()
+            });
+        }
+        country.network_count += 1;
+        country.flap_count += network.recent;
+        country.expires_at = country.expires_at.max(network.expires_at);
+    }
+    let mut countries: Vec<_> = groups.into_values().collect();
+    countries.sort_unstable_by(|a, b| {
+        b.network_count
+            .cmp(&a.network_count)
+            .then_with(|| b.flap_count.cmp(&a.flap_count))
+            .then_with(|| a.country_code.cmp(&b.country_code))
+    });
+    countries
 }
 
 #[allow(clippy::type_complexity)]
@@ -557,6 +601,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
             last_rpki_status: EnumValue::from(RPKIStatus::Unspecified),
             flappiest_network_stats: flaps.leaders,
             flapping_network_count: flaps.network_count,
+            flapping_countries: flaps.countries,
             mitigations: mitigations.markers,
             mitigation_countries: mitigations.countries,
             mitigation_prefix_count: Some(mitigations.prefix_count),
@@ -2234,15 +2279,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s_stats = app_state.clone();
     let db_stats = db.clone();
     let c_stats = classifier.clone();
+    let geo_stats = geo.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
             let db_c = db_stats.clone();
-            if let Ok((g, c, ts)) = tokio::task::spawn_blocking(move || {
+            let geo = geo_stats.clone();
+            if let Ok((g, c, ts, mut countries)) = tokio::task::spawn_blocking(move || {
                 let (g, c) = db_c.get_summary_db_stats();
-                (g, c, db_c.get_top_stats())
+                let ts = db_c.get_top_stats();
+                let countries =
+                    flapping_countries(&ts.active_flaps, |ip| geo.lookup_country_uncached(ip));
+                (g, c, ts, countries)
             })
             .await
             {
@@ -2276,7 +2326,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ..Default::default()
                     });
                 }
+                for country in &mut countries {
+                    for network in &mut country.top_networks {
+                        network.network_name = c_stats.get_as_name(network.asn).unwrap_or_default();
+                    }
+                }
                 *s_stats.flap_summary.write() = FlapSummary {
+                    countries,
                     network_count: ts.flapping_network_count,
                     leaders: new_flappiest,
                 };
@@ -3189,6 +3245,58 @@ mod alert_helper_tests {
     use super::*;
 
     #[test]
+    fn flap_map_groups_every_active_asn_and_keeps_unknown_locations() {
+        let active = [
+            (100, "192.0.2.0/24", 8, 320),
+            (200, "2001:db8::/32", 4, 310),
+            (300, "198.51.100.0/24", 2, 330),
+            (400, "203.0.113.0/24", 1, 350),
+        ]
+        .map(|(asn, prefix, recent, expires_at)| db::ActiveFlap {
+            asn,
+            busiest_prefix: prefix.into(),
+            recent,
+            expires_at,
+        });
+        let groups = flapping_countries(&active, |ip| match ip.to_string().as_str() {
+            "192.0.2.0" => Some("US".into()),
+            "2001:db8::" | "198.51.100.0" => Some("DK".into()),
+            _ => None,
+        });
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].country_code, "DK");
+        assert_eq!(groups[0].network_count, 2);
+        assert_eq!(groups[0].flap_count, 6);
+        assert_eq!(groups[0].top_networks.len(), 2);
+        assert_eq!(groups[0].top_networks[0].asn, 200);
+        assert_eq!(groups[0].top_networks[0].flap_count, 4);
+        assert_eq!(groups[0].top_networks[1].asn, 300);
+        assert_eq!(groups[0].expires_at, 330);
+        assert_eq!(groups[1].country_code, "US");
+        assert_eq!(groups[2].country_code, "");
+        assert_eq!(groups.iter().map(|g| g.network_count).sum::<u32>(), 4);
+    }
+
+    #[test]
+    fn flap_map_caps_network_rows_without_capping_totals() {
+        let active: Vec<_> = (1..=7)
+            .map(|asn| db::ActiveFlap {
+                asn,
+                busiest_prefix: "192.0.2.0/24".into(),
+                recent: 8 - asn,
+                expires_at: 300 + i64::from(asn),
+            })
+            .collect();
+        let groups = flapping_countries(&active, |_| Some("DK".into()));
+        let country = &groups[0];
+        assert_eq!(country.network_count, 7);
+        assert_eq!(country.flap_count, 28);
+        assert_eq!(country.expires_at, 307);
+        assert_eq!(country.top_networks.len(), 3);
+        assert_eq!(country.top_networks[2].asn, 3);
+    }
+
+    #[test]
     fn country_volatility_includes_quiet_and_small_countries_beyond_the_top_40() {
         let classifier = Classifier::new(64, None, None);
         for code in (0..41)
@@ -3555,6 +3663,21 @@ mod connect_rpc_tests {
     async fn test_connect_unary_streaming_and_cors() {
         let (state, classifier) = make_test_state();
         state.flap_summary.write().network_count = Some(8);
+        state
+            .flap_summary
+            .write()
+            .countries
+            .push(livemap_proto::FlappingCountry {
+                country_code: "DK".into(),
+                network_count: 8,
+                top_networks: vec![livemap_proto::FlappingNetwork {
+                    asn: 64496,
+                    network_name: "Metro Transit".into(),
+                    flap_count: 42,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
         state.cisa_cache.write().vulnerabilities = vec![
             livemap_proto::KnownExploitedVulnerability {
                 cve_id: "CVE-A".into(),
@@ -3629,6 +3752,12 @@ mod connect_rpc_tests {
             .into_owned();
         assert_eq!(summary.asn_count, 42);
         assert_eq!(summary.flapping_network_count, Some(8));
+        assert_eq!(summary.flapping_countries[0].country_code, "DK");
+        assert_eq!(summary.flapping_countries[0].network_count, 8);
+        assert_eq!(
+            summary.flapping_countries[0].top_networks[0].network_name,
+            "Metro Transit"
+        );
         assert_eq!(summary.mitigations.len(), 1);
         assert_eq!(summary.mitigation_countries[0].country_code, "DK");
         assert_eq!(summary.mitigation_countries[0].asns, [64496]);

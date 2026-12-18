@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf';
 import {
   Classification,
   FlappiestNetworkStatsSchema,
+  FlappingCountrySchema,
   GetRecentVulnerabilitiesResponseSchema,
   MitigationBreakdownSchema,
   MitigationMarkerSchema,
@@ -575,6 +576,40 @@ export class DemoStreamRunner {
       ? [baseFlappiest[1], baseFlappiest[0], ...baseFlappiest.slice(2)]
       : baseFlappiest;
 
+    const flapExpiry = BigInt(Math.floor(nowMs / 1000) + 300);
+    function demoCountry(countryCode: string, leader: typeof baseFlappiest[number] | null,
+      names: string[], counts: number[], firstAsn: number) {
+      const networks = counts.map((flapCount, i) => ({
+        asn: firstAsn + i, networkName: names[i] ?? '', flapCount,
+      }));
+      if (leader) {
+        networks.unshift({
+          asn: leader.asn, networkName: leader.networkName, flapCount: Math.round(leader.eventRate * 300),
+        });
+      }
+      return create(FlappingCountrySchema, {
+        countryCode, networkCount: networks.length, expiresAt: flapExpiry,
+        flapCount: networks.reduce((sum, n) => sum + n.flapCount, 0),
+        topNetworks: networks.slice(0, 3),
+      });
+    }
+    const flappingCountries = [
+      demoCountry('CN', baseFlappiest[0], ['Yangtze Fiber', 'Pearl Metro', 'Jade Transit', 'Eastlink'],
+        [224, 152, 108, 72, 49, 38, 29, 22, 7, 3], 64520),
+      demoCountry('BR', baseFlappiest[1], ['Serra Telecom', 'Sul Fibra', 'Rede Central', 'Orla Net'],
+        [182, 136, 95, 63, 35, 18, 12, 7], 64530),
+      demoCountry('IN', baseFlappiest[3], ['Deccan Fiber', 'Mumbai Metro', 'Ganga Telecom', 'Coral Link'],
+        [173, 101, 69, 45, 28, 8, 1], 64540),
+      demoCountry('US', null, ['Pacific Edge', 'Prairie Transit', 'Bay Metro', 'Canyon Fiber', 'LakeNet'],
+        [345, 189, 147, 92, 48, 23, 8], 64550),
+      demoCountry('VN', baseFlappiest[2], ['Mekong Fiber', 'Saigon Link', 'Lotus Transit', 'NorthNet'],
+        [97, 63, 32, 16, 4], 64560),
+      demoCountry('DE', null, ['Rhine Networks', 'Alpine Fiber', 'Elbe Transit', 'MainNet', 'Spree Link'],
+        [162, 117, 62, 33, 5], 64570),
+      demoCountry('ID', baseFlappiest[4], ['Java Fiber', 'Island Transit', 'Bali Metro'], [78, 40, 8], 64580),
+      demoCountry('ZA', null, ['Cape Transit', 'Highveld Fiber'], [57, 19], 64590),
+    ];
+
     // Periodically inject a fresh located BGP alert (triggers smart-tour glide & pulse burst)
     const shouldInjectFreshAlert = this.summaryTicks > 1 && this.summaryTicks % 72 === 0;
     let freshAlertTpl: Omit<CriticalAnomalyItem, 'id' | 'timestampMs'> | null = null;
@@ -683,7 +718,8 @@ export class DemoStreamRunner {
           notFoundIpv6: 111_210n,
         },
         flappiestNetworks,
-        flappingNetworkCount: baseCounts[Classification.FLAP].asns,
+        flappingCountries,
+        flappingNetworkCount: flappingCountries.reduce((sum, c) => sum + c.networkCount, 0),
         topFlappiestAsn: topAsn,
         flappiestChangedAtMs,
         anomalies,

@@ -101,6 +101,7 @@ message GetSummaryResponse {
     optional uint32 mitigation_prefix_count = 36;
     MitigationBreakdown mitigation_breakdown = 37;
     repeated MitigationCountry mitigation_countries = 38;
+    repeated FlappingCountry flapping_countries = 39;
 }
 
 message SourceStats {
@@ -158,6 +159,22 @@ message UpstreamTransitStats {
     string as_name = 2;
     uint32 route_count = 3;
     float percentage = 4;
+}
+
+// Five-minute totals before leaderboard thresholds. Each active ASN belongs
+// to the country of its busiest flapping prefix, or the unknown group.
+message FlappingCountry {
+    string country_code = 1;
+    uint32 network_count = 2;
+    uint32 flap_count = 3;
+    repeated FlappingNetwork top_networks = 4; // Up to three, ordered by recent flaps
+    int64 expires_at = 5; // Unix seconds when the last active network ages out
+}
+
+message FlappingNetwork {
+    uint32 asn = 1;
+    string network_name = 2;
+    uint32 flap_count = 3; // Confirmed cycles in the same five-minute window
 }
 
 message FlappiestNetworkStats {
@@ -379,7 +396,7 @@ message MitigationCountry {
     string country_code = 1; // ISO alpha-2, empty if prefix geolocation is unavailable.
     uint32 single_ips = 2; // IPv4 /32 and IPv6 /128.
     uint32 address_blocks = 3;
-    repeated uint32 asns = 4; // Names are in GetSummaryResponse.mitigations.
+    repeated uint32 asns = 4; // Ordered by distinct prefixes in this country. Names are in GetSummaryResponse.mitigations.
     int64 expires_at = 5; // Unix seconds when the last prefix leaves the window.
 }
 
