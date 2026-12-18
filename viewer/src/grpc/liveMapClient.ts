@@ -158,6 +158,9 @@ export interface CloudflareOutageItem {
   country?: string;
 }
 
+export const DEFAULT_FLAPPING_MIN_COUNT = 5;
+export const DEFAULT_FLAPPING_HALF_HOUR_MIN_COUNT = 30;
+
 export interface TelemetrySnapshot {
   connectionState: ConnectionState;
   endpoint: string;
@@ -173,6 +176,8 @@ export interface TelemetrySnapshot {
   flappiestNetworks: FlappiestNetworkStats[];
   flappingCountries: FlappingCountry[];
   flappingNetworkCount: number | undefined;
+  flappingMinCount: number;
+  flappingHalfHourMinCount: number;
   flappiestChangedAtMs: number;
   topFlappiestAsn: number;
   anomalies: CriticalAnomalyItem[];
@@ -237,6 +242,8 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     flappiestNetworks: [],
     flappingCountries: [],
     flappingNetworkCount: undefined,
+    flappingMinCount: DEFAULT_FLAPPING_MIN_COUNT,
+    flappingHalfHourMinCount: DEFAULT_FLAPPING_HALF_HOUR_MIN_COUNT,
     flappiestChangedAtMs: 0,
     topFlappiestAsn: 0,
     anomalies: [],
@@ -366,7 +373,16 @@ export function mapSummaryResponse(
     return b.rate - a.rate;
   });
 
-  const flappiest = resp.flappiestNetworkStats.slice(0, 8);
+  const flappingMinCount = resp.flappingMinCount || DEFAULT_FLAPPING_MIN_COUNT;
+  const flappingHalfHourMinCount = resp.flappingHalfHourMinCount || DEFAULT_FLAPPING_HALF_HOUR_MIN_COUNT;
+  const hasBothWindows = resp.flappingMinCount > 0 && resp.flappingHalfHourMinCount > 0;
+  // Older collectors only report five-minute and daily counts. Only the
+  // five-minute count can prove both minimums, and truncated country lists
+  // cannot recover the qualifying totals.
+  const minimum = hasBothWindows ? flappingMinCount : Math.max(flappingMinCount, flappingHalfHourMinCount);
+  const flappiest = resp.flappiestNetworkStats
+    .filter(n => Math.round(n.eventRate * 300) >= minimum)
+    .slice(0, 8);
   const topAsn = flappiest.length > 0 ? flappiest[0].asn : 0;
   const flappiestChangedAtMs =
     prev.topFlappiestAsn !== 0 && topAsn !== 0 && topAsn !== prev.topFlappiestAsn
@@ -442,8 +458,11 @@ export function mapSummaryResponse(
       notFoundIpv6: resp.rpkiNotFoundIpv6,
     },
     flappiestNetworks: flappiest,
-    flappingCountries: resp.flappingCountries,
-    flappingNetworkCount: resp.flappingNetworkCount,
+    flappingMinCount,
+    flappingHalfHourMinCount,
+    flappingCountries: hasBothWindows ? resp.flappingCountries : [],
+    flappingNetworkCount: hasBothWindows || resp.flappingNetworkCount === 0
+      ? resp.flappingNetworkCount : undefined,
     topFlappiestAsn: topAsn,
     flappiestChangedAtMs,
     volatileCountries: resp.topVolatileCountries.map((c) => ({

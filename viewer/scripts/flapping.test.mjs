@@ -28,23 +28,35 @@ function panelText(summary) {
   }
 }
 
-test('the panel uses the full count and leaves it out for older collectors', () => {
-  const flappiestNetworkStats = [{ asn: 100 }, { asn: 200 }, { asn: 300 }];
-  const panel = panelText({ flappiestNetworkStats, flappingNetworkCount: 1234 });
-  assert.match(panel, /1,234 networks flapped in the last 5 min/);
+const thresholds = { flappingMinCount: 5, flappingHalfHourMinCount: 30 };
+
+test('the panel explains both rolling minimums and uses the full qualifying count', () => {
+  const flappiestNetworkStats = [{ asn: 100, eventRate: 5 / 300, flapCount: 30 }];
+  const panel = panelText({ ...thresholds, flappiestNetworkStats, flappingNetworkCount: 1234 });
+  assert.match(panel, /1,234 networks qualify/);
+  assert.match(panel, /At least 30 confirmed flaps in 30 minutes, including 5 or more in the last 5 minutes/);
   assert.match(panel, /AS100/);
-  assert.doesNotMatch(panelText({ flappiestNetworkStats }), /flapped in the last 5 min/);
+  const empty = panelText({ ...thresholds, flappingNetworkCount: 0 });
+  assert.match(empty, /No networks currently meet both thresholds/);
 });
 
-test('the panel reports activity below the ranking minimum and a confirmed zero', () => {
-  const panel = panelText({ flappingNetworkCount: 1 });
-  assert.match(panel, /1 network flapped in the last 5 min/);
-  assert.match(panel, /five confirmed flaps in 24 hours/);
-  assert.match(panelText({ flappingNetworkCount: 0 }), /0 networks flapped in the last 5 min/);
+test('older collectors can only prove both minimums with the recent count', () => {
+  for (const flappingMinCount of [0, 5]) {
+    const summary = { flappingMinCount, flappingHalfHourMinCount: 0, flappingNetworkCount: 50,
+      flappingCountries: [country], flappiestNetworkStats: [
+        { asn: 100, eventRate: 30 / 300, flapCount: 30 },
+        { asn: 200, eventRate: 5 / 300, flapCount: 9999 },
+        { asn: 300, eventRate: 1 / 300, flapCount: 500 },
+      ] };
+    const panel = panelText(summary);
+    assert.match(panel, /AS100/);
+    assert.doesNotMatch(panel, /AS200|AS300|50 networks/);
+    assert.equal(mapMarkup(summary), '');
+  }
 });
 
 function mapMarkup(summary) {
-  const response = create(GetSummaryResponseSchema, summary);
+  const response = create(GetSummaryResponseSchema, { ...thresholds, ...summary });
   const telemetry = mapSummaryResponse(response, createInitialTelemetry('', false), Date.now());
   return renderToStaticMarkup(createElement(FlappingMarkers, {
     countries: telemetry.flappingCountries, camera: { cx: 0, cy: 0, zoom: 1 }, mapScale: 0.8, aspect: 16 / 9,
@@ -59,7 +71,7 @@ const country = {
   expiresAt: BigInt(Math.floor(Date.now() / 1000) + 300),
 };
 
-test('the map uses all active networks independently of leaderboard eligibility', () => {
+test('the map includes qualifying networks beyond the top three', () => {
   const html = mapMarkup({ flappingCountries: [country], flappingNetworkCount: 6 });
   assert.match(html, /Denmark, Flapping networks, 6 networks, 1,234 flaps in 5 min, AS64496 Metro Transit 1,000 flaps/);
   const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
@@ -73,10 +85,10 @@ test('the map uses all active networks independently of leaderboard eligibility'
 
 test('one unknown network gets a card without an invented pin or connector', () => {
   const html = mapMarkup({ flappingCountries: [{
-    ...country, countryCode: '', networkCount: 1, flapCount: 1,
-    topNetworks: [{ asn: 64496, networkName: 'AS64496', flapCount: 1 }],
+    ...country, countryCode: '', networkCount: 1, flapCount: 5,
+    topNetworks: [{ asn: 64496, networkName: 'AS64496', flapCount: 5 }],
   }] });
-  assert.match(html, /Unknown country, Flapping networks, 1 network, 1 flap in 5 min, AS64496/);
+  assert.match(html, /Unknown country, Flapping networks, 1 network, 5 flaps in 5 min, AS64496/);
   assert.doesNotMatch(html, /polyline|circle|AS64496, AS64496|NaN/);
 });
 

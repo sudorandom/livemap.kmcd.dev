@@ -54,6 +54,10 @@ pub struct GlobalCounts {
     pub ipv6_prefix_count: u32,
 }
 
+/// Both rolling windows count confirmed cycles across all prefixes of one origin ASN.
+pub const MIN_RECENT_FLAPS: u32 = 5;
+pub const MIN_HALF_HOUR_FLAPS: u32 = 30;
+
 /// Maximum quiet gap (seconds) between flap events before an ASN's continuous flapping streak resets.
 const FLAP_STREAK_GAP_SECS: i64 = 1800;
 const META_FLAPPIEST_LEADER_ASN: &str = "confirmed_flappiest_leader_asn";
@@ -648,37 +652,53 @@ impl Db {
         // Only confirmed cycles are eligible. The old events table includes single
         // recoveries, so its rows cannot be backfilled into this ranking.
         // A single snapshot supplies both the country map and the leaderboard.
-        // Rank prefixes first so each ASN contributes once, including networks
-        // below the daily minimum or outside the displayed leaders.
+        // The 5th and 30th newest cycles determine when each window will
+        // fall below its minimum. Seek by (asn, ts) only for recent candidates.
         let mut stmt = conn.prepare_cached(
             "WITH prefixes AS (
-                SELECT asn, prefix, COUNT(*) AS cycles, MAX(ts) AS last_ts
+                SELECT asn, prefix, COUNT(*) AS cycles
                 FROM confirmed_flaps WHERE ts > ?1 AND ts <= ?2 AND asn != 0
                 GROUP BY asn, prefix
              ), active AS (
                 SELECT asn, prefix,
                     SUM(cycles) OVER (PARTITION BY asn) AS recent,
-                    MAX(last_ts) OVER (PARTITION BY asn) AS last_ts,
                     ROW_NUMBER() OVER (PARTITION BY asn ORDER BY cycles DESC, prefix) AS position
                 FROM prefixes
+             ), candidates AS MATERIALIZED (
+                SELECT a.asn, a.prefix, a.recent,
+                    (SELECT ts FROM confirmed_flaps f
+                     WHERE f.asn = a.asn AND f.ts > ?1 AND f.ts <= ?2
+                     ORDER BY ts DESC LIMIT 1 OFFSET (?4 - 1)) AS recent_ts,
+                    (SELECT ts FROM confirmed_flaps f
+                     WHERE f.asn = a.asn AND f.ts > ?5 AND f.ts <= ?2
+                     ORDER BY ts DESC LIMIT 1 OFFSET (?6 - 1)) AS half_hour_ts
+                FROM active a WHERE a.position = 1 AND a.recent >= ?4
              )
-             SELECT a.asn, a.prefix, a.recent, a.last_ts,
+             SELECT a.asn, a.prefix, a.recent,
+                    MIN(a.recent_ts + 300, a.half_hour_ts + 1800) AS expires_at,
                     (SELECT COUNT(*) FROM confirmed_flaps f
                      WHERE f.asn = a.asn AND f.ts > ?3 AND f.ts <= ?2) AS total,
                     COALESCE(s.flapping_since, 0)
-             FROM active a LEFT JOIN confirmed_flap_streaks s ON a.asn = s.asn
-             WHERE a.position = 1
+             FROM candidates a LEFT JOIN confirmed_flap_streaks s ON a.asn = s.asn
+             WHERE a.half_hour_ts IS NOT NULL
              ORDER BY a.recent DESC, total DESC, a.asn",
         )?;
         let mut stats = TopStats::default();
         let networks = &mut stats.flappiest_networks;
-        let mut rows = stmt.query(params![now - 300, now, now - 86400])?;
+        let mut rows = stmt.query(params![
+            now - 300,
+            now,
+            now - 86400,
+            MIN_RECENT_FLAPS,
+            now - 1800,
+            MIN_HALF_HOUR_FLAPS
+        ])?;
         while let Some(row) = rows.next()? {
             let asn = row.get(0)?;
             let prefix: String = row.get(1)?;
             let recent = row.get(2)?;
             let total = row.get(4)?;
-            if total >= 5 && networks.len() < limit as usize {
+            if networks.len() < limit as usize {
                 networks.push(FlappyNetwork {
                     asn,
                     event_rate: recent as f32 / 300.0,
@@ -692,7 +712,7 @@ impl Db {
                 asn,
                 busiest_prefix: prefix,
                 recent,
-                expires_at: row.get::<_, i64>(3)? + 300,
+                expires_at: row.get(3)?,
             });
         }
         stats.flapping_network_count = Some(stats.active_flaps.len() as u32);
@@ -1386,11 +1406,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn flapping_count_includes_unranked_asns_once_in_the_five_minute_window() {
+    async fn flapping_requires_five_recent_cycles_per_asn_before_ranking() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::new(dir.path().join("flaps.db").to_str().unwrap(), None);
         let now = chrono::Utc::now().timestamp();
         let mut batch = Vec::new();
+        for asn in 1..=8 {
+            for i in 0..26 {
+                batch.push(DbWriteOp::RecordFlap {
+                    prefix: format!("10.{asn}.9.0/24"),
+                    asn,
+                    ts: now - 600 - i,
+                });
+            }
+        }
         for asn in 1..=7 {
             for i in 0..5 {
                 batch.push(DbWriteOp::RecordFlap {
@@ -1400,7 +1429,18 @@ mod tests {
                 });
             }
         }
-        for (asn, ts) in [(8, now), (9, now - 300), (10, now + 500)] {
+        // AS8 has a busy day but only four recent cycles. The boundary and
+        // future records must not count. AS9 has only a single recent flap.
+        for (asn, ts) in [
+            (8, now),
+            (8, now - 1),
+            (8, now - 2),
+            (8, now - 3),
+            (8, now - 300),
+            (8, now - 301),
+            (8, now + 500),
+            (9, now),
+        ] {
             batch.push(DbWriteOp::RecordFlap {
                 prefix: format!("10.{asn}.0.0/24"),
                 asn,
@@ -1410,22 +1450,86 @@ mod tests {
         Db::flush_buffer(&db.get_pool(), None, batch);
 
         let stats = db.get_top_stats_at(now);
-        assert_eq!(stats.flapping_network_count, Some(8));
+        assert_eq!(stats.flapping_network_count, Some(7));
         assert_eq!(stats.flappiest_networks.len(), 5);
-        assert_eq!(stats.active_flaps.len(), 8);
+        assert_eq!(stats.active_flaps.len(), 7);
+        assert!(stats.active_flaps.iter().all(|n| n.asn <= 7));
         assert_eq!(stats.active_flaps[0].busiest_prefix, "10.1.0.0/24");
         assert_eq!(stats.active_flaps[0].recent, 5);
-        assert_eq!(stats.active_flaps[0].expires_at, now + 200);
-        assert_eq!(stats.active_flaps[7].asn, 8);
-        let unranked = db.get_top_stats_at(now + 200);
-        assert_eq!(unranked.flapping_network_count, Some(1));
-        assert!(unranked.flappiest_networks.is_empty());
-        assert_eq!(unranked.active_flaps.len(), 1);
-        assert_eq!(unranked.active_flaps[0].recent, 1);
+        assert_eq!(stats.active_flaps[0].expires_at, now + 196);
         assert_eq!(
-            db.get_top_stats_at(now + 300).flapping_network_count,
+            db.get_top_stats_at(now + 195).flapping_network_count,
+            Some(7)
+        );
+        let expired = db.get_top_stats_at(now + 196);
+        assert_eq!(expired.flapping_network_count, Some(0));
+        assert!(expired.flappiest_networks.is_empty());
+        assert!(expired.active_flaps.is_empty());
+
+        // A sixth cycle extends eligibility to the second-oldest expiry.
+        Db::flush_buffer(
+            &db.get_pool(),
+            None,
+            vec![DbWriteOp::RecordFlap {
+                prefix: "10.1.0.0/24".into(),
+                asn: 1,
+                ts: now + 190,
+            }],
+        );
+        let extended = db.get_top_stats_at(now + 190);
+        assert_eq!(extended.active_flaps[0].recent, 6);
+        assert_eq!(extended.active_flaps[0].expires_at, now + 197);
+        assert_eq!(
+            db.get_top_stats_at(now + 196).flapping_network_count,
+            Some(1)
+        );
+        assert_eq!(
+            db.get_top_stats_at(now + 197).flapping_network_count,
             Some(0)
         );
+    }
+
+    #[tokio::test]
+    async fn flapping_requires_thirty_cycles_and_expires_at_the_first_failing_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::new(dir.path().join("half-hour.db").to_str().unwrap(), None);
+        let now = 1_700_000_000;
+        let mut batch = Vec::new();
+        // Both have five recent cycles. Only AS100 has 30 in (now - 1800, now].
+        // Older activity still contributes to the daily column.
+        for asn in [100, 200] {
+            for age in (0..5).chain(600..624).chain([1800, 3600]) {
+                batch.push(DbWriteOp::RecordFlap {
+                    asn,
+                    prefix: format!("10.{asn}.0.0/24"),
+                    ts: now - age,
+                });
+            }
+        }
+        batch.push(DbWriteOp::RecordFlap {
+            asn: 100,
+            prefix: "10.100.1.0/24".into(),
+            ts: now - 1799,
+        });
+        Db::flush_buffer(&db.get_pool(), None, batch);
+        let stats = db.get_top_stats_at(now);
+        assert_eq!(stats.flapping_network_count, Some(1));
+        assert_eq!(stats.active_flaps[0].asn, 100);
+        assert_eq!(stats.active_flaps[0].recent, 5);
+        assert_eq!(stats.active_flaps[0].expires_at, now + 1);
+        assert_eq!(stats.flappiest_networks[0].flap_count, 32);
+        assert_eq!(stats.flappiest_networks[0].prefix, "10.100.0.0/24");
+        assert_eq!(
+            db.rank_flaps(now, 100, false)
+                .unwrap()
+                .flappiest_networks
+                .len(),
+            1
+        );
+        let expired = db.get_top_stats_at(now + 1);
+        assert_eq!(expired.flapping_network_count, Some(0));
+        assert!(expired.active_flaps.is_empty());
+        assert!(expired.flappiest_networks.is_empty());
     }
 
     #[tokio::test]
@@ -1436,22 +1540,20 @@ mod tests {
         let db = Db::new(path.to_str().unwrap(), None);
 
         let t0: i64 = 1_700_000_000;
-        // Batch 1: ASN 100 starts flapping at t0 (10 flaps), ASN 200 starts at t0 + 100 (6 flaps)
-        let mut batch1 = Vec::new();
-        for i in 0..10 {
-            batch1.push(DbWriteOp::RecordFlap {
-                prefix: "10.1.0.0/24".to_string(),
-                asn: 100,
-                ts: t0 + i * 60,
-            });
-        }
-        for i in 0..6 {
-            batch1.push(DbWriteOp::RecordFlap {
-                prefix: "10.2.0.0/24".to_string(),
-                asn: 200,
-                ts: t0 + 100 + i * 60,
-            });
-        }
+        let cycles = |asn, prefix: &str, start, count| {
+            (0..count)
+                .map(|i| DbWriteOp::RecordFlap {
+                    prefix: prefix.to_owned(),
+                    asn,
+                    ts: start + i * 10,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Include earlier activity in the daily counts and streaks.
+        let mut batch1 = cycles(100, "10.1.0.0/24", t0, 25);
+        batch1.extend(cycles(200, "10.2.0.0/24", t0 + 50, 25));
+        batch1.extend(cycles(100, "10.1.0.0/24", t0 + 480, 6));
+        batch1.extend(cycles(200, "10.2.0.0/24", t0 + 480, 5));
         Db::flush_buffer(&db.get_pool(), None, batch1);
 
         let s1 = db.get_top_stats_at(t0 + 600);
@@ -1460,7 +1562,7 @@ mod tests {
         assert_eq!(s1.flappiest_networks[0].flapping_since, t0);
         assert_eq!(s1.flappiest_networks[0].leader_since, t0 + 600);
         assert_eq!(s1.flappiest_networks[1].asn, 200);
-        assert_eq!(s1.flappiest_networks[1].flapping_since, t0 + 100);
+        assert_eq!(s1.flappiest_networks[1].flapping_since, t0 + 50);
         assert_eq!(s1.flappiest_networks[1].leader_since, 0);
 
         assert_eq!(
@@ -1471,38 +1573,21 @@ mod tests {
         // flap streak, while the time spent at #1 starts over.
         assert!(db.get_top_stats_at(t0 + 840).flappiest_networks.is_empty());
         let t1 = t0 + 1800;
-        Db::flush_buffer(
-            &db.get_pool(),
-            None,
-            vec![DbWriteOp::RecordFlap {
-                prefix: "10.1.0.0/24".to_string(),
-                asn: 100,
-                ts: t1,
-            }],
-        );
-
-        let s2 = db.get_top_stats_at(t1 + 10);
+        Db::flush_buffer(&db.get_pool(), None, cycles(100, "10.1.0.0/24", t1, 5));
+        assert!(db.get_top_stats_at(t1 + 39).flappiest_networks.is_empty());
+        let s2 = db.get_top_stats_at(t1 + 40);
         assert_eq!(s2.flappiest_networks[0].asn, 100);
         assert_eq!(s2.flappiest_networks[0].flapping_since, t0);
-        assert_eq!(s2.flappiest_networks[0].leader_since, t1 + 10);
+        assert_eq!(s2.flappiest_networks[0].leader_since, t1 + 40);
         assert_eq!(s2.flappiest_networks.len(), 1);
 
         // Batch 3: ASN 200 resumes flapping after > 30m gap and overtakes #1
         let t2 = t0 + 3600;
-        let mut batch3 = Vec::new();
-        batch3.push(DbWriteOp::RecordFlap {
-            prefix: "10.3.0.0/24".to_string(),
-            asn: 100,
-            ts: t2,
-        });
         // ASN 200 has fewer daily cycles but more recent activity.
-        for i in 0..3 {
-            batch3.push(DbWriteOp::RecordFlap {
-                prefix: "10.2.0.0/24".to_string(),
-                asn: 200,
-                ts: t2 + i * 10,
-            });
-        }
+        let mut batch3 = cycles(100, "10.3.0.0/24", t2 - 600, 25);
+        batch3.extend(cycles(100, "10.3.0.0/24", t2, 5));
+        batch3.extend(cycles(200, "10.2.0.0/24", t2, 25));
+        batch3.extend(cycles(200, "10.2.1.0/24", t2, 5));
         Db::flush_buffer(&db.get_pool(), None, batch3);
 
         let s3 = db.get_top_stats_at(t2 + 250);
@@ -1512,8 +1597,8 @@ mod tests {
         assert_eq!(s3.flappiest_networks[1].asn, 100);
         assert_eq!(s3.flappiest_networks[1].leader_since, 0);
         assert_eq!(s3.flappiest_networks[1].prefix, "10.3.0.0/24");
-        assert_eq!(s3.flappiest_networks[1].flap_count, 12);
-        assert_eq!(s3.flappiest_networks[0].flap_count, 9);
+        assert_eq!(s3.flappiest_networks[1].flap_count, 66);
+        assert_eq!(s3.flappiest_networks[0].flap_count, 60);
     }
 
     #[tokio::test]

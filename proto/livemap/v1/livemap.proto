@@ -94,7 +94,7 @@ message GetSummaryResponse {
     repeated CountryNetworkStats country_network_stats = 31;
     repeated PeeringHubStats peering_hubs = 32;
     repeated RegionalBackboneStats regional_backbone = 33;
-    // Distinct ASNs with a confirmed flap in the last five minutes, before ranking.
+    // Distinct ASNs meeting both rolling minimums, before the leaderboard limit.
     optional uint32 flapping_network_count = 34;
     repeated MitigationMarker mitigations = 35;
     // Distinct blackholed prefixes across all origin ASNs in the same window.
@@ -102,6 +102,10 @@ message GetSummaryResponse {
     MitigationBreakdown mitigation_breakdown = 37;
     repeated MitigationCountry mitigation_countries = 38;
     repeated FlappingCountry flapping_countries = 39;
+    // Confirmed cycles required per ASN in the last five minutes. Absent on older collectors.
+    uint32 flapping_min_count = 40;
+    // The same ASN must also reach this count in the last 30 minutes, including the last five.
+    uint32 flapping_half_hour_min_count = 41;
 }
 
 message SourceStats {
@@ -161,7 +165,7 @@ message UpstreamTransitStats {
     float percentage = 4;
 }
 
-// Five-minute totals before leaderboard thresholds. Each active ASN belongs
+// Five-minute totals for qualifying networks. Each active ASN belongs
 // to the country of its busiest flapping prefix, or the unknown group.
 message FlappingCountry {
     string country_code = 1;

@@ -740,6 +740,8 @@ export function BroadcastDeck({
     cloudflareOutages,
     flappiestNetworks,
     flappingNetworkCount,
+    flappingMinCount,
+    flappingHalfHourMinCount,
     volatileCountries,
     countryNetworkStats,
     ipv4PrefixCount,
@@ -1106,7 +1108,7 @@ export function BroadcastDeck({
                     <span className="font-mono-num font-bold">
                       {flappingNetworkCount.toLocaleString('en-US')}
                     </span>
-                    {flappingNetworkCount === 1 ? ' network' : ' networks'} flapped in the last 5 min
+                    {flappingNetworkCount === 1 ? ' network qualifies' : ' networks qualify'}
                   </span>
                 )}
                 {displayedSlide === 'ddos' && (
@@ -1117,8 +1119,8 @@ export function BroadcastDeck({
                     {' · '}last 5 min
                   </span>
                 )}
-                {displayedSlide === 'flappiest' && telemetry.flappingCountries.length > 0
-                  ? 'Routes flap when they repeatedly disappear and return. The map uses the country of each network’s most unstable prefix.'
+                {displayedSlide === 'flappiest'
+                  ? `At least ${flappingHalfHourMinCount} confirmed flaps in 30 minutes, including ${flappingMinCount} or more in the last 5 minutes.`
                   : meta.explainer}
                 {displayedSlide === 'vulnerabilities' && catalog?.refreshFailed && catalog.updatedAt > 0n && (
                   <span className="text-[#ffca7a]"> · Cached</span>
@@ -1187,9 +1189,7 @@ export function BroadcastDeck({
             {displayedSlide === 'flappiest' &&
               (!flappiestLeader ? (
                 <p className="text-center text-deck-emphasis text-[#c2d6ea]">
-                  {flappingNetworkCount === 0
-                    ? 'No confirmed flaps in the last five minutes.'
-                    : 'Networks enter the ranking after five confirmed flaps in 24 hours.'}
+                  No networks currently meet both thresholds.
                 </p>
               ) : (
                 <table className="w-full table-fixed text-right leading-none" aria-label="Networks ranked by flaps in the last five minutes">

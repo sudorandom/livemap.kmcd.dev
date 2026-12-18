@@ -601,6 +601,8 @@ impl LiveMapTrait for LiveMapServiceImpl {
             last_rpki_status: EnumValue::from(RPKIStatus::Unspecified),
             flappiest_network_stats: flaps.leaders,
             flapping_network_count: flaps.network_count,
+            flapping_min_count: db::MIN_RECENT_FLAPS,
+            flapping_half_hour_min_count: db::MIN_HALF_HOUR_FLAPS,
             flapping_countries: flaps.countries,
             mitigations: mitigations.markers,
             mitigation_countries: mitigations.countries,
@@ -3248,9 +3250,9 @@ mod alert_helper_tests {
     fn flap_map_groups_every_active_asn_and_keeps_unknown_locations() {
         let active = [
             (100, "192.0.2.0/24", 8, 320),
-            (200, "2001:db8::/32", 4, 310),
-            (300, "198.51.100.0/24", 2, 330),
-            (400, "203.0.113.0/24", 1, 350),
+            (200, "2001:db8::/32", 7, 310),
+            (300, "198.51.100.0/24", 6, 330),
+            (400, "203.0.113.0/24", 5, 350),
         ]
         .map(|(asn, prefix, recent, expires_at)| db::ActiveFlap {
             asn,
@@ -3266,10 +3268,10 @@ mod alert_helper_tests {
         assert_eq!(groups.len(), 3);
         assert_eq!(groups[0].country_code, "DK");
         assert_eq!(groups[0].network_count, 2);
-        assert_eq!(groups[0].flap_count, 6);
+        assert_eq!(groups[0].flap_count, 13);
         assert_eq!(groups[0].top_networks.len(), 2);
         assert_eq!(groups[0].top_networks[0].asn, 200);
-        assert_eq!(groups[0].top_networks[0].flap_count, 4);
+        assert_eq!(groups[0].top_networks[0].flap_count, 7);
         assert_eq!(groups[0].top_networks[1].asn, 300);
         assert_eq!(groups[0].expires_at, 330);
         assert_eq!(groups[1].country_code, "US");
@@ -3283,14 +3285,14 @@ mod alert_helper_tests {
             .map(|asn| db::ActiveFlap {
                 asn,
                 busiest_prefix: "192.0.2.0/24".into(),
-                recent: 8 - asn,
+                recent: 12 - asn,
                 expires_at: 300 + i64::from(asn),
             })
             .collect();
         let groups = flapping_countries(&active, |_| Some("DK".into()));
         let country = &groups[0];
         assert_eq!(country.network_count, 7);
-        assert_eq!(country.flap_count, 28);
+        assert_eq!(country.flap_count, 56);
         assert_eq!(country.expires_at, 307);
         assert_eq!(country.top_networks.len(), 3);
         assert_eq!(country.top_networks[2].asn, 3);
@@ -3752,6 +3754,8 @@ mod connect_rpc_tests {
             .into_owned();
         assert_eq!(summary.asn_count, 42);
         assert_eq!(summary.flapping_network_count, Some(8));
+        assert_eq!(summary.flapping_min_count, 5);
+        assert_eq!(summary.flapping_half_hour_min_count, 30);
         assert_eq!(summary.flapping_countries[0].country_code, "DK");
         assert_eq!(summary.flapping_countries[0].network_count, 8);
         assert_eq!(
