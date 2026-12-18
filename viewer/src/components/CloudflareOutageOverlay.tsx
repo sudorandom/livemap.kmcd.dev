@@ -1,3 +1,4 @@
+import { placeCardRow } from '../engine/cardRows';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Classification, RPKIStatus, type MitigationMarker } from '../gen/livemap/v1/livemap_pb';
 import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
@@ -527,25 +528,6 @@ export function computePlacedAlerts({
   return placed;
 }
 
-interface OutskirtCardPlacement {
-  marker: PlacedMarker;
-  anchorEdge: 'top' | 'bottom' | 'left' | 'right';
-  /** Card left edge in viewport % */
-  cardLeft: number;
-  /** Card vertical center in viewport % */
-  cardCenterY: number;
-  /** Card width in viewport % */
-  cardWidth: number;
-  /** Leader target point on card edge (viewport %) */
-  anchorX: number;
-  anchorY: number;
-  /** Elbow knee point between beacon and card edge */
-  elbowX: number;
-  elbowY: number;
-  /** Anchor dot offset along horizontal card edge (0..100%) when anchorEdge is top/bottom */
-  anchorDotXPct?: number;
-}
-
 const OUTSKIRT_MARGIN_X = 1.1;
 const FULLFRAME_TOP_LEFT_BOUND = 13.5; // Keep far corners open while giving 3 wide timelapse cards room
 const FULLFRAME_TOP_RIGHT_BOUND = 86.5;
@@ -556,61 +538,6 @@ const FULLFRAME_BOTTOM_SHELF_Y = 85.4; // Clears enlarged timelapse legend bar c
 const BROADCAST_TOP_ROW_Y = 6.2;
 const BROADCAST_BOTTOM_SHELF_Y = 77.6; // Sits snugly over Antarctica right above BroadcastDeck
 const CARD_HALF_H_PCT = 4.6; // Approx half-height of broadcast-legible card in % at 16:9
-
-/**
- * Solves a 1D non-overlapping horizontal row of cards clamped within [leftBound, rightBound]
- * while keeping cards aligned as closely as possible to their geographic xPct.
- */
-function solveHorizontalRow(
-  items: PlacedMarker[],
-  leftBound: number,
-  rightBound: number,
-  baseCardW: number,
-  baseGap: number,
-): { xs: number[]; cardW: number } {
-  const availW = rightBound - leftBound;
-  const neededW = items.length * baseCardW + Math.max(0, items.length - 1) * baseGap;
-  const scale = neededW > availW ? availW / neededW : 1;
-  const cardW = baseCardW * scale;
-  const minStep = (baseCardW + baseGap) * scale;
-  const halfW = cardW / 2;
-
-  const xs = items.map((m, idx) => {
-    const targetX = m.hasLocation ? m.xPct : rightBound - halfW - idx * 0.01;
-    return Math.max(leftBound + halfW, Math.min(rightBound - halfW, targetX));
-  });
-
-  // Forward pass: push right on horizontal overlap
-  for (let i = 1; i < xs.length; i++) {
-    if (xs[i] < xs[i - 1] + minStep) {
-      xs[i] = xs[i - 1] + minStep;
-    }
-  }
-
-  // Backward pass: clamp right edge and push left cleanly
-  const maxX = rightBound - halfW;
-  if (xs[xs.length - 1] > maxX) {
-    xs[xs.length - 1] = maxX;
-  }
-  for (let i = xs.length - 2; i >= 0; i--) {
-    if (xs[i] > xs[i + 1] - minStep) {
-      xs[i] = xs[i + 1] - minStep;
-    }
-  }
-
-  // Final left clamp
-  const minX = leftBound + halfW;
-  if (xs[0] < minX) {
-    xs[0] = minX;
-    for (let i = 1; i < xs.length; i++) {
-      if (xs[i] < xs[i - 1] + minStep) {
-        xs[i] = xs[i - 1] + minStep;
-      }
-    }
-  }
-
-  return { xs, cardW };
-}
 
 const MAX_TOP_ROW_CARDS_FULLFRAME = 3;
 const MAX_TOP_ROW_CARDS_BROADCAST = 2;
@@ -628,7 +555,7 @@ function computeOutskirtCards(
   markers: PlacedMarker[],
   fullFrame: boolean,
   retainedIds?: Set<string>,
-): OutskirtCardPlacement[] {
+) {
   if (markers.length === 0) return [];
 
   const maxTopCards = fullFrame ? MAX_TOP_ROW_CARDS_FULLFRAME : MAX_TOP_ROW_CARDS_BROADCAST;
@@ -694,84 +621,17 @@ function computeOutskirtCards(
 
   const finalTop = [...topRow, ...topUnlocated].slice(0, maxTopCards);
   const finalBottom = [...bottomLocated, ...bottomUnlocated].slice(0, MAX_BOTTOM_ROW_CARDS);
-  const placements: OutskirtCardPlacement[] = [];
-
-  if (finalTop.length > 0) {
-    const topLeftBound = fullFrame ? FULLFRAME_TOP_LEFT_BOUND : BROADCAST_TOP_LEFT_BOUND;
-    const topRightBound = fullFrame ? FULLFRAME_TOP_RIGHT_BOUND : BROADCAST_TOP_RIGHT_BOUND;
-    const { xs, cardW } = solveHorizontalRow(
-      finalTop,
-      topLeftBound,
-      topRightBound,
-      23.2,
-      1.1,
-    );
-    const halfW = cardW / 2;
-    const cardBottomY = topRowY + CARD_HALF_H_PCT;
-
-    for (let i = 0; i < finalTop.length; i++) {
-      const marker = finalTop[i];
-      const cx = xs[i];
-      const cardLeft = cx - halfW;
-      const cardRight = cx + halfW;
-      // Anchor along bottom edge as close to marker.xPct as possible for crisp, minimal-bend drops
-      const anchorX = marker.hasLocation
-        ? Math.max(cardLeft + 2.0, Math.min(cardRight - 2.0, marker.xPct))
-        : cx;
-      const anchorDotXPct = ((anchorX - cardLeft) / cardW) * 100;
-      const elbowY = Math.min(marker.yPct - 1.4, cardBottomY + 2.4);
-      placements.push({
-        marker,
-        anchorEdge: 'bottom',
-        cardLeft,
-        cardCenterY: topRowY,
-        cardWidth: cardW,
-        anchorX,
-        anchorY: cardBottomY,
-        elbowX: anchorX,
-        elbowY: Math.max(cardBottomY + 0.4, elbowY),
-        anchorDotXPct,
-      });
-    }
-  }
-
-  if (finalBottom.length > 0) {
-    const { xs, cardW } = solveHorizontalRow(
-      finalBottom,
-      OUTSKIRT_MARGIN_X,
-      100 - OUTSKIRT_MARGIN_X,
-      23.6,
-      1.1,
-    );
-    const halfW = cardW / 2;
-    const cardTopY = bottomShelfY - CARD_HALF_H_PCT;
-
-    for (let i = 0; i < finalBottom.length; i++) {
-      const marker = finalBottom[i];
-      const cx = xs[i];
-      const cardLeft = cx - halfW;
-      const cardRight = cx + halfW;
-      const anchorX = marker.hasLocation
-        ? Math.max(cardLeft + 2.0, Math.min(cardRight - 2.0, marker.xPct))
-        : cx;
-      const anchorDotXPct = ((anchorX - cardLeft) / cardW) * 100;
-      const elbowY = Math.max(marker.yPct + 1.5, cardTopY - 2.4);
-      placements.push({
-        marker,
-        anchorEdge: 'top',
-        cardLeft,
-        cardCenterY: bottomShelfY,
-        cardWidth: cardW,
-        anchorX,
-        anchorY: cardTopY,
-        elbowX: anchorX,
-        elbowY,
-        anchorDotXPct,
-      });
-    }
-  }
-
-  return placements;
+  return [
+    ...placeCardRow(finalTop, {
+      left: fullFrame ? FULLFRAME_TOP_LEFT_BOUND : BROADCAST_TOP_LEFT_BOUND,
+      right: fullFrame ? FULLFRAME_TOP_RIGHT_BOUND : BROADCAST_TOP_RIGHT_BOUND,
+      width: 23.2, gap: 1.1, centerY: topRowY, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'bottom',
+    }),
+    ...placeCardRow(finalBottom, {
+      left: OUTSKIRT_MARGIN_X, right: 100 - OUTSKIRT_MARGIN_X,
+      width: 23.6, gap: 1.1, centerY: bottomShelfY, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'top',
+    }),
+  ];
 }
 
 type AlertCardPhase = 'active' | 'holding' | 'fading';
@@ -1213,38 +1073,13 @@ export function CloudflareOutageOverlay({
             const borderCol = isAlert ? 'rgba(255, 60, 70, 0.62)' : 'rgba(255, 168, 58, 0.56)';
             const subColor = isAlert ? '#ff7a82' : '#ffd08a';
 
-            const anchorDotStyle: React.CSSProperties =
-              anchorEdge === 'top'
-                ? {
-                    backgroundColor: accentHex,
-                    boxShadow: `0 0 10px ${accentHex}`,
-                    top: '-0.24rem',
-                    left: `${anchorDotXPct ?? 50}%`,
-                    transform: 'translateX(-50%)',
-                  }
-                : anchorEdge === 'bottom'
-                  ? {
-                      backgroundColor: accentHex,
-                      boxShadow: `0 0 10px ${accentHex}`,
-                      bottom: '-0.24rem',
-                      left: `${anchorDotXPct ?? 50}%`,
-                      transform: 'translateX(-50%)',
-                    }
-                  : anchorEdge === 'right'
-                    ? {
-                        backgroundColor: accentHex,
-                        boxShadow: `0 0 10px ${accentHex}`,
-                        top: '50%',
-                        right: '-0.24rem',
-                        transform: 'translateY(-50%)',
-                      }
-                    : {
-                        backgroundColor: accentHex,
-                        boxShadow: `0 0 10px ${accentHex}`,
-                        top: '50%',
-                        left: '-0.24rem',
-                        transform: 'translateY(-50%)',
-                      };
+            const anchorDotStyle: React.CSSProperties = {
+              backgroundColor: accentHex,
+              boxShadow: `0 0 10px ${accentHex}`,
+              [anchorEdge]: '-0.24rem',
+              left: `${anchorDotXPct}%`,
+              transform: 'translateX(-50%)',
+            };
 
             return (
               <div

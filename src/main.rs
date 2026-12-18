@@ -34,6 +34,7 @@ pub mod cloudflare;
 pub mod db;
 pub mod map;
 mod mitigations;
+use mitigations::MitigationSignal;
 
 pub mod rolling_windows;
 pub mod stats;
@@ -41,8 +42,8 @@ use rolling_windows::*;
 use stats::*;
 
 use classifier::{
-    ClassificationType, Classifier, DiskTrie, MessageContext, OUTAGE_HOLDOFF_SECS, PendingEvent,
-    SharedStr, is_beacon_prefix, is_research_asn,
+    BlackholeTags, ClassificationType, Classifier, DiskTrie, MessageContext, OUTAGE_HOLDOFF_SECS,
+    PendingEvent, SharedStr, is_beacon_prefix, is_research_asn,
 };
 use db::{ClassificationStats, Db};
 use map::Geolocation;
@@ -144,7 +145,7 @@ struct AppState {
     beacon_stats: CumulativeStats,
     research_stats: CumulativeStats,
     class_stats: HashMap<ClassificationType, CumulativeStats>,
-    input_tx: mpsc::Sender<(PendingEvent, bool)>,
+    input_tx: mpsc::Sender<(PendingEvent, Option<MitigationSignal>)>,
     max_lag: AtomicU64,
     ingestion_start_ts: i64,
     cached_global_asn_count: AtomicU64,
@@ -558,6 +559,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
             flapping_network_count: flaps.network_count,
             mitigations: mitigations.markers,
             mitigation_prefix_count: Some(mitigations.prefix_count),
+            mitigation_breakdown: MessageField::some(mitigations.breakdown),
             largest_org_name,
             largest_org_ipv4_count,
             rpki_valid_ipv4: self.state.top_rpki_valid_ipv4.load(Ordering::Relaxed),
@@ -668,27 +670,31 @@ fn extract_as_path(as_path: Option<&AsPath>) -> (Vec<u32>, usize, SharedStr) {
 }
 
 #[inline]
-fn has_ddos_community(communities: Option<&Vec<MetaCommunity>>, net: IpNet) -> bool {
+fn blackhole_tags(communities: Option<&Vec<MetaCommunity>>, net: IpNet) -> Option<BlackholeTags> {
     let (is_eligible, is_host_route) = match net {
         IpNet::V4(v4) => (v4.prefix_len() >= 24, v4.prefix_len() == 32),
         IpNet::V6(v6) => (v6.prefix_len() >= 48, v6.prefix_len() == 128),
     };
     if !is_eligible {
-        return false;
+        return None;
     }
-    let Some(comms) = communities else {
-        return false;
-    };
-    for comm in comms {
+    let mut standard = false;
+    let mut other = false;
+    for comm in communities? {
         if let MetaCommunity::Plain(Community::Custom(asn, 666)) = comm {
-            // RFC 7999 well-known BLACKHOLE (65535:666) on /24+ v4 or /48+ v6,
-            // or legacy provider ASN:666 strictly on host routes (/32 v4, /128 v6).
-            if u32::from(*asn) == 65535 || is_host_route {
-                return true;
+            if u32::from(*asn) == 65535 {
+                standard = true;
+            } else if is_host_route {
+                other = true;
             }
         }
     }
-    false
+    match (standard, other) {
+        (true, true) => Some(BlackholeTags::Both),
+        (true, false) => Some(BlackholeTags::Standard),
+        (false, true) => Some(BlackholeTags::Other),
+        _ => None,
+    }
 }
 
 enum RawWorkItem {
@@ -725,8 +731,7 @@ fn session_context(
         path_str: empty_shared_str(),
         raw_path: Vec::new(),
         path_len: 0,
-        comm_str: empty_shared_str(),
-        is_ddos_community: false,
+        blackhole_tags: None,
         prefix_net: None,
         origin_asn: 0,
     }
@@ -773,7 +778,7 @@ fn decode_update(item: RawWorkItem, batches: &mut [Vec<Observation>]) -> Option<
                 });
                 for prefix in announcements.into_iter().flat_map(|a| a.prefixes) {
                     if let Ok(net) = prefix.parse() {
-                        ctx.is_ddos_community = has_ddos_community(communities.as_ref(), net);
+                        ctx.blackhole_tags = blackhole_tags(communities.as_ref(), net);
                         emit(msg.peer, net, ctx.clone());
                     }
                 }
@@ -822,7 +827,7 @@ fn decode_update(item: RawWorkItem, batches: &mut [Vec<Observation>]) -> Option<
                         .filter(|asn| *asn != 0)
                         .or_else(|| ctx.raw_path.last().copied())
                         .unwrap_or_default();
-                    ctx.is_ddos_community = has_ddos_community(elem.communities.as_ref(), net);
+                    ctx.blackhole_tags = blackhole_tags(elem.communities.as_ref(), net);
                 }
                 emit(ph.peer_ip, net, ctx);
             }
@@ -848,7 +853,7 @@ impl BgpWorkerPool {
         num_workers: usize,
         classifier: Arc<Classifier>,
         geo: Arc<Geolocation>,
-        tx: mpsc::Sender<(PendingEvent, bool)>,
+        tx: mpsc::Sender<(PendingEvent, Option<MitigationSignal>)>,
         handle: tokio::runtime::Handle,
     ) -> Self {
         // Deal short batches to parallel parsers. Each parser has a dedicated
@@ -950,11 +955,14 @@ fn process_observation(
     Observation { net, peer_ip, ctx }: Observation,
     classifier: &Arc<Classifier>,
     geo: &Arc<Geolocation>,
-    tx: &mpsc::Sender<(PendingEvent, bool)>,
+    tx: &mpsc::Sender<(PendingEvent, Option<MitigationSignal>)>,
     handle: &tokio::runtime::Handle,
 ) {
     let prefix_geo = geo.lookup(net.addr());
-    let has_prefix_geo = prefix_geo.is_some();
+    let mitigation = ctx.blackhole_tags.map(|tags| MitigationSignal {
+        tags,
+        location: prefix_geo.as_ref().map(|g| (g.lat, g.lon)),
+    });
     let geo_data = prefix_geo.or_else(|| geo.lookup(peer_ip));
     let (lat, lon, city, country) = match geo_data {
         Some(gd) => (gd.lat, gd.lon, gd.city, gd.country),
@@ -989,7 +997,7 @@ fn process_observation(
         country: None,
         num_flaps: 0,
     });
-    if let Err(mpsc::error::TrySendError::Full(event)) = tx.try_send((pending, has_prefix_geo)) {
+    if let Err(mpsc::error::TrySendError::Full(event)) = tx.try_send((pending, mitigation)) {
         let _ = tx.blocking_send(event);
     }
 
@@ -1001,7 +1009,7 @@ fn process_observation(
             tokio::time::sleep(Duration::from_secs(OUTAGE_HOLDOFF_SECS as u64)).await;
             let check_now = Utc::now().timestamp();
             if let Some(event) = c.check_outage(&p, check_now) {
-                let _ = t.send((event, false)).await;
+                let _ = t.send((event, None)).await;
             }
         });
     }
@@ -2034,7 +2042,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     });
-    let (tx, mut rx) = mpsc::channel::<(PendingEvent, bool)>(200000);
+    let (tx, mut rx) = mpsc::channel::<(PendingEvent, Option<MitigationSignal>)>(200000);
     let geo = Arc::new(Geolocation::new(args.mmdb));
     let mut class_stats = HashMap::new();
     for i in [1, 2, 3, 4, 5, 6, 8, 9, 10] {
@@ -2878,7 +2886,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     local_as_names.clear();
                     local_as_orgs.clear();
 
-                    for (pending, has_prefix_geo) in batched.drain(..) {
+                    for (pending, mitigation) in batched.drain(..) {
                         let lag = now - pending.timestamp;
                         if lag > max_lag {
                             max_lag = lag;
@@ -2918,10 +2926,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         *aggregate_buffer.entry(key).or_insert(0) += 1;
 
                         if pending.classification_type == ClassificationType::DDoSMitigation
-                            && let Some(prefix) = pending.prefix_net
+                            && let (Some(prefix), Some(signal)) = (pending.prefix_net, mitigation)
                         {
-                            let location = has_prefix_geo.then_some((pending.lat, pending.lon));
-                            mitigations.record(pending.asn, &pending.as_name, prefix, location, pending.timestamp, now);
+                            mitigations.record(pending.asn, &pending.as_name, prefix, signal, pending.timestamp, now);
                         }
 
                         if pending.classification_type != pending.old_classification && matches!(
@@ -3361,7 +3368,7 @@ mod alert_helper_tests {
     }
 
     #[test]
-    fn test_has_ddos_community_strict_rfc7999_and_host_routes() {
+    fn test_blackhole_tags_strict_rfc7999_and_host_routes() {
         let rfc7999 = vec![MetaCommunity::Plain(Community::Custom(
             Asn::from(65535u32),
             666,
@@ -3382,22 +3389,55 @@ mod alert_helper_tests {
         let v6_128 = IpNet::from_str("2001:db8:1::1/128").unwrap();
 
         // RFC 7999 (65535:666) allowed on /24+ v4 and /48+ v6, rejected on /21 v4 and /32 v6
-        assert!(!has_ddos_community(Some(&rfc7999), v4_21));
-        assert!(has_ddos_community(Some(&rfc7999), v4_24));
-        assert!(has_ddos_community(Some(&rfc7999), v4_32));
-        assert!(!has_ddos_community(Some(&rfc7999), v6_32));
-        assert!(has_ddos_community(Some(&rfc7999), v6_48));
-        assert!(has_ddos_community(Some(&rfc7999), v6_128));
+        assert_eq!(blackhole_tags(Some(&rfc7999), v4_21), None);
+        assert_eq!(
+            blackhole_tags(Some(&rfc7999), v4_24),
+            Some(BlackholeTags::Standard)
+        );
+        assert_eq!(
+            blackhole_tags(Some(&rfc7999), v4_32),
+            Some(BlackholeTags::Standard)
+        );
+        assert_eq!(blackhole_tags(Some(&rfc7999), v6_32), None);
+        assert_eq!(
+            blackhole_tags(Some(&rfc7999), v6_48),
+            Some(BlackholeTags::Standard)
+        );
+        assert_eq!(
+            blackhole_tags(Some(&rfc7999), v6_128),
+            Some(BlackholeTags::Standard)
+        );
 
         // Non-RFC7999 provider ASN:666 only allowed on host routes (/32 v4, /128 v6)
-        assert!(!has_ddos_community(Some(&provider_666), v4_24));
-        assert!(has_ddos_community(Some(&provider_666), v4_32));
-        assert!(!has_ddos_community(Some(&provider_666), v6_48));
-        assert!(has_ddos_community(Some(&provider_666), v6_128));
+        assert_eq!(blackhole_tags(Some(&provider_666), v4_24), None);
+        assert_eq!(
+            blackhole_tags(Some(&provider_666), v4_32),
+            Some(BlackholeTags::Other)
+        );
+        assert_eq!(blackhole_tags(Some(&provider_666), v6_48), None);
+        assert_eq!(
+            blackhole_tags(Some(&provider_666), v6_128),
+            Some(BlackholeTags::Other)
+        );
+
+        let mut mixed = [rfc7999, provider_666].concat();
+        assert_eq!(
+            blackhole_tags(Some(&mixed), v4_32),
+            Some(BlackholeTags::Both)
+        );
+        mixed.reverse();
+        assert_eq!(
+            blackhole_tags(Some(&mixed), v6_128),
+            Some(BlackholeTags::Both)
+        );
+        assert_eq!(
+            blackhole_tags(Some(&mixed), v4_24),
+            Some(BlackholeTags::Standard)
+        );
 
         // Large communities ending in :666 never match
-        assert!(!has_ddos_community(Some(&large_666), v4_32));
-        assert!(!has_ddos_community(Some(&large_666), v6_128));
+        assert_eq!(blackhole_tags(Some(&large_666), v4_32), None);
+        assert_eq!(blackhole_tags(Some(&large_666), v6_128), None);
     }
 
     #[test]
@@ -3529,7 +3569,10 @@ mod connect_rpc_tests {
             64496,
             "Example",
             "192.0.2.1/32".parse().unwrap(),
-            Some((30.0, 40.0)),
+            MitigationSignal {
+                tags: BlackholeTags::Standard,
+                location: Some((30.0, 40.0)),
+            },
             now,
             now,
         );
@@ -3583,10 +3626,16 @@ mod connect_rpc_tests {
         assert_eq!(summary.flapping_network_count, Some(8));
         assert_eq!(summary.mitigations.len(), 1);
         assert_eq!(summary.mitigation_prefix_count, Some(1));
+        let breakdown = summary.mitigation_breakdown.as_option().unwrap();
+        assert_eq!(breakdown.standard_only, 1);
+        assert_eq!(breakdown.ipv4_hosts, 1);
         assert_eq!(summary.mitigations[0].largest_ipv4_prefix_length, 32);
         assert_eq!(summary.mitigations[0].asn, 64496);
         assert_eq!(summary.mitigations[0].prefix_count, 1);
-        assert_eq!(summary.mitigations[0].expires_at, now + 75);
+        let preview = &summary.mitigations[0].recent_prefixes[0];
+        assert_eq!(preview.cidr, "192.0.2.1/32");
+        assert_eq!(preview.origin_count, 1);
+        assert_eq!(summary.mitigations[0].expires_at, now + 300);
         assert_eq!(summary.prefix_count, 100);
         assert_eq!(summary.largest_org_name, "TestOrg");
         let outage_row = summary

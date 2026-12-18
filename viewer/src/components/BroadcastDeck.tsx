@@ -134,7 +134,7 @@ const SLIDE_META: Record<
     title: 'DDoS Mitigation',
     dot: '#d296ff',
     explainer:
-      'To block a DDoS flood, networks ask peers to drop traffic to targeted IPs. We detect blackhole tags in BGP updates.',
+      'Blackhole tags ask peers to drop traffic. We count each prefix once, even when both tag types appear.',
     liveDurationMs: 24_000,
   },
   vulnerabilities: {
@@ -1782,7 +1782,7 @@ export function BroadcastDeck({
                     {mitigations.length.toLocaleString('en-US')} {mitigations.length === 1 ? 'ASN' : 'ASNs'}
                     {mitigationPrefixCount !== undefined &&
                       ` · ${mitigationPrefixCount.toLocaleString('en-US')} ${mitigationPrefixCount === 1 ? 'prefix' : 'prefixes'}`}
-                    {' · '}last 75 s
+                    {' · '}last 5 min
                   </span>
                 )}
                 {meta.explainer}
@@ -1835,7 +1835,10 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'ddos' && (
-              <MitigationPanel items={mitigations} durationMs={activeDurationMs} />
+              <MitigationPanel
+                hasMitigations={hasMitigations}
+                breakdown={mitigationPrefixCount === undefined ? undefined : telemetry.mitigationBreakdown}
+              />
             )}
 
             {displayedSlide === 'vulnerabilities' && (

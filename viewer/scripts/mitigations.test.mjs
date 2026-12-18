@@ -20,12 +20,41 @@ const { BroadcastDeck } = await vite.ssrLoadModule('/src/components/BroadcastDec
 const view = { camera: { cx: 0, cy: 0, zoom: 1 }, mapScale: 0.8, aspect: 16 / 9 };
 const marker = {
   asn: 64496, asName: 'Example', prefixCount: 3, geo: { lat: 0, lon: 45 },
-  expiresAt: BigInt(Math.floor(Date.now() / 1000) + 75),
+  expiresAt: BigInt(Math.floor(Date.now() / 1000) + 300),
 };
+const recentPrefixes = [
+  { cidr: '203.0.113.7/32', originCount: 2, expiresAt: marker.expiresAt },
+  { cidr: '2001:db8::/48', originCount: 1, expiresAt: marker.expiresAt },
+];
 
-test('a summary without alerts can show shields, labeling only significant groups', () => {
+test('map cards list recent prefixes with their distinct origin counts from the summary', () => {
+  const summary = create(GetSummaryResponseSchema, { mitigations: [{ ...marker, recentPrefixes }] });
+  const { mitigations } = mapSummaryResponse(summary, createInitialTelemetry('', false), Date.now());
+  const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items: mitigations, panel: true }));
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /Example AS64496 2 of 3 prefixes Origin ASNs 203\.0\.113\.7\/32 2 2001:db8::\/48 1/);
+  assert.match(html, /aria-label="AS64496 · Example, DDoS Mitigation, 2 of 3 prefixes, 203\.0\.113\.7\/32, 2 origin ASNs, 2001:db8::\/48, 1 origin ASN"/);
+});
+
+test('a long IPv6 preview gets both lines and keeps the prefix length', () => {
+  const cidr = '2001:db8:1234:abcd:ab12:cd34:ef56:7890/128';
+  const items = [{ ...marker, recentPrefixes: [{ ...recentPrefixes[0], cidr }, recentPrefixes[1]] }];
+  const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
+  assert.ok(html.includes('>' + cidr + '<'));
+  assert.match(html, />1 of 3 prefixes</);
+  assert.doesNotMatch(html, /2001:db8::\/48/);
+});
+
+test('an expired origin count disappears even while its network remains active', () => {
+  const items = [{ ...marker, recentPrefixes: [{ ...recentPrefixes[0], expiresAt: 1n }] }];
+  const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
+  assert.match(html, />3 prefixes</);
+  assert.doesNotMatch(html, /203\.0\.113|Origin ASNs|0 of/);
+});
+
+test('other live panels show accessible shields without visible text or mitigation lines', () => {
   const summary = create(GetSummaryResponseSchema, {
-    mitigations: [marker, { ...marker, asn: 64497, prefixCount: 1, geo: { lat: 20, lon: -50 } }],
+    mitigations: [{ ...marker, recentPrefixes }, { ...marker, asn: 64497, prefixCount: 1, geo: { lat: 20, lon: -50 } }],
   });
   const telemetry = mapSummaryResponse(summary, createInitialTelemetry('', false), Date.now());
   assert.equal(telemetry.anomalies.length, 0);
@@ -34,9 +63,9 @@ test('a summary without alerts can show shields, labeling only significant group
     ...view, outages: [], anomalies: [], mitigations: telemetry.mitigations, outskirtCards: true,
   }));
   assert.equal(html.match(/role="img"/g)?.length, 2);
-  assert.match(html, />AS64496 · Example</);
-  assert.match(html, />DDoS Mitigation · 3 prefixes</);
-  assert.doesNotMatch(html, />AS64497/);
+  assert.match(html, /aria-label="AS64496 · Example, DDoS Mitigation · 3 prefixes"/);
+  assert.equal(html.replace(/<[^>]*>/g, '').trim(), '');
+  assert.doesNotMatch(html, /<polyline/);
   const cleared = mapSummaryResponse(create(GetSummaryResponseSchema), telemetry, Date.now());
   assert.deepEqual(cleared.mitigations, []);
 });
@@ -57,19 +86,18 @@ test('expired, missing and overlapping positions do not obscure active alerts', 
   assert.doesNotMatch(html, /AS64497/);
 });
 
-test('a label can shift to fit between two alert connectors', () => {
-  const connections = [47.5, 66].map((x) => ({
+test('a compact shield avoids an alert connector', () => {
+  const connections = [61.25].map((x) => ({
     marker: { hasLocation: true, xPct: x, yPct: 20 }, anchorX: x, anchorY: 72,
   }));
   const html = renderToStaticMarkup(createElement(MitigationMarkers, {
     ...view, items: [marker], alerts: [], connections,
   }));
-  assert.match(html, />DDoS Mitigation · 3 prefixes</);
-  assert.match(html, /left:calc\(50% \+ -3.2rem\)/);
+  assert.equal(html, '');
 });
 
-function panelMarkup(mitigations, mitigationPrefixCount) {
-  const summary = create(GetSummaryResponseSchema, { mitigations, mitigationPrefixCount });
+function panelMarkup(mitigations, mitigationPrefixCount, mitigationBreakdown) {
+  const summary = create(GetSummaryResponseSchema, { mitigations, mitigationPrefixCount, mitigationBreakdown });
   const telemetry = mapSummaryResponse(summary, createInitialTelemetry('', false), Date.now());
   globalThis.window = { location: { search: '?slide=ddos' } };
   try {
@@ -79,73 +107,74 @@ function panelMarkup(mitigations, mitigationPrefixCount) {
   }
 }
 
-function panelText(mitigations, mitigationPrefixCount) {
-  return panelMarkup(mitigations, mitigationPrefixCount).replace(/<[^>]*>/g, ' ');
-}
+const breakdown = {
+  standardOnly: 6, otherOnly: 3, both: 1,
+  ipv4Hosts: 5, ipv4Blocks: 2, ipv6Hosts: 2, ipv6Blocks: 1,
+};
 
-test('a lone network keeps the second column empty', () => {
-  const html = panelMarkup([{ ...marker, ipv4PrefixCount: 1, largestIpv4PrefixLength: 32, prefixCount: 1 }], 1);
-  assert.match(html, /<ol\b[^>]*class="[^"]*grid-cols-2[^"]*">/);
-  assert.equal(html.match(/<li\b/g)?.length, 1);
+test('the panel compares tags and targets across all five-minute prefixes without repeating ASNs', () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({ ...marker, asn: 64496 + i, prefixCount: 1 }));
+  const html = panelMarkup(items, 10, breakdown);
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /10 ASNs · 10 prefixes · last 5 min/);
+  assert.match(text, /65535:666 only 6 Other :666 only 3 Both tags 1/);
+  assert.match(text, /IPv4 IPv6 Single IP 5 2 Address block 2 1/);
+  assert.doesNotMatch(text, /AS64496|Example/);
+  const bars = [...html.slice(html.indexOf('Prefixes by blackhole tag')).matchAll(/width:([\d.]+)%;background:/g)];
+  assert.deepEqual(bars.map((bar) => Number(bar[1])), [60, 30, 10, 50, 20, 20, 10]);
 });
 
-test('the DDoS panel gives names a full line and room to wrap in two-row layouts', () => {
-  const networks = Array.from({ length: 6 }, (_, i) => ({
-    ...marker, asn: 64500 + i, asName: 'Example Regional Internet Services and Communications',
-    ipv4PrefixCount: 1, largestIpv4PrefixLength: 32,
-  }));
-  for (const count of [1, 2, 3, 4]) {
-    const html = panelMarkup(networks.slice(0, count), count);
-    assert.equal(html.match(/basis-full line-clamp-2/g)?.length, count);
-    assert.equal(html.match(/>1 prefix</g)?.length, count);
+test('missing or stale breakdowns never imply zero activity', () => {
+  assert.match(panelMarkup([marker], 3), /Prefix breakdown unavailable/);
+  const stale = panelMarkup([marker, { ...marker, asn: 4, expiresAt: 1n }], 10, breakdown);
+  assert.match(stale, /Prefix breakdown unavailable/);
+  assert.doesNotMatch(stale, /10 prefixes|Both tags/);
+  assert.match(panelMarkup([], 0, {}), /No recent mitigation signals/);
+});
+
+test('one tagged prefix can occupy a whole bar, with other buckets at zero', () => {
+  const html = panelMarkup([{ ...marker, prefixCount: 1 }], 1, { standardOnly: 1, ipv6Hosts: 1 });
+  assert.match(html, /width:100%;background:/);
+  assert.match(html, /width:0%;background:/);
+  assert.doesNotMatch(html, /NaN|Infinity/);
+});
+
+test('a busy map connects only the current page and shares a pin for co-located networks', () => {
+  const items = Array.from({ length: 20 }, (_, i) => ({ ...marker, recentPrefixes, asn: 1000 + i }));
+  const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
+  assert.equal(html.match(/role="img"/g)?.length, 6);
+  assert.equal(html.match(/<ellipse /g)?.length, 14);
+  assert.equal(html.match(/viewBox="0 0 24 24"/g)?.length, 1);
+  assert.doesNotMatch(html, /AS1006|AS1019/);
+  const leaders = [...html.matchAll(/<polyline points="([^"]+)" stroke="#d296ff"/g)];
+  assert.equal(leaders.length, 6);
+  const ends = new Set();
+  for (const [, points] of leaders) {
+    const [pin, , end] = points.split(' ');
+    const [x, y] = pin.split(',').map(Number);
+    assert.ok(Math.abs(x - 61.25) < 1e-6 && Math.abs(y - 43.5) < 1e-6);
+    ends.add(end);
   }
-  const dense = panelMarkup(networks, 6);
-  assert.doesNotMatch(dense, /basis-full line-clamp-2/);
-  assert.equal(dense.match(/<li\b/g)?.length, 6);
+  assert.equal(ends.size, 6);
+  const positions = [...html.matchAll(/role="img"[^>]+style="left:([^%]+)%;top:([^%]+)%/g)];
+  assert.equal(positions.length, 6);
+  for (const [i, [, x, y]] of positions.entries()) {
+    assert.ok(+y < 8 || (+y > 75 && +y < 81));
+    assert.ok(+x >= 1 && +x + 17 <= 99);
+    assert.ok(positions.slice(i + 1).every(([, x2, y2]) => y !== y2 || Math.abs(+x - +x2) >= 17));
+  }
 });
 
-test('network bars share a prefix-count scale across families and pages', () => {
-  const html = panelMarkup([
-    ...[24, 25, 26, 32].map((length, i) => ({
-      ...marker, asn: 10 + i, prefixCount: i === 3 ? 10 : 2,
-      ipv4PrefixCount: i === 3 ? 10 : 2, largestIpv4PrefixLength: length,
-    })),
-    { ...marker, asn: 20, prefixCount: 5, ipv6PrefixCount: 5, largestIpv6PrefixLength: 48 },
-  ], 21);
-  const bars = [...html.matchAll(/<li\b.*?width:([\d.]+)%;.*?<\/li>/g)];
-  assert.deepEqual(bars.map((bar) => Number(bar[1])), [20, 20, 20, 50]);
-  assert.doesNotMatch(html, /AS13|Largest block/);
-  assert.match(html, />1\/2</);
-});
-
-test('the DDoS panel ranks each family by widest block, then count, and uses distinct totals', () => {
-  const text = panelText([
-    { ...marker, asn: 1, prefixCount: 6, ipv4PrefixCount: 5, largestIpv4PrefixLength: 32, ipv6PrefixCount: 1, largestIpv6PrefixLength: 48 },
-    { ...marker, asn: 2, prefixCount: 1, ipv4PrefixCount: 1, largestIpv4PrefixLength: 24 },
-    { ...marker, asn: 3, prefixCount: 3, ipv4PrefixCount: 2, largestIpv4PrefixLength: 32, ipv6PrefixCount: 1, largestIpv6PrefixLength: 128 },
-  ], 9);
-  assert.match(text, /DDoS Mitigation\s+3 ASNs · 9 prefixes · last 75 s\s+To block a DDoS flood/);
-  assert.doesNotMatch(text, /A request alone cannot confirm an attack/);
-  assert.doesNotMatch(text, /IPv[46]\s+\/\d+/);
-  assert.match(text, /AS2\s+1 prefix.*AS1\s+5 prefixes.*AS3\s+2 prefixes.*AS1\s+1 prefix.*AS3\s+1 prefix/);
-  assert.match(text, /blackhole tags in BGP/);
-  assert.match(panelText([], 0), /0 ASNs · 0 prefixes/);
-  const stale = panelText([marker, { ...marker, asn: 4, expiresAt: 1n }], 5);
-  assert.match(stale, /1 ASN · last 75 s/);
-  assert.doesNotMatch(stale, /AS4|5 prefixes/);
-});
-
-test('full view labels every active ASN even at the same location and above the old cap', () => {
-  const items = Array.from({ length: 100 }, (_, i) => ({ ...marker, asn: 1000 + i, prefixCount: 1 }));
-  items.push({ ...marker, asn: 2000, geoExpiresAt: 1n }, { ...marker, asn: 3000, expiresAt: 1n });
+test('missing or expired geography never draws a line to an invented location', () => {
+  const items = [
+    { ...marker, asn: 10, geoExpiresAt: 1n },
+    { ...marker, asn: 11, geo: undefined },
+    { ...marker, asn: 12, expiresAt: 1n },
+  ];
   const html = renderToStaticMarkup(createElement(MitigationMarkers, {
-    ...view, items, showAll: true,
+    ...view, items, panel: true,
   }));
-  assert.equal(html.match(/role="img"/g)?.length, 101);
-  assert.equal(html.match(/>DDoS Mitigation · 1 prefix</g)?.length, 100);
-  assert.match(html, />AS2000 · Example</);
-  assert.match(html, />No location · 3 prefixes</);
-  assert.doesNotMatch(html, /AS3000/);
-  const positions = [...html.matchAll(/role="img"[^>]+style="left:([^;]+);top:([^;]+)/g)];
-  assert.equal(new Set(positions.map((m) => m[1] + ',' + m[2])).size, 101);
+  assert.equal(html.match(/role="img"/g)?.length, 2);
+  assert.equal(html.match(/>No location</g)?.length, 2);
+  assert.doesNotMatch(html, /AS12|<polyline|<ellipse|<path/);
 });

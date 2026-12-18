@@ -80,6 +80,31 @@ body,
   animation: live-dot-pulse 2.2s ease-in-out infinite;
 }
 
+.mitigation-pulse {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  background: radial-gradient(circle, #c366ff80, #ac4aff30 30%, transparent 70%);
+}
+
+.mitigation-pulse path {
+  transform-origin: center;
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mitigation-pulse path {
+    animation: mitigation-wave 2.55s linear infinite;
+  }
+
+  @keyframes mitigation-wave {
+    0% { transform: scale(0.25); opacity: 0; }
+    12% { transform: scale(0.7); opacity: 0.85; }
+    45% { transform: scale(1.23); opacity: 0.48; }
+    90%, 100% { transform: scale(1.65); opacity: 0; }
+  }
+}
+
 @keyframes flappy-hop {
   0% {
     transform: translateY(0) rotate(-6deg);

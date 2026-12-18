@@ -3,6 +3,7 @@ import {
   Classification,
   FlappiestNetworkStatsSchema,
   GetRecentVulnerabilitiesResponseSchema,
+  MitigationBreakdownSchema,
   MitigationMarkerSchema,
   RPKIStatus,
 } from '../gen/livemap/v1/livemap_pb';
@@ -688,17 +689,30 @@ export class DemoStreamRunner {
         vulnerabilityCatalog: prev.vulnerabilityCatalog?.vulnerabilities[0]?.dateAdded === new Date(nowMs).toISOString().slice(0, 10)
           ? prev.vulnerabilityCatalog
           : demoVulnerabilities(nowMs),
+        mitigationBreakdown: create(MitigationBreakdownSchema, {
+          standardOnly: 10, otherOnly: 4, both: 2,
+          ipv4Hosts: 8, ipv4Blocks: 3, ipv6Hosts: 3, ipv6Blocks: 2,
+        }),
         mitigationPrefixCount: 16,
         mitigations: [
-          { asn: 64496, asName: 'Pacific Edge', lat: 1.35, lon: 103.82, v4: 5, len4: 24, v6: 1, len6: 64 },
-          { asn: 64497, asName: 'Prairie Transit', lat: 41.88, lon: -87.63, v4: 1, len4: 32, v6: 0, len6: 0 },
-          { asn: 64498, asName: 'Alpine Fiber', lat: 47.38, lon: 8.54, v4: 2, len4: 28, v6: 3, len6: 48 },
-          { asn: 64499, asName: 'Southern Cross', lat: -33.87, lon: 151.21, v4: 0, len4: 0, v6: 1, len6: 128 },
-          { asn: 64500, asName: 'Rhine Networks', lat: 50.11, lon: 8.68, v4: 3, len4: 32, v6: 0, len6: 0 },
-        ].map(({ asn, asName, lat, lon, v4, len4, v6, len6 }) => create(MitigationMarkerSchema, {
-          asn, asName, geo: { lat, lon }, expiresAt: BigInt(Math.floor(nowMs / 1000) + 75),
+          { asn: 64496, asName: 'Pacific Edge', lat: 1.35, lon: 103.82, v4: 5, len4: 24, v6: 1, len6: 64,
+            prefixes: ['192.0.2.0/24', '2001:db8:10::/64'] },
+          { asn: 64498, asName: 'Alpine Fiber', lat: 47.38, lon: 8.54, v4: 2, len4: 28, v6: 3, len6: 48,
+            prefixes: ['2001:db8:20::/48', '198.51.100.32/28'] },
+          { asn: 64500, asName: 'Rhine Networks', lat: 50.11, lon: 8.68, v4: 4, len4: 32, v6: 0, len6: 0,
+            prefixes: ['203.0.113.7/32', '203.0.113.81/32'] },
+          { asn: 64497, asName: 'Prairie Transit', lat: 41.88, lon: -87.63, v4: 1, len4: 32, v6: 0, len6: 0,
+            prefixes: ['203.0.113.7/32'] },
+          { asn: 64499, asName: 'Southern Cross', lat: -33.87, lon: 151.21, v4: 0, len4: 0, v6: 1, len6: 128,
+            prefixes: ['2001:db8:30::1/128'] },
+        ].map(({ asn, asName, lat, lon, v4, len4, v6, len6, prefixes }) => create(MitigationMarkerSchema, {
+          asn, asName, geo: { lat, lon }, expiresAt: BigInt(Math.floor(nowMs / 1000) + 300),
           prefixCount: v4 + v6, ipv4PrefixCount: v4, ipv6PrefixCount: v6,
           largestIpv4PrefixLength: len4, largestIpv6PrefixLength: len6,
+          recentPrefixes: prefixes.map((cidr) => ({
+            cidr, originCount: cidr === '203.0.113.7/32' ? 2 : 1,
+            expiresAt: BigInt(Math.floor(nowMs / 1000) + 300),
+          })),
         })),
         lastAnomalyAddedAtMs,
         volatileCountries: DEMO_VOLATILITY,

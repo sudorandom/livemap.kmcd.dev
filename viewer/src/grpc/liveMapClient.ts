@@ -10,6 +10,7 @@ import {
   type FlappiestNetworkStats,
   type GetRecentVulnerabilitiesResponse,
   type GetSummaryResponse,
+  type MitigationBreakdown,
   type MitigationMarker,
 } from '../gen/livemap/v1/livemap_pb';
 import {
@@ -174,6 +175,7 @@ export interface TelemetrySnapshot {
   anomalies: CriticalAnomalyItem[];
   mitigations: MitigationMarker[];
   mitigationPrefixCount: number | undefined;
+  mitigationBreakdown?: MitigationBreakdown;
   lastAnomalyAddedAtMs: number;
   volatileCountries: VolatileCountryItem[];
   countryNetworkStats: CountryNetworkStatItem[];
@@ -398,6 +400,7 @@ export function mapSummaryResponse(
     anomalies,
     mitigations: resp.mitigations,
     mitigationPrefixCount: resp.mitigationPrefixCount,
+    mitigationBreakdown: resp.mitigationBreakdown,
     maxPrependedPath,
     largestOrgName: resp.largestOrgName || prev.largestOrgName,
     largestOrgIpv4Count:

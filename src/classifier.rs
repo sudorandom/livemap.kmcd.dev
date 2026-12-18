@@ -482,6 +482,13 @@ impl Default for PrefixState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlackholeTags {
+    Standard,
+    Other,
+    Both,
+}
+
 #[derive(Clone)]
 pub struct MessageContext {
     pub now: i64,
@@ -491,8 +498,7 @@ pub struct MessageContext {
     pub is_withdrawal: bool,
     pub path_str: SharedStr,
     pub raw_path: Vec<u32>,
-    pub comm_str: SharedStr,
-    pub is_ddos_community: bool,
+    pub blackhole_tags: Option<BlackholeTags>,
     pub prefix_net: Option<IpNet>,
     pub origin_asn: u32,
     pub path_len: usize,
@@ -2248,20 +2254,7 @@ impl Classifier {
                 IpNet::V4(v4) => v4.prefix_len() >= 24,
                 IpNet::V6(v6) => v6.prefix_len() >= 48,
             });
-        if !eligible_len {
-            return false;
-        }
-        if ctx.is_ddos_community {
-            return true;
-        }
-        if !ctx.comm_str.is_empty() {
-            for comm in ctx.comm_str.split_whitespace() {
-                if comm == "65535:666" {
-                    return true;
-                }
-            }
-        }
-        false
+        eligible_len && ctx.blackhole_tags.is_some()
     }
     fn is_likely_sibling(&self, asn1: u32, asn2: u32) -> bool {
         if asn1 == asn2 {
@@ -2900,8 +2893,7 @@ mod tests {
             } else {
                 vec![1, 2, origin_asn]
             },
-            comm_str: String::new().into(),
-            is_ddos_community: false,
+            blackhole_tags: None,
             prefix_net: None,
             origin_asn: if is_withdrawal { 0 } else { origin_asn },
             path_len: if is_withdrawal { 0 } else { 3 },
@@ -3337,8 +3329,7 @@ mod tests {
             is_withdrawal: false,
             path_str: "1 2 400".to_string().into(),
             raw_path: vec![1, 2, 400],
-            comm_str: "65535:666".to_string().into(),
-            is_ddos_community: true,
+            blackhole_tags: Some(BlackholeTags::Standard),
             prefix_net: None,
             origin_asn: 400,
             path_len: 3,

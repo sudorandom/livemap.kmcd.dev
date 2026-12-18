@@ -478,7 +478,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
 
       {!hideUi && effectiveMapLens === 'live' && showMitigationMap && (
         <MitigationMarkers
-          showAll
+          panel
           items={telemetry.mitigations}
           camera={GLOBAL_CAMERA}
           mapScale={rendererRef.current?.getMapScale() ?? 0.80}

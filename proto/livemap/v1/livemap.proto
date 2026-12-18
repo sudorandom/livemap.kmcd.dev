@@ -99,6 +99,7 @@ message GetSummaryResponse {
     repeated MitigationMarker mitigations = 35;
     // Distinct blackholed prefixes across all origin ASNs in the same window.
     optional uint32 mitigation_prefix_count = 36;
+    MitigationBreakdown mitigation_breakdown = 37;
 }
 
 message SourceStats {
@@ -361,6 +362,15 @@ message MitigationMarker {
     uint32 largest_ipv4_prefix_length = 8;
     uint32 largest_ipv6_prefix_length = 9;
     int64 geo_expires_at = 10; // Unix seconds, based on the last located observation.
+    // At most two distinct prefixes, newest first. prefix_count covers all of them.
+    repeated MitigationPrefix recent_prefixes = 11;
+}
+
+message MitigationPrefix {
+    string cidr = 1;
+    // Distinct origin ASNs observed with blackhole tags for this exact prefix.
+    uint32 origin_count = 2;
+    int64 expires_at = 3; // Unix seconds when the first contributing origin ages out.
 }
 
 message GetRecentVulnerabilitiesRequest {}
@@ -385,4 +395,16 @@ message GetRecentVulnerabilitiesResponse {
     int64 updated_at = 2; // Last successful catalog fetch in Unix seconds.
     bool refresh_failed = 3;
     repeated VulnerabilityWeek weekly = 4; // Trailing year, oldest first. Boundary weeks can be partial.
+}
+
+// Two partitions of distinct prefixes observed over five minutes, across all ASNs.
+// Both tags may have been observed in separate announcements of the same prefix.
+message MitigationBreakdown {
+    uint32 standard_only = 1; // 65535:666
+    uint32 other_only = 2; // Other ASN:666 on a host route
+    uint32 both = 3;
+    uint32 ipv4_hosts = 4;
+    uint32 ipv4_blocks = 5;
+    uint32 ipv6_hosts = 6;
+    uint32 ipv6_blocks = 7;
 }

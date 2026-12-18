@@ -1,127 +1,88 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { MitigationMarker } from '../gen/livemap/v1/livemap_pb';
+import type { MitigationBreakdown } from '../gen/livemap/v1/livemap_pb';
 
-const ROWS = 3;
+const V4 = '#dba5ff';
+const V6 = '#76e8ff';
 
-interface Entry {
-  network: MitigationMarker;
-  family: 'IPv4' | 'IPv6' | null;
-  length: number;
-  count: number;
-}
-
-function rank(entries: Entry[]) {
-  // A shorter CIDR prefix covers a larger subnet within the same address family.
-  return entries.sort((a, b) =>
-    a.length - b.length || b.count - a.count || a.network.asn - b.network.asn,
-  );
-}
-
-function rankNetworks(items: MitigationMarker[]) {
-  const v4: Entry[] = [];
-  const v6: Entry[] = [];
-  let maxCount = 1;
-  for (const network of items) {
-    const { ipv4PrefixCount, ipv6PrefixCount } = network;
-    if (ipv4PrefixCount) {
-      v4.push({ network, family: 'IPv4', length: network.largestIpv4PrefixLength, count: ipv4PrefixCount });
-    }
-    if (ipv6PrefixCount) {
-      v6.push({ network, family: 'IPv6', length: network.largestIpv6PrefixLength, count: ipv6PrefixCount });
-    }
-    // Older collectors only send a combined prefix count.
-    if (!ipv4PrefixCount && !ipv6PrefixCount) {
-      v4.push({ network, family: null, length: 0, count: network.prefixCount });
-      maxCount = Math.max(maxCount, network.prefixCount);
-    } else {
-      maxCount = Math.max(maxCount, ipv4PrefixCount, ipv6PrefixCount);
-    }
-  }
-  return { groups: [rank(v4), rank(v6)].filter((group) => group.length), maxCount };
-}
-
-function NetworkBar({ entry, maxCount, expanded }: {
-  entry: Entry;
-  maxCount: number;
-  expanded: boolean;
-}) {
-  const { network, family, count } = entry;
-  const asn = `AS${network.asn}`;
-  const name = network.asName && network.asName !== asn ? network.asName : '';
-  const accent = family === 'IPv6' ? '#76e8ff' : '#deaaff';
+function ComparisonBar({ counts, total }: { counts: number[]; total: number }) {
   return (
-    <li className="min-w-0 self-end space-y-[0.12rem]">
-      <div className={`flex items-baseline gap-x-[0.35rem] ${expanded ? 'flex-wrap leading-[1.05]' : 'leading-[1.12]'}`}>
-        <span
-          className={`text-deck-emphasis font-bold text-[#f4f8fd] ${expanded && name
-            ? 'basis-full line-clamp-2 break-words'
-            : 'truncate'}`}
-        >
-          {name || asn}
-        </span>
-        {name && (
-          <span className="shrink-0 font-mono-num text-deck-detail text-[#9eb6cf]">{asn}</span>
-        )}
-        <span className="ml-auto shrink-0 font-mono-num text-deck-value font-semibold" style={{ color: accent }}>
-          {count.toLocaleString('en-US')} {count === 1 ? 'prefix' : 'prefixes'}
-        </span>
-      </div>
-      <div className="h-[0.3rem] w-full rounded-full bg-[#091322] overflow-hidden" aria-hidden="true">
+    <div aria-hidden="true" className="flex h-[0.42rem] rounded-full overflow-hidden bg-[#192539]">
+      {counts.map((count, i) => (
         <div
-          className="h-full rounded-full transition-[width] duration-700"
-          style={{
-            width: `${(count / maxCount) * 100}%`,
-            minWidth: '2px',
-            background: `linear-gradient(90deg, #7c5ceb 0%, ${accent} 100%)`,
-          }}
+          key={i}
+          className="transition-[width] duration-300"
+          style={{ width: `${100 * count / total}%`, background: i === 0 ? V4 : V6 }}
         />
-      </div>
-    </li>
+      ))}
+    </div>
   );
 }
 
-export function MitigationPanel({ items, durationMs }: { items: MitigationMarker[]; durationMs: number }) {
-  const { groups, maxCount } = useMemo(() => rankNetworks(items), [items]);
-  const pageSize = groups.length === 1 ? ROWS * 2 : ROWS;
-  const pages = Math.max(1, ...groups.map((rows) => Math.ceil(rows.length / pageSize)));
-  const [page, setPage] = useState(0);
-  useEffect(() => {
-    if (pages <= 1) return;
-    const id = window.setInterval(() => setPage((p) => p + 1), Math.min(6000, durationMs / pages));
-    return () => window.clearInterval(id);
-  }, [pages, durationMs]);
-
-  if (!items.length) {
-    return <p className="text-center text-deck-emphasis text-[#c2d6ea]">No recent mitigation signals.</p>;
+export function MitigationPanel({ breakdown, hasMitigations }: {
+  breakdown?: MitigationBreakdown;
+  hasMitigations: boolean;
+}) {
+  const total = breakdown && breakdown.standardOnly + breakdown.otherOnly + breakdown.both;
+  if (!hasMitigations || !breakdown || !total) {
+    return (
+      <p className="text-center text-deck-emphasis text-[#c2d6ea]">
+        {hasMitigations ? 'Prefix breakdown unavailable.' : 'No recent mitigation signals.'}
+      </p>
+    );
   }
 
+  const tags = [
+    { label: '65535:666 only', count: breakdown.standardOnly },
+    { label: 'Other :666 only', count: breakdown.otherOnly },
+    { label: 'Both tags', count: breakdown.both },
+  ];
+  const targets = [
+    { label: 'Single IP', v4: breakdown.ipv4Hosts, v6: breakdown.ipv6Hosts },
+    { label: 'Address block', v4: breakdown.ipv4Blocks, v6: breakdown.ipv6Blocks },
+  ];
+
   return (
-    <div className="flex flex-col gap-[0.25rem] min-w-0">
-      <div className="flex items-center gap-[1.25rem]">
-        {groups.map((rows) => {
-          const start = ((page % pages) % Math.ceil(rows.length / pageSize)) * pageSize;
-          const visible = rows.slice(start, start + pageSize);
-          const split = groups.length === 1;
-          const rowCount = Math.ceil(visible.length / (split ? 2 : 1));
-          const expanded = rowCount === 1 || (rowCount === 2 && pages === 1);
-          return (
-            <ol
-              key={rows[0].family ?? 'combined'}
-              aria-label={rows[0].family ?? 'Networks'}
-              className={`grid flex-1 min-w-0 gap-x-[1.25rem] gap-y-[0.32rem] ${split ? 'grid-cols-2' : 'grid-cols-1'}`}
-            >
-              {visible.map((entry) => (
-                <NetworkBar key={entry.network.asn} entry={entry} maxCount={maxCount} expanded={expanded} />
-              ))}
-            </ol>
-          );
-        })}
+    <div className="grid grid-cols-2 gap-[1.4rem] text-deck-body leading-tight text-[#e2eefb]">
+      <div>
+        <h3 className="font-display font-bold uppercase tracking-[0.07em] text-deck-emphasis text-[#b8cce4]">
+          Prefixes by blackhole tag
+        </h3>
+        <div className="mt-[0.4rem] grid gap-[0.38rem]">
+          {tags.map(({ label, count }) => (
+            <div key={label} className="grid grid-cols-[7.1rem_1fr_3rem] items-center gap-[0.5rem]">
+              <span>{label}</span>
+              <ComparisonBar counts={[count]} total={total} />
+              <span className="font-mono-num font-semibold text-right text-[#dba5ff]">
+                {count.toLocaleString('en-US')}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
-      {pages > 1 && (
-        <span className="self-end font-mono-num text-deck-detail leading-tight text-[#9eb6cf]">
-          {page % pages + 1}/{pages}
-        </span>
-      )}
+      <div className="border-l hud-divider pl-[1.3rem]">
+        <div className="flex items-center justify-between">
+          <h3 className="font-display font-bold uppercase tracking-[0.07em] text-deck-emphasis text-[#b8cce4]">
+            Prefixes by target
+          </h3>
+          <div className="flex gap-[0.8rem] font-mono-num text-deck-detail font-semibold">
+            <span style={{ color: V4 }}>IPv4</span>
+            <span style={{ color: V6 }}>IPv6</span>
+          </div>
+        </div>
+        <div className="mt-[0.4rem] grid gap-[0.45rem]">
+          {targets.map(({ label, v4, v6 }) => (
+            <div key={label}>
+              <div className="flex items-center justify-between mb-[0.3rem]">
+                <span>{label}</span>
+                <span className="flex gap-[0.8rem] font-mono-num text-deck-value font-semibold text-right">
+                  <span className="min-w-[2.4rem]" style={{ color: V4 }}>{v4.toLocaleString('en-US')}</span>
+                  <span className="min-w-[2.4rem]" style={{ color: V6 }}>{v6.toLocaleString('en-US')}</span>
+                </span>
+              </div>
+              <ComparisonBar counts={[v4, v6]} total={total} />
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
