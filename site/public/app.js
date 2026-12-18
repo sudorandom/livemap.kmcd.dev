@@ -1,3 +1,5 @@
+import { initSoundtrackPlayer } from './player.js';
+
 const CHANNEL_ID = 'UCA9eO4Gt-Ua6lAEGzWQHQFA';
 const CHANNEL_URL = `https://www.youtube.com/channel/${CHANNEL_ID}`;
 const LIVE_URL = `${CHANNEL_URL}/live`;
@@ -305,6 +307,7 @@ els.switchToLiveBtn.addEventListener('click', () => {
 });
 
 renderScreenshots();
+initSoundtrackPlayer();
 void loadAndApply(true);
 window.setInterval(() => {
   void loadAndApply(false);

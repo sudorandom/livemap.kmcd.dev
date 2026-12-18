@@ -1,3 +1,7 @@
 name = "livemap-kmcd-dev"
 compatibility_date = "2025-05-01"
 pages_build_output_dir = "public"
+
+[[r2_buckets]]
+binding = "SOUNDTRACKS"
+bucket_name = "livemap-soundtracks"

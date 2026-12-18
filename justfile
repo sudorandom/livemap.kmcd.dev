@@ -19,6 +19,9 @@ viewer-build:
 viewer:
 	cd viewer && mise exec -- pnpm run dev
 
+site port="8788":
+	cd site && npx --yes wrangler pages dev public --port "{{port}}"
+
 snapshot out="snapshots" window="300" endpoint="http://127.0.0.1:50051":
 	node viewer/scripts/snapshot.mjs --endpoint "{{endpoint}}" --window "{{window}}" --out "{{out}}"
 
@@ -35,6 +38,10 @@ fauxrpc:
 
 music out="music/out":
 	python3 music/render.py --in music/tracks --out "{{out}}" --force
+
+music-upload bucket="livemap-soundtracks" out="music/out":
+	python3 music/render.py --in music/tracks --out "{{out}}"
+	for f in "{{out}}"/*.mp3; do npx wrangler r2 object put "{{bucket}}/$(basename "$f")" --file "$f" --content-type audio/mpeg --remote; done
 
 music-catalog hours="7" out="/Volumes/stream/music/generated":
 	python3 music/generate_catalog.py --signatures --hours "{{hours}}" --out music/build/catalog_csd

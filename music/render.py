@@ -255,8 +255,8 @@ def main() -> int:
         print("ERROR: ffmpeg not found on PATH", file=sys.stderr)
         return 1
 
-    in_dir = Path(args.in_dir)
-    out_dir = Path(args.out)
+    in_dir = Path(args.in_dir).resolve()
+    out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     csds = sorted(in_dir.glob("*.csd"))
