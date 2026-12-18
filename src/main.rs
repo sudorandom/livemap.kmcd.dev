@@ -558,6 +558,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
             flappiest_network_stats: flaps.leaders,
             flapping_network_count: flaps.network_count,
             mitigations: mitigations.markers,
+            mitigation_countries: mitigations.countries,
             mitigation_prefix_count: Some(mitigations.prefix_count),
             mitigation_breakdown: MessageField::some(mitigations.breakdown),
             largest_org_name,
@@ -962,6 +963,9 @@ fn process_observation(
     let mitigation = ctx.blackhole_tags.map(|tags| MitigationSignal {
         tags,
         location: prefix_geo.as_ref().map(|g| (g.lat, g.lon)),
+        country: prefix_geo
+            .as_ref()
+            .and_then(|g| g.country.as_ref()?.as_bytes().try_into().ok()),
     });
     let geo_data = prefix_geo.or_else(|| geo.lookup(peer_ip));
     let (lat, lon, city, country) = match geo_data {
@@ -3571,6 +3575,7 @@ mod connect_rpc_tests {
             "192.0.2.1/32".parse().unwrap(),
             MitigationSignal {
                 tags: BlackholeTags::Standard,
+                country: Some(*b"DK"),
                 location: Some((30.0, 40.0)),
             },
             now,
@@ -3625,6 +3630,8 @@ mod connect_rpc_tests {
         assert_eq!(summary.asn_count, 42);
         assert_eq!(summary.flapping_network_count, Some(8));
         assert_eq!(summary.mitigations.len(), 1);
+        assert_eq!(summary.mitigation_countries[0].country_code, "DK");
+        assert_eq!(summary.mitigation_countries[0].asns, [64496]);
         assert_eq!(summary.mitigation_prefix_count, Some(1));
         let breakdown = summary.mitigation_breakdown.as_option().unwrap();
         assert_eq!(breakdown.standard_only, 1);

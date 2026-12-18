@@ -58,3 +58,18 @@ test('low volatility still ranks while small samples only affect the color layer
   assert.notDeepEqual(color('FR'), color('DK'));
   assert.notDeepEqual(color('US'), color('DE'));
 });
+
+test('volatility uses green, orange and red while leaving missing measurements neutral', () => {
+  const { color } = render([
+    { ...quiet, countryCode: 'US', percentage: 6, eventCount: 60 },
+    { ...quiet, countryCode: 'FR', percentage: 2, eventCount: 20 },
+    quiet,
+  ]);
+  const [r, g, b] = color('DK');
+  assert.ok(g > r && g > b);
+  const [orangeR, orangeG, orangeB] = color('FR');
+  assert.ok(orangeR > orangeG && orangeG > 100 && orangeG > orangeB);
+  const [redR, redG, redB] = color('US');
+  assert.ok(redR > 230 && redG < 60 && redB < 60);
+  assert.notDeepEqual(color('DE'), color('DK'));
+});

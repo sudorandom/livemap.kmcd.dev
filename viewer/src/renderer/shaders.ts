@@ -34,6 +34,8 @@ out vec4 outColor;
 
 uniform sampler2D u_reliefTex;
 uniform sampler2D u_countryIdTex;
+uniform bool u_hasCountryAlerts;
+uniform vec4 u_alertOpacity[64]; // Four country IDs per vector, matching the R8 country map.
 uniform sampler2D u_countryPaletteTex;
 uniform float u_choroplethMix;
 uniform sampler2D u_cityIpsTex;
@@ -273,6 +275,25 @@ void main() {
 
   mapCol = mix(mapCol, vec3(0.24, 0.42, 0.64), grid * mix(0.08, 0.045, isLand));
   mapCol = mix(mapCol, vec3(0.28, 0.48, 0.72), majorGrid * 0.08);
+
+  // Use the same projected borders as the analytical lenses. Keep the red
+  // stroke inside the affected country, including along coastlines.
+  if (u_hasCountryAlerts) {
+    vec2 stroke = max(1.5 * fwidth(equirectUv), 1.0 / vec2(textureSize(u_countryIdTex, 0)));
+    float country = texture(u_countryIdTex, equirectUv).r;
+    int id = int(country * 255.0 + 0.5);
+    float opacity = u_alertOpacity[id / 4][id % 4];
+    if (opacity > 0.0) {
+      vec2 dx = vec2(stroke.x, 0.0);
+      vec2 dy = vec2(0.0, stroke.y);
+      bool border = texture(u_countryIdTex, equirectUv + dx).r != country ||
+                    texture(u_countryIdTex, equirectUv - dx).r != country ||
+                    texture(u_countryIdTex, equirectUv + dy).r != country ||
+                    texture(u_countryIdTex, equirectUv - dy).r != country;
+      vec3 fill = mix(mapCol, vec3(0.86, 0.035, 0.07), 0.52);
+      mapCol = mix(mapCol, border ? vec3(1.0, 0.16, 0.20) : fill, opacity);
+    }
+  }
 
   // Smooth feathered Mollweide globe horizon & atmospheric limb darkening
   float limb = smoothstep(1.005, 0.76, r2);

@@ -194,3 +194,13 @@ body,
 .animate-alert-disconnect {
   animation: alert-fade-out 0.32s ease-out forwards;
 }
+
+.overlay-exit { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .overlay-enter { transition: opacity 480ms 180ms ease-out; }
+  .overlay-exit { transition: opacity 350ms ease-in-out; }
+  @starting-style {
+    .overlay-enter { opacity: 0; }
+  }
+}

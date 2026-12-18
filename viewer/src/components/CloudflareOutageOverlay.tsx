@@ -1,7 +1,8 @@
 import { cardLeaderPoints, placeCardRow } from '../engine/cardRows';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Classification, RPKIStatus, type MitigationMarker } from '../gen/livemap/v1/livemap_pb';
+import { AlertType, Classification, RPKIStatus, type MitigationMarker } from '../gen/livemap/v1/livemap_pb';
 import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
+import { COUNTRY_TO_ID } from '../engine/countryIds';
 import {
   getAnomalyScaleInfo,
   getCloudflareOutageScaleInfo,
@@ -10,6 +11,7 @@ import {
 import {
   countryNameFromCode,
   extractCountryCode,
+  hasAlertCoordinates,
   type CloudflareOutageItem,
   type CriticalAnomalyItem,
 } from '../grpc/liveMapClient';
@@ -176,7 +178,7 @@ function boxesOverlap(a: Box, b: Box, padX = 0.35, padY = 0.3): boolean {
 
 const COUNTRY_NAME_TO_CODE: Map<string, string> = (() => {
   const map = new Map<string, string>();
-  for (const code of Object.keys(COUNTRY_CENTROIDS)) {
+  for (const code of Object.keys({ ...COUNTRY_TO_ID, ...COUNTRY_CENTROIDS })) {
     const name = countryNameFromCode(code).toLowerCase();
     if (name && name !== code.toLowerCase()) {
       map.set(name, code);
@@ -188,12 +190,17 @@ const COUNTRY_NAME_TO_CODE: Map<string, string> = (() => {
 function resolveOutageCountry(
   o: CloudflareOutageItem,
 ): { code: string; isSubdivision: boolean } | null {
-  for (const raw of o.locations) {
+  // The collector can enrich an ASN with a city in a different country.
+  // Prefer the incident's declared scope for country-wide alerts.
+  const locations = o.locations.length ? o.locations : o.country ? [o.country] : [];
+  // Do not arbitrarily pick the first country of a multi-country incident.
+  if (new Set(locations.map(extractCountryCode).filter(Boolean)).size > 1) return null;
+  for (const raw of locations) {
     const upper = raw.trim().toUpperCase();
     if (!upper) continue;
     const base = extractCountryCode(upper);
-    if (COUNTRY_CENTROIDS[base]) {
-      return { code: base, isSubdivision: upper.includes('-') };
+    if (COUNTRY_CENTROIDS[base] || COUNTRY_TO_ID[base]) {
+      return { code: base, isSubdivision: locations.some(loc => loc.includes('-')) };
     }
   }
 
@@ -201,7 +208,7 @@ function resolveOutageCountry(
   const scope = o.scope.trim();
   if (scope) {
     const tailCode = scope.match(/(?:^|,\s*)([A-Z]{2})$/);
-    if (tailCode && COUNTRY_CENTROIDS[tailCode[1]]) {
+    if (tailCode && (COUNTRY_CENTROIDS[tailCode[1]] || COUNTRY_TO_ID[tailCode[1]])) {
       return { code: tailCode[1], isSubdivision: scope.includes(',') };
     }
     const parts = scope
@@ -218,6 +225,30 @@ function resolveOutageCountry(
   }
 
   return null;
+}
+
+function isCountryWide(o: CloudflareOutageItem, country: ReturnType<typeof resolveOutageCountry>): boolean {
+  if (!country || country.isSubdivision) return false;
+  const type = o.outageType?.toUpperCase();
+  if (type === 'NATIONWIDE' || type === 'COUNTRY') return true;
+  if (type !== 'LOCATION' || o.asns.length || o.city) return false;
+  const scope = o.scope.trim().toLowerCase();
+  return !scope || scope === country.code.toLowerCase() || scope === countryNameFromCode(country.code).toLowerCase();
+}
+
+export function activeAlertCountries(outages: CloudflareOutageItem[], anomalies: CriticalAnomalyItem[]): Set<string> {
+  const countries = new Set<string>();
+  for (const o of outages) {
+    if (!o.ongoing) continue;
+    const country = resolveOutageCountry(o);
+    if (country && isCountryWide(o, country)) countries.add(country.code);
+  }
+  for (const a of anomalies) {
+    if (!a.resolved && a.alertType === AlertType.BY_COUNTRY && a.countryCode) {
+      countries.add(extractCountryCode(a.countryCode));
+    }
+  }
+  return countries;
 }
 
 function formatOutageMarkerTitle(
@@ -262,78 +293,32 @@ export function computePlacedAlerts({
   const maxMarkers = showAllAlerts ? Number.POSITIVE_INFINITY : 5;
   const rawMarkers: RawMarker[] = [];
 
-  // 1. Prefer ongoing Cloudflare Radar alerts first (exact ASN-resolved city coords if present, else country centroid, else unlocated card)
+  // Country-scoped alerts can use the country's centroid. Other alerts
+  // keep their card even when no geographic point can be established.
+  function project(item: { lat?: number; lon?: number }, country?: string, countryWide = false) {
+    const centroid = country && COUNTRY_CENTROIDS[extractCountryCode(country)];
+    const coords = countryWide && centroid ? centroid
+      : hasAlertCoordinates(item) ? [item.lat, item.lon] : centroid;
+    return coords ? geoToViewportPercent(coords[0], coords[1], camera, mapScale, aspect, yOffset) : null;
+  }
   const seenCfKeys = new Set<string>();
   for (const o of outages) {
     if (rawMarkers.length >= maxMarkers) break;
     if (!o.ongoing) continue;
-
-    let lat: number | undefined;
-    let lon: number | undefined;
-    let title = '';
-    let dedupKey = '';
-
-    if (o.lat !== undefined && o.lon !== undefined && (o.lat !== 0 || o.lon !== 0)) {
-      lat = o.lat;
-      lon = o.lon;
-      const fallbackCountry = o.country || o.locations[0] || '';
-      title =
-        o.city?.trim() ||
-        (fallbackCountry ? countryNameFromCode(fallbackCountry) : '') ||
-        o.asName ||
-        o.scope ||
-        'Outage';
-      dedupKey = `geo:${Math.round(lat * 2)},${Math.round(lon * 2)}:${title.toLowerCase()}`;
-    } else {
-      const resolved = resolveOutageCountry(o);
-      if (resolved) {
-        const { code, isSubdivision } = resolved;
-        const coords = COUNTRY_CENTROIDS[code];
-        if (coords) {
-          lat = coords[0];
-          lon = coords[1];
-          title = formatOutageMarkerTitle(o, code, isSubdivision);
-          dedupKey = `cc:${code}`;
-        }
-      }
-    }
-
-    const pos =
-      lat !== undefined && lon !== undefined
-        ? geoToViewportPercent(lat, lon, camera, mapScale, aspect, yOffset)
-        : null;
-
-    if (!pos) {
-      if (!outskirtCards) continue;
-      title =
-        o.asName?.trim() ||
-        (o.asns.length > 0 ? `AS${o.asns[0]}` : '') ||
-        o.scope?.trim() ||
-        'Global Network';
-      dedupKey = `unlocated-cf:${o.id}`;
-      if (seenCfKeys.has(dedupKey)) continue;
-      seenCfKeys.add(dedupKey);
-      const scaleInfo = getCloudflareOutageScaleInfo(o);
-      const det = buildCloudflareDetectionInfo(o, title, scaleInfo.severityLabel);
-      rawMarkers.push({
-        id: o.id,
-        severity: 'alert',
-        title,
-        subtitle: formatOutageCause(o.outageCause),
-        scaleTier: scaleInfo.tier,
-        scaleTag: scaleInfo.scaleTag,
-        ...det,
-        hasLocation: false,
-        xPct: 50,
-        yPct: 50,
-      });
-      continue;
-    }
-
-    if (seenCfKeys.has(dedupKey)) continue;
-    seenCfKeys.add(dedupKey);
+    const resolved = resolveOutageCountry(o);
+    const countryWide = isCountryWide(o, resolved);
+    const pos = project(o, resolved?.code, countryWide);
+    if (!pos && !outskirtCards) continue;
+    const title = countryWide && resolved ? countryNameFromCode(resolved.code) : o.city?.trim() ||
+      (o.country ? countryNameFromCode(o.country) : '') ||
+      (resolved ? formatOutageMarkerTitle(o, resolved.code, resolved.isSubdivision) : '') ||
+      o.asName?.trim() || (o.asns.length ? `AS${o.asns[0]}` : '') || o.scope.trim() || 'Global Network';
+    const key = pos && hasAlertCoordinates(o)
+      ? `geo:${Math.round(o.lat * 2)},${Math.round(o.lon * 2)}:${title.toLowerCase()}`
+      : `unlocated-cf:${o.id}`;
+    if (seenCfKeys.has(key)) continue;
+    seenCfKeys.add(key);
     const scaleInfo = getCloudflareOutageScaleInfo(o);
-    const det = buildCloudflareDetectionInfo(o, title, scaleInfo.severityLabel);
     rawMarkers.push({
       id: o.id,
       severity: 'alert',
@@ -341,51 +326,27 @@ export function computePlacedAlerts({
       subtitle: formatOutageCause(o.outageCause),
       scaleTier: scaleInfo.tier,
       scaleTag: scaleInfo.scaleTag,
-      ...det,
-      hasLocation: true,
-      xPct: pos.xPct,
-      yPct: pos.yPct,
+      ...buildCloudflareDetectionInfo(o, title, scaleInfo.severityLabel),
+      hasLocation: !!pos,
+      xPct: pos?.xPct ?? 0,
+      yPct: pos?.yPct ?? 0,
     });
   }
 
-  // 2. Add active BGP alerts (located or unlocated card when outskirtCards is enabled)
   const seenBgpKeys = new Set<string>();
   for (const a of anomalies) {
     if (rawMarkers.length >= maxMarkers) break;
     if (a.resolved) continue;
+    const countryWide = a.alertType === AlertType.BY_COUNTRY;
+    const pos = project(a, countryWide ? a.countryCode : undefined, countryWide);
+    if (!pos && !outskirtCards) continue;
     const title = a.shortLabel || a.detailValue || 'BGP Alert';
-    const hasCoords = a.lat !== undefined && a.lon !== undefined && (a.lat !== 0 || a.lon !== 0);
-    const pos = hasCoords
-      ? geoToViewportPercent(a.lat!, a.lon!, camera, mapScale, aspect, yOffset)
-      : null;
-
-    if (!pos) {
-      if (!outskirtCards) continue;
-      const dedupKey = `unlocated-bgp:${a.id}`;
-      if (seenBgpKeys.has(dedupKey)) continue;
-      seenBgpKeys.add(dedupKey);
-      const scaleInfo = getAnomalyScaleInfo(a);
-      const det = buildBgpDetectionInfo(a);
-      rawMarkers.push({
-        id: a.id,
-        severity: 'warning',
-        title,
-        subtitle: a.typeLabel,
-        scaleTier: scaleInfo.tier,
-        scaleTag: scaleInfo.scaleTag,
-        ...det,
-        hasLocation: false,
-        xPct: 50,
-        yPct: 50,
-      });
-      continue;
-    }
-
-    const dedupKey = `${Math.round(a.lat! * 2)},${Math.round(a.lon! * 2)}:${title}:${a.typeLabel}`;
-    if (seenBgpKeys.has(dedupKey)) continue;
-    seenBgpKeys.add(dedupKey);
+    const key = pos && hasAlertCoordinates(a)
+      ? `${Math.round(a.lat * 2)},${Math.round(a.lon * 2)}:${title}:${a.typeLabel}`
+      : `unlocated-bgp:${a.id}`;
+    if (seenBgpKeys.has(key)) continue;
+    seenBgpKeys.add(key);
     const scaleInfo = getAnomalyScaleInfo(a);
-    const det = buildBgpDetectionInfo(a);
     rawMarkers.push({
       id: a.id,
       severity: 'warning',
@@ -393,10 +354,10 @@ export function computePlacedAlerts({
       subtitle: a.typeLabel,
       scaleTier: scaleInfo.tier,
       scaleTag: scaleInfo.scaleTag,
-      ...det,
-      hasLocation: true,
-      xPct: pos.xPct,
-      yPct: pos.yPct,
+      ...buildBgpDetectionInfo(a),
+      hasLocation: !!pos,
+      xPct: pos?.xPct ?? 0,
+      yPct: pos?.yPct ?? 0,
     });
   }
 
@@ -565,7 +526,7 @@ function computeOutskirtCards(
   const northCutoffY = fullFrame ? 36 : 31;
 
   // Keep up to maxOutskirtCards highest-impact alerts (preferring active over holding/fading)
-  const prioritized =
+  const ranked =
     markers.length > maxOutskirtCards
       ? [...markers]
           .sort((a, b) => {
@@ -576,8 +537,8 @@ function computeOutskirtCards(
             if (a.severity !== b.severity) return a.severity === 'alert' ? -1 : 1;
             return 0;
           })
-          .slice(0, maxOutskirtCards)
       : markers;
+  const prioritized = ranked.slice(0, maxOutskirtCards);
 
   const located = prioritized.filter((m) => m.hasLocation);
   const unlocated = prioritized.filter((m) => !m.hasLocation);
@@ -621,7 +582,7 @@ function computeOutskirtCards(
 
   const finalTop = [...topRow, ...topUnlocated].slice(0, maxTopCards);
   const finalBottom = [...bottomLocated, ...bottomUnlocated].slice(0, MAX_BOTTOM_ROW_CARDS);
-  return [
+  const cards = [
     ...placeCardRow(finalTop, {
       left: fullFrame ? FULLFRAME_TOP_LEFT_BOUND : BROADCAST_TOP_LEFT_BOUND,
       right: fullFrame ? FULLFRAME_TOP_RIGHT_BOUND : BROADCAST_TOP_RIGHT_BOUND,
@@ -632,6 +593,27 @@ function computeOutskirtCards(
       width: 23.6, gap: 1.1, centerY: bottomShelfY, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'top',
     }),
   ];
+
+  // A low-volume alert with no pin would otherwise disappear entirely on a
+  // full map. Use free space at the edges without covering an active leader.
+  const extra = ranked.slice(maxOutskirtCards).filter(m => !m.hasLocation && !retainedIds?.has(m.id));
+  for (const y of [bottomShelfY - 13, topRowY + 13, bottomShelfY - 26]) {
+    for (const left of [OUTSKIRT_MARGIN_X, 100 - OUTSKIRT_MARGIN_X - 23.6]) {
+      const marker = extra[0];
+      if (!marker) return cards;
+      const box = makeCenteredBox(left + 11.8, y, 23.6, 12);
+      if (cards.some(({ marker: m, anchorX, anchorY }) => m.hasLocation && boxesOverlap(box, {
+        left: Math.min(m.xPct, anchorX), right: Math.max(m.xPct, anchorX),
+        top: Math.min(m.yPct, anchorY), bottom: Math.max(m.yPct, anchorY),
+      }))) continue;
+      cards.push(...placeCardRow([marker], {
+        left, right: left + 23.6, width: 23.6, gap: 0,
+        centerY: y, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'top',
+      }));
+      extra.shift();
+    }
+  }
+  return cards;
 }
 
 type AlertCardPhase = 'active' | 'holding' | 'fading';

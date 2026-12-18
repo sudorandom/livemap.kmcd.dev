@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
-import { CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
+import { activeAlertCountries, CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { Ipv6LabelsOverlay } from './components/Ipv6LabelsOverlay';
 import { MitigationMarkers } from './components/MitigationMarkers';
 import { PeeringHubsOverlay } from './components/PeeringHubsOverlay';
@@ -147,6 +147,27 @@ export function App() {
     return <SnapshotView config={initialConfig.snapshot} />;
   }
   return <BroadcastApp initialConfig={initialConfig} />;
+}
+
+// Keep the outgoing overlay mounted until it fades. The WebGL lens already
+// blends independently, and telemetry refreshes must not restart the fade.
+function OverlayLayer({ active, children }: { active: boolean; children: React.ReactNode }) {
+  const [retained, setRetained] = useState(active);
+  useEffect(() => {
+    if (active) {
+      setRetained(true);
+      return;
+    }
+    if (!retained) return;
+    const timer = window.setTimeout(() => setRetained(false), 350);
+    return () => window.clearTimeout(timer);
+  }, [active, retained]);
+  if (!active && !retained) return null;
+  return (
+    <div className={`absolute inset-0 ${active ? 'overlay-enter' : 'overlay-exit'}`} aria-hidden={!active}>
+      {children}
+    </div>
+  );
 }
 
 function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
@@ -454,6 +475,14 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     renderer.setBackboneMode(isBackboneLens, immediate);
   }, [activeChoroplethLut, isBackboneLens, contextEpoch, initialConfig.pinnedFromUrl]);
 
+  const showAlerts = !hideUi && effectiveMapLens === 'live' && !showMitigationMap;
+  useEffect(() => {
+    rendererRef.current?.setAlertCountries(
+      showAlerts ? activeAlertCountries(telemetry.cloudflareOutages, telemetry.anomalies) : [],
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    );
+  }, [showAlerts, telemetry.cloudflareOutages, telemetry.anomalies, contextEpoch]);
+
   if (webglError) {
     return (
       <main className="w-screen h-screen bg-[#03060c] flex items-center justify-center p-8">
@@ -476,74 +505,67 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
       {/* Full-bleed GPU WebGL2 Elevation, Bathymetry, Submarine Cables, Pulses & Bloom Canvas */}
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {!hideUi && effectiveMapLens === 'live' && showMitigationMap && (
-        <MitigationMarkers
-          panel
-          items={telemetry.mitigations}
-          camera={GLOBAL_CAMERA}
-          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-          aspect={aspect}
-        />
-      )}
-
-      {/* Unmount the alert layer so even held and fading cards leave with the slide. */}
-      {!hideUi && effectiveMapLens === 'live' && !showMitigationMap && (
-        <CloudflareOutageOverlay
-          outages={telemetry.cloudflareOutages}
-          anomalies={telemetry.anomalies}
-          mitigations={telemetry.mitigations}
-          camera={GLOBAL_CAMERA}
-          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-          aspect={aspect}
-          showAllAlerts={true}
-          outskirtCards={true}
-          animateLifecycle={true}
-        />
-      )}
-
-      {/* Regional Public Peering & Subsea Cable Callouts (Internet Backbone lens) */}
       {!hideUi && (
-        <PeeringHubsOverlay
-          hubs={telemetry.peeringHubs}
-          regionalBackbone={telemetry.regionalBackbone}
-          visible={isBackboneLens}
-          camera={GLOBAL_CAMERA}
-          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-          aspect={aspect}
-        />
-      )}
-
-      {/* IPv6 Adoption Country Callouts (IPv6 Adoption lens) */}
-      {!hideUi && (
-        <Ipv6LabelsOverlay
-          countryStats={telemetry.countryNetworkStats}
-          visible={effectiveMapLens === 'ipv6'}
-          camera={GLOBAL_CAMERA}
-          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-          aspect={aspect}
-        />
-      )}
-
-      {/* RPKI Route Security Top & Bottom Country Callouts (RPKI lens) */}
-      {!hideUi && (
-        <RpkiLabelsOverlay
-          countryStats={telemetry.countryNetworkStats}
-          visible={effectiveMapLens === 'rpki'}
-          camera={GLOBAL_CAMERA}
-          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-          aspect={aspect}
-        />
-      )}
-
-      {/* Regional Volatility Country Callouts (Volatility lens) */}
-      {!hideUi && (
-        <VolatilityLabelsOverlay
-          volatileCountries={telemetry.volatileCountries}
-          visible={effectiveMapLens === 'volatility'}
-          camera={GLOBAL_CAMERA}
-          mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-          aspect={aspect}
-        />
+        <>
+          <OverlayLayer active={effectiveMapLens === 'live' && showMitigationMap}>
+            <MitigationMarkers
+              panel
+              items={telemetry.mitigations}
+              countries={telemetry.mitigationCountries}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+          <OverlayLayer active={showAlerts}>
+            <CloudflareOutageOverlay
+              outages={telemetry.cloudflareOutages}
+              anomalies={telemetry.anomalies}
+              mitigations={telemetry.mitigations}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+              showAllAlerts outskirtCards animateLifecycle
+            />
+          </OverlayLayer>
+          <OverlayLayer active={isBackboneLens}>
+            <PeeringHubsOverlay
+              visible
+              hubs={telemetry.peeringHubs}
+              regionalBackbone={telemetry.regionalBackbone}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+          <OverlayLayer active={effectiveMapLens === 'ipv6'}>
+            <Ipv6LabelsOverlay
+              visible
+              countryStats={telemetry.countryNetworkStats}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+          <OverlayLayer active={effectiveMapLens === 'rpki'}>
+            <RpkiLabelsOverlay
+              visible
+              countryStats={telemetry.countryNetworkStats}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+          <OverlayLayer active={effectiveMapLens === 'volatility'}>
+            <VolatilityLabelsOverlay
+              visible
+              volatileCountries={telemetry.volatileCountries}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+        </>
       )}
 
       {/* Broadcast HUD Layer */}

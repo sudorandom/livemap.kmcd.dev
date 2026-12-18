@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { nextSlide, type Rotation, type SlideId } from '../engine/slideRotation';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Classification } from '../gen/livemap/v1/livemap_pb';
 import { formatRate, formatShortNumber } from '../engine/classifications';
 import {
@@ -9,7 +10,7 @@ import {
   type RpkiSnapshot,
   type TelemetrySnapshot,
 } from '../grpc/liveMapClient';
-import { LENS_LEGEND, volatilityLeaders, type MapLens } from '../engine/choropleth';
+import { LENS_LEGEND, volatilityLeaders, volatilityTone, type MapLens } from '../engine/choropleth';
 import { formatOutageCause } from './CloudflareOutageOverlay';
 import { ShapeGlyph } from './ShapeGlyph';
 import { VulnerabilityTrend } from './VulnerabilityTrend';
@@ -24,17 +25,7 @@ interface BroadcastDeckProps {
   onActiveSlideChange?: (slide: SlideId) => void;
 }
 
-export type SlideId =
-  | 'disruptions'
-  | 'warnings'
-  | 'states'
-  | 'flappiest'
-  | 'ddos'
-  | 'vulnerabilities'
-  | 'countries'
-  | 'rpki'
-  | 'ipv6'
-  | 'backbone';
+export type { SlideId } from '../engine/slideRotation';
 
 function readPinnedSlide(): SlideId | null {
   if (typeof window === 'undefined') return null;
@@ -57,49 +48,12 @@ function readPinnedSlide(): SlideId | null {
   return null;
 }
 
-const UNIQUE_SLIDE_ORDER: SlideId[] = [
-  'states',
-  'flappiest',
-  'ddos',
-  'vulnerabilities',
-  'countries',
-  'rpki',
-  'ipv6',
-  'backbone',
-];
-
-const CORE_CYCLE: SlideId[] = ['states', 'flappiest', 'ddos', 'countries'];
-
-const SLOW_SLIDES = new Set<SlideId>(['rpki', 'ipv6', 'backbone', 'vulnerabilities']);
-
-// Keep live BGP states, disruptions, alerts, flappiest, and volatility front and center.
-// Slow-changing structural lenses (RPKI, IPv6, Backbone) appear at most once every ~5+ minutes.
-const WEIGHTED_PLAYLIST: SlideId[] = [
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  'vulnerabilities',
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  'rpki',
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  'ipv6',
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  ...CORE_CYCLE,
-  'backbone',
-];
-
 const SLIDE_META: Record<
   SlideId,
   {
     title: string;
     dot: string;
     explainer: string;
-    liveDurationMs: number;
   }
 > = {
   disruptions: {
@@ -107,70 +61,60 @@ const SLIDE_META: Record<
     dot: '#ff2424',
     explainer:
       'Verified internet outages reported by Cloudflare Radar, including submarine cable cuts, power grid failures, and regional shutdowns.',
-    liveDurationMs: 26_000,
   },
   warnings: {
     title: 'BGP Alerts',
     dot: '#ffcf56',
     explainer:
       'Automated alerts spotted in live BGP routing feeds, flagging possible route leaks, hijacks, and sudden prefix drops.',
-    liveDurationMs: 26_000,
   },
   states: {
     title: 'BGP State Breakdown',
     dot: '#b0b0b0',
     explainer:
       'Blue marks routine updates, purple shows path hunting, orange signals flaps, and red flags breaks. Purple shields show DDoS mitigation.',
-    liveDurationMs: 28_000,
   },
   flappiest: {
     title: 'Flappiest Networks',
     dot: '#ffa033',
     explainer:
       'Ranked by flaps in five minutes. Two collectors must each see a prefix return three times in three minutes.',
-    liveDurationMs: 24_000,
   },
   ddos: {
     title: 'DDoS Mitigation',
     dot: '#d296ff',
     explainer:
       'Blackhole tags ask peers to drop traffic. We count each prefix once, even when both tag types appear.',
-    liveDurationMs: 24_000,
   },
   vulnerabilities: {
     title: 'Exploited CVEs',
     dot: '#ff809e',
     explainer:
       'CISA tracks flaws exploited in real attacks.',
-    liveDurationMs: 24_000,
   },
   countries: {
     title: 'Regional Volatility',
     dot: '#ff6b4a',
     explainer:
       'Power outages, cable cuts, and maintenance can trigger spikes in routing changes across a region.',
-    liveDurationMs: 22_000,
   },
   rpki: {
     title: 'RPKI Route Security',
     dot: '#00f5a0',
     explainer:
       'RPKI uses signed records to check whether a network is authorized to announce an IP prefix.',
-    liveDurationMs: 24_000,
   },
   ipv6: {
     title: 'IPv6 Adoption',
     dot: '#7b9dff',
     explainer:
       'IPv6 expands the supply of IP addresses. Adoption varies as providers upgrade their networks.',
-    liveDurationMs: 24_000,
   },
   backbone: {
     title: 'Internet Backbone',
     dot: '#5fd4ff',
     explainer:
       'Subsea cables link continents. Internet exchanges let thousands of networks share traffic directly.',
-    liveDurationMs: 24_000,
   },
 };
 
@@ -769,157 +713,9 @@ function ActiveDisruptionColumns({
   );
 }
 
-interface QueueItem {
-  uid: number;
-  slide: SlideId;
-  page?: number;
-}
-
 type TransitionPhase = 'idle' | 'morphing' | 'shifting';
 
 const QUEUE_VISIBLE_COUNT = 6; // 1 active pill + 5 upcoming dots
-
-function isPaginatedSlide(slide: SlideId): boolean {
-  return slide === 'disruptions' || slide === 'warnings';
-}
-
-function pageCountFor(
-  slide: SlideId,
-  disruptionPages: number,
-  warningPages: number,
-): number {
-  if (slide === 'disruptions') return disruptionPages;
-  if (slide === 'warnings') return warningPages;
-  return 1;
-}
-
-function pickDefaultSlide(available: Set<SlideId>): SlideId {
-  if (available.has('disruptions')) return 'disruptions';
-  for (const id of WEIGHTED_PLAYLIST) {
-    if (available.has(id)) return id;
-  }
-  const first = available.values().next();
-  return first.done ? 'states' : first.value;
-}
-
-interface QueueState {
-  items: QueueItem[];
-  cursor: number;
-  pendingPages: { slide: SlideId; page: number }[];
-  nextUid: number;
-  prevDisruptionPages: number;
-  prevWarningPages: number;
-  prevLiveReady: boolean;
-  prevCoreCount: number;
-}
-
-function pullNextSlidePure(
-  cursor: number,
-  pendingPages: { slide: SlideId; page: number }[],
-  available: Set<SlideId>,
-  disruptionPages: number,
-  warningPages: number,
-  avoidImmediate?: { slide: SlideId; page?: number },
-): {
-  next: { slide: SlideId; page?: number };
-  cursor: number;
-  pendingPages: { slide: SlideId; page: number }[];
-} {
-  const nextPending = [...pendingPages];
-  let nextCursor = cursor;
-
-  // Drain any remaining pages from a multi-page disruptions or warnings block first
-  while (nextPending.length > 0) {
-    const next = nextPending.shift()!;
-    const maxPages = pageCountFor(next.slide, disruptionPages, warningPages);
-    if (available.has(next.slide) && next.page < maxPages) {
-      return { next, cursor: nextCursor, pendingPages: nextPending };
-    }
-  }
-
-  if (available.size <= 1) {
-    const only = pickDefaultSlide(available);
-    const next = isPaginatedSlide(only) ? { slide: only, page: 0 } : { slide: only };
-    return { next, cursor: nextCursor, pendingPages: nextPending };
-  }
-
-  for (let tries = 0; tries < WEIGHTED_PLAYLIST.length * 2; tries++) {
-    const candidate = WEIGHTED_PLAYLIST[nextCursor % WEIGHTED_PLAYLIST.length];
-    nextCursor = (nextCursor + 1) % WEIGHTED_PLAYLIST.length;
-    if (!available.has(candidate)) continue;
-    if (candidate === avoidImmediate?.slide) continue;
-    if (isPaginatedSlide(candidate)) {
-      const count = pageCountFor(candidate, disruptionPages, warningPages);
-      if (count > 0) {
-        for (let p = 1; p < count; p++) {
-          nextPending.push({ slide: candidate, page: p });
-        }
-        return {
-          next: { slide: candidate, page: 0 },
-          cursor: nextCursor,
-          pendingPages: nextPending,
-        };
-      }
-      continue;
-    }
-    return { next: { slide: candidate }, cursor: nextCursor, pendingPages: nextPending };
-  }
-
-  for (const id of available) {
-    if (id !== avoidImmediate?.slide) {
-      const next = isPaginatedSlide(id) ? { slide: id, page: 0 } : { slide: id };
-      return { next, cursor: nextCursor, pendingPages: nextPending };
-    }
-  }
-  const fallback = pickDefaultSlide(available);
-  const next = isPaginatedSlide(fallback) ? { slide: fallback, page: 0 } : { slide: fallback };
-  return { next, cursor: nextCursor, pendingPages: nextPending };
-}
-
-function spliceGrownPages(
-  items: QueueItem[],
-  slide: SlideId,
-  pageCount: number,
-  prevPageCount: number,
-  allocItem: (slide: SlideId, page?: number) => QueueItem,
-): QueueItem[] {
-  if (pageCount <= prevPageCount || pageCount <= 0) return items;
-
-  const firstIdx = items.findIndex((item) => item.slide === slide);
-  if (firstIdx !== -1) {
-    // Expand the first contiguous block of this paginated slide in-place with any new pages
-    let blockEnd = firstIdx;
-    const presentPages = new Set<number>([items[firstIdx].page ?? 0]);
-    while (blockEnd + 1 < items.length && items[blockEnd + 1].slide === slide) {
-      blockEnd++;
-      presentPages.add(items[blockEnd].page ?? 0);
-    }
-    const maxPresent = Math.max(...presentPages);
-    const additions: QueueItem[] = [];
-    for (let p = maxPresent + 1; p < pageCount; p++) {
-      if (!presentPages.has(p)) {
-        additions.push(allocItem(slide, p));
-      }
-    }
-    if (additions.length === 0) return items;
-    const copy = [...items];
-    copy.splice(blockEnd + 1, 0, ...additions);
-    return copy;
-  }
-
-  // Brand-new alert category went from 0 -> >0 on an already-populated queue: queue it right after head
-  if (prevPageCount === 0 && items.length > 1) {
-    const additions: QueueItem[] = [];
-    for (let p = 0; p < pageCount; p++) {
-      additions.push(allocItem(slide, p));
-    }
-    const copy = [...items];
-    copy.splice(1, 0, ...additions);
-    return copy;
-  }
-
-  return items;
-}
 
 function hasRpkiData(rpki: RpkiSnapshot): boolean {
   return (
@@ -953,7 +749,6 @@ export function BroadcastDeck({
     largestOrgName,
     largestOrgIpv4Count,
     rpki,
-    lastAnomalyAddedAtMs,
     flappiestChangedAtMs,
   } = telemetry;
 
@@ -1027,7 +822,7 @@ export function BroadcastDeck({
     () => catalog?.vulnerabilities.filter((v) => v.dateAdded === today || v.dateAdded === yesterday) ?? [],
     [catalog, today, yesterday],
   );
-  const hasVulnerabilities = vulnerabilities.length > 0;
+  const hasVulnerabilities = vulnerabilities.length > 0 || !!catalog?.weekly?.length;
   const hasMitigations = mitigations.length > 0;
   // The collector's distinct total is valid only for the complete snapshot.
   const mitigationPrefixCount = !hasMitigations
@@ -1070,536 +865,77 @@ export function BroadcastDeck({
     hasBackbone,
   ]);
 
-  const coreAvailableCount = useMemo(
-    () => CORE_CYCLE.reduce((count, id) => count + (availableSet.has(id) ? 1 : 0), 0),
-    [availableSet],
-  );
-
-  const availableSetRef = useRef(availableSet);
-  availableSetRef.current = availableSet;
-  const disruptionPageCountRef = useRef(disruptionPageCount);
-  disruptionPageCountRef.current = disruptionPageCount;
-  const warningPageCountRef = useRef(warningPageCount);
-  warningPageCountRef.current = warningPageCount;
-  const coreAvailableCountRef = useRef(coreAvailableCount);
-  coreAvailableCountRef.current = coreAvailableCount;
-  const prevLiveForTransitionRef = useRef(hasStatesReady);
-
   const [manualMode, setManualMode] = useState(false);
-  const lastHandledWarningRef = useRef(0);
-  const lastManualAdvanceAtRef = useRef(0);
-  const lastResumeSignalRef = useRef(resumeSignal);
-  const phaseTimersRef = useRef<number[]>([]);
-
-  const [queueState, setQueueState] = useState<QueueState>(() => {
-    let nextUid = 1;
-    const alloc = (slide: SlideId, page?: number): QueueItem =>
-      page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
-
-    const firstSlide = pinnedSlide ?? pickDefaultSlide(availableSet);
-    const firstItem = alloc(firstSlide, isPaginatedSlide(firstSlide) ? 0 : undefined);
-    const items: QueueItem[] = [firstItem];
-    let pendingPages: { slide: SlideId; page: number }[] = [];
-    if (isPaginatedSlide(firstSlide)) {
-      const count = pageCountFor(firstSlide, disruptionPageCount, warningPageCount);
-      for (let p = 1; p < count; p++) {
-        pendingPages.push({ slide: firstSlide, page: p });
-      }
-    }
-    let cursor = 1;
-    const hasMultipleSlots =
-      availableSet.size > 1 || disruptionPageCount > 1 || warningPageCount > 1;
-    const initialQueueCap =
-      coreAvailableCount === 0
-        ? Math.min(QUEUE_VISIBLE_COUNT, availableSet.size)
-        : QUEUE_VISIBLE_COUNT;
-    if (hasMultipleSlots) {
-      let prev: { slide: SlideId; page?: number } = firstItem;
-      for (let i = 1; i < initialQueueCap; i++) {
-        const pulled = pullNextSlidePure(
-          cursor,
-          pendingPages,
-          availableSet,
-          disruptionPageCount,
-          warningPageCount,
-          prev,
-        );
-        cursor = pulled.cursor;
-        pendingPages = pulled.pendingPages;
-        items.push(alloc(pulled.next.slide, pulled.next.page));
-        prev = pulled.next;
-      }
-    }
-    return {
-      items,
-      cursor,
-      pendingPages,
-      nextUid,
-      prevDisruptionPages: disruptionPageCount,
-      prevWarningPages: warningPageCount,
-      prevLiveReady: hasStatesReady,
-      prevCoreCount: coreAvailableCount,
-    };
-  });
-  const queue = queueState.items;
-
+  const [rotation, setRotation] = useState<Rotation>({ slide: 'states' });
   const [phase, setPhase] = useState<TransitionPhase>('idle');
-  const phaseRef = useRef<TransitionPhase>('idle');
-  phaseRef.current = phase;
-  const [contentFading, setContentFading] = useState(false);
   const [slideEpoch, setSlideEpoch] = useState(0);
-  const lastAdvanceSignalRef = useRef(advanceSignal);
+  const lastAdvance = useRef(advanceSignal);
+  const lastResume = useRef(resumeSignal);
+  const current = pinnedSlide && availableSet.has(pinnedSlide)
+    ? { slide: pinnedSlide }
+    : availableSet.has(rotation.slide) ? rotation : nextSlide(rotation, availableSet, manualMode);
+  const upcoming = nextSlide(current, availableSet, manualMode);
+  const canRotate = !pinnedSlide && !manualMode && upcoming.slide !== current.slide;
+  const activeDurationMs = connectionState === 'demo' ? 16_800 : 24_000;
+  const contentFading = phase === 'morphing';
+  const displayedSlide = phase === 'shifting' ? upcoming.slide : current.slide;
+  const displayedDisruptionSlice = activeCloudflareEntries.slice(0, ALERTS_PER_PAGE);
+  const displayedWarningSlice = activeBgpEntries.slice(0, ALERTS_PER_PAGE);
 
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  // Clear transition timers on unmount
-  useEffect(() => {
-    return () => {
-      for (const id of phaseTimersRef.current) window.clearTimeout(id);
-      phaseTimersRef.current = [];
-    };
-  }, []);
-
-  // Keep upcoming schedule queue dynamically synced when alerts/warnings/pages change or data warms up
-  useEffect(() => {
-    if (phase !== 'idle') return;
-    setQueueState((prev) => {
-      let nextUid = prev.nextUid;
-      const alloc = (slide: SlideId, page?: number): QueueItem =>
-        page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
-
-      const current = prev.items[0];
-      const currentMaxPages = current
-        ? pageCountFor(current.slide, disruptionPageCount, warningPageCount)
-        : 0;
-      const currentValid =
-        current &&
-        availableSet.has(current.slide) &&
-        (!isPaginatedSlide(current.slide) || (current.page ?? 0) < currentMaxPages);
-      const head: QueueItem =
-        pinnedSlide && availableSet.has(pinnedSlide)
-          ? current?.slide === pinnedSlide
-            ? current
-            : alloc(pinnedSlide, isPaginatedSlide(pinnedSlide) ? 0 : undefined)
-          : currentValid
-            ? current
-            : (() => {
-                const nextDefault = pickDefaultSlide(availableSet);
-                return alloc(nextDefault, isPaginatedSlide(nextDefault) ? 0 : undefined);
-              })();
-
-      if (manualMode) {
-        const uniqueAvail = UNIQUE_SLIDE_ORDER.filter((id) => availableSet.has(id));
-        const activeId = availableSet.has(head.slide) ? head.slide : (uniqueAvail[0] ?? 'states');
-        const startIdx = Math.max(0, uniqueAvail.indexOf(activeId));
-        const ordered: QueueItem[] = [];
-        for (let i = 0; i < uniqueAvail.length; i++) {
-          const slide = uniqueAvail[(startIdx + i) % uniqueAvail.length];
-          const existing = prev.items.find((it) => it.slide === slide);
-          ordered.push(existing ?? alloc(slide, isPaginatedSlide(slide) ? 0 : undefined));
-        }
-        const same =
-          ordered.length === prev.items.length &&
-          ordered.every((it, idx) => it.uid === prev.items[idx]?.uid);
-        if (
-          same &&
-          prev.prevDisruptionPages === disruptionPageCount &&
-          prev.prevWarningPages === warningPageCount &&
-          prev.prevLiveReady === hasStatesReady &&
-          prev.prevCoreCount === coreAvailableCount
-        ) {
-          return prev;
-        }
-        return {
-          ...prev,
-          items: ordered,
-          nextUid,
-          prevDisruptionPages: disruptionPageCount,
-          prevWarningPages: warningPageCount,
-          prevLiveReady: hasStatesReady,
-          prevCoreCount: coreAvailableCount,
-        };
-      }
-
-      if (availableSet.size <= 1 && disruptionPageCount <= 1 && warningPageCount <= 1) {
-        if (
-          prev.items.length === 1 &&
-          prev.items[0].uid === head.uid &&
-          prev.prevDisruptionPages === disruptionPageCount &&
-          prev.prevWarningPages === warningPageCount &&
-          prev.prevLiveReady === hasStatesReady &&
-          prev.prevCoreCount === coreAvailableCount
-        ) {
-          return prev;
-        }
-        return {
-          ...prev,
-          items: [head],
-          nextUid,
-          prevDisruptionPages: disruptionPageCount,
-          prevWarningPages: warningPageCount,
-          prevLiveReady: hasStatesReady,
-          prevCoreCount: coreAvailableCount,
-        };
-      }
-
-      // When historical sync finishes (goes live) or core live slides first appear after
-      // structural-only warmup (rpki/backbone), flush the stale warmup queue and reset to CORE_CYCLE.
-      const justWentLive = !prev.prevLiveReady && hasStatesReady;
-      const coreJustAppeared = prev.prevCoreCount === 0 && coreAvailableCount > 0;
-      const resetSchedule = (justWentLive || coreJustAppeared) && !pinnedSlide;
-
-      // Prune stale slides and out-of-range disruption/warning pages without disturbing valid upcoming dots
-      const existingUpcoming = resetSchedule
-        ? []
-        : prev.items.slice(1).filter((item) => {
-            if (!availableSet.has(item.slide)) return false;
-            if (
-              isPaginatedSlide(item.slide) &&
-              (item.page ?? 0) >= pageCountFor(item.slide, disruptionPageCount, warningPageCount)
-            ) {
-              return false;
-            }
-            return true;
-          });
-
-      let nextItems: QueueItem[] = [head];
-      // A new signal may expire before the next full playlist rotation.
-      if (
-        !pinnedSlide &&
-        availableSet.has('ddos') &&
-        head.slide !== 'ddos' &&
-        !prev.items.some((item) => item.slide === 'ddos')
-      ) {
-        nextItems.push(alloc('ddos'));
-      }
-      let prevEntry: { slide: SlideId; page?: number } = nextItems[nextItems.length - 1];
-      for (const item of existingUpcoming) {
-        if (item.slide === prevEntry.slide && !isPaginatedSlide(item.slide)) continue;
-        if (
-          isPaginatedSlide(item.slide) &&
-          item.slide === prevEntry.slide &&
-          (item.page ?? 0) === (prevEntry.page ?? 0)
-        ) {
-          continue;
-        }
-        nextItems.push(item);
-        prevEntry = item;
-      }
-
-      if (!resetSchedule) {
-        // If alert or warning page counts grew, splice the new pages in-place rather than wiping upcoming slides
-        nextItems = spliceGrownPages(
-          nextItems,
-          'disruptions',
-          disruptionPageCount,
-          prev.prevDisruptionPages,
-          alloc,
-        );
-        nextItems = spliceGrownPages(
-          nextItems,
-          'warnings',
-          warningPageCount,
-          prev.prevWarningPages,
-          alloc,
-        );
-      }
-
-      let cursor = resetSchedule ? 0 : prev.cursor;
-      let pendingPages = resetSchedule ? [] : prev.pendingPages;
-      prevEntry = nextItems[nextItems.length - 1];
-
-      // During structural-only warmup (before any core live slide is ready), avoid repeating 2 dots 3x
-      const targetQueueLen =
-        coreAvailableCount === 0
-          ? Math.min(QUEUE_VISIBLE_COUNT, availableSet.size)
-          : QUEUE_VISIBLE_COUNT;
-
-      while (nextItems.length < targetQueueLen) {
-        const pulled = pullNextSlidePure(
-          cursor,
-          pendingPages,
-          availableSet,
-          disruptionPageCount,
-          warningPageCount,
-          prevEntry,
-        );
-        cursor = pulled.cursor;
-        pendingPages = pulled.pendingPages;
-        nextItems.push(alloc(pulled.next.slide, pulled.next.page));
-        prevEntry = pulled.next;
-      }
-
-      const itemsUnchanged =
-        nextItems.length === prev.items.length &&
-        nextItems.every(
-          (item, idx) => item.uid === prev.items[idx]?.uid && item.page === prev.items[idx]?.page,
-        );
-      if (
-        itemsUnchanged &&
-        cursor === prev.cursor &&
-        pendingPages === prev.pendingPages &&
-        prev.prevDisruptionPages === disruptionPageCount &&
-        prev.prevWarningPages === warningPageCount &&
-        prev.prevLiveReady === hasStatesReady &&
-        prev.prevCoreCount === coreAvailableCount
-      ) {
-        return prev;
-      }
-      return {
-        items: nextItems,
-        cursor,
-        pendingPages,
-        nextUid,
-        prevDisruptionPages: disruptionPageCount,
-        prevWarningPages: warningPageCount,
-        prevLiveReady: hasStatesReady,
-        prevCoreCount: coreAvailableCount,
-      };
-    });
-  }, [
-    availableSet,
-    coreAvailableCount,
-    disruptionPageCount,
-    hasStatesReady,
-    warningPageCount,
-    phase,
-    pinnedSlide,
-    manualMode,
-  ]);
-
-  const startTransition = useCallback((forceNextSlide?: SlideId) => {
-    if (
-      availableSetRef.current.size <= 1 &&
-      disruptionPageCountRef.current <= 1 &&
-      warningPageCountRef.current <= 1
-    ) {
-      return;
+  // The dots are a preview. Generating them never consumes a turn.
+  const visibleQueue = [{ ...current, uid: slideEpoch }];
+  const count = QUEUE_VISIBLE_COUNT + Number(phase !== 'idle');
+  if (upcoming.slide !== current.slide) {
+    for (let i = 1; i < count; i++) {
+      const next = nextSlide(visibleQueue[i - 1], availableSet, manualMode);
+      if (manualMode && next.slide === current.slide) break;
+      visibleQueue.push({ ...next, uid: slideEpoch + i });
     }
-    for (const id of phaseTimersRef.current) window.clearTimeout(id);
-    phaseTimersRef.current = [];
+  }
 
-    // Phase A (morphing): old pill shrinks to circle, next dot grows to pill, entering dot queued on right at width 0
-    const wasMidTransition = phaseRef.current !== 'idle';
-    setQueueState((prev) => {
-      const base = wasMidTransition && prev.items.length > 1 ? prev.items.slice(1) : prev.items;
-      if (base.length < 2) return prev;
-
-      let nextUid = prev.nextUid;
-      const alloc = (slide: SlideId, page?: number): QueueItem =>
-        page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
-
-      const nextItems = [...base];
-      if (forceNextSlide && isPaginatedSlide(forceNextSlide)) {
-        const count = pageCountFor(
-          forceNextSlide,
-          disruptionPageCountRef.current,
-          warningPageCountRef.current,
-        );
-        if (count > 0 && nextItems[1].slide !== forceNextSlide) {
-          const pagesToInsert: QueueItem[] = [];
-          for (let p = 0; p < count; p++) {
-            pagesToInsert.push(alloc(forceNextSlide, p));
-          }
-          nextItems.splice(1, 0, ...pagesToInsert);
-        }
-      } else if (forceNextSlide && nextItems[1].slide !== forceNextSlide) {
-        nextItems.splice(1, 0, alloc(forceNextSlide));
-      }
-
-      let cursor = prev.cursor;
-      let pendingPages = prev.pendingPages;
-      const targetLen =
-        coreAvailableCountRef.current === 0
-          ? Math.min(QUEUE_VISIBLE_COUNT, availableSetRef.current.size) + 1
-          : QUEUE_VISIBLE_COUNT + 1;
-      while (nextItems.length < targetLen) {
-        const tail = nextItems[nextItems.length - 1];
-        const pulled = pullNextSlidePure(
-          cursor,
-          pendingPages,
-          availableSetRef.current,
-          disruptionPageCountRef.current,
-          warningPageCountRef.current,
-          tail,
-        );
-        cursor = pulled.cursor;
-        pendingPages = pulled.pendingPages;
-        nextItems.push(alloc(pulled.next.slide, pulled.next.page));
-      }
-
-      return {
-        ...prev,
-        items: nextItems,
-        cursor,
-        pendingPages,
-        nextUid,
-      };
-    });
-    phaseRef.current = 'morphing';
-    setPhase('morphing');
-    setContentFading(true);
-
-    // Phase B (shifting): swap content + fade back in, collapse old circle on left & expand new dot on right
-    const tShift = window.setTimeout(() => {
-      phaseRef.current = 'shifting';
-      setPhase('shifting');
-      setContentFading(false);
-    }, 320);
-
-    // Phase C (commit): drop exited item from front and begin filling the new active pill
-    const tCommit = window.setTimeout(() => {
-      setQueueState((prev) =>
-        prev.items.length > 1 ? { ...prev, items: prev.items.slice(1) } : prev,
-      );
-      phaseRef.current = 'idle';
-      setPhase('idle');
-      setSlideEpoch((n) => n + 1);
-    }, 640);
-
-    phaseTimersRef.current = [tShift, tCommit];
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
   }, []);
-
-  const visibleQueue =
-    phase === 'idle'
-      ? queue.slice(0, QUEUE_VISIBLE_COUNT)
-      : queue.slice(0, QUEUE_VISIBLE_COUNT + 1);
-
-  // Active slide + page for content display: swaps to visibleQueue[1] at the start of Phase B ('shifting')
-  const displayedItem: QueueItem | undefined =
-    phase === 'shifting' && visibleQueue[1] ? visibleQueue[1] : visibleQueue[0];
-  const displayedSlide: SlideId =
-    pinnedSlide && availableSet.has(pinnedSlide)
-      ? pinnedSlide
-      : (displayedItem?.slide ?? pickDefaultSlide(availableSet));
 
   useEffect(() => {
     onActiveSlideChange?.(displayedSlide);
   }, [displayedSlide, onActiveSlideChange]);
-  const displayedDisruptionPage =
-    displayedSlide === 'disruptions'
-      ? Math.min(displayedItem?.page ?? 0, Math.max(0, disruptionPageCount - 1))
-      : 0;
-  const displayedWarningPage =
-    displayedSlide === 'warnings'
-      ? Math.min(displayedItem?.page ?? 0, Math.max(0, warningPageCount - 1))
-      : 0;
-  const displayedDisruptionSlice = activeCloudflareEntries.slice(
-    displayedDisruptionPage * ALERTS_PER_PAGE,
-    (displayedDisruptionPage + 1) * ALERTS_PER_PAGE,
-  );
-  const displayedWarningSlice = activeBgpEntries.slice(
-    displayedWarningPage * ALERTS_PER_PAGE,
-    (displayedWarningPage + 1) * ALERTS_PER_PAGE,
-  );
 
-  const isDemo = connectionState === 'demo';
-  const activeDurationMs = isDemo
-    ? Math.max(15_000, Math.round(SLIDE_META[displayedSlide].liveDurationMs * 0.7))
-    : SLIDE_META[displayedSlide].liveDurationMs;
-
-  // Manual unique-panel cycling via 'n': disables auto-timer and steps cleanly through every unique slide
   useEffect(() => {
-    if (advanceSignal === lastAdvanceSignalRef.current) return;
-    lastAdvanceSignalRef.current = advanceSignal;
-    lastManualAdvanceAtRef.current = Date.now();
-    for (const id of phaseTimersRef.current) window.clearTimeout(id);
-    phaseTimersRef.current = [];
-    phaseRef.current = 'idle';
+    if (lastAdvance.current === advanceSignal && lastResume.current === resumeSignal) return;
+    const advance = lastAdvance.current !== advanceSignal;
+    lastAdvance.current = advanceSignal;
+    lastResume.current = resumeSignal;
+    setPinnedSlide(null);
+    setManualMode(advance);
+    setRotation(advance ? nextSlide(current, availableSet, true) : current);
     setPhase('idle');
-    setContentFading(false);
-    setPinnedSlide(null);
-    setManualMode(true);
-
-    setQueueState((prev) => {
-      const uniqueAvail = UNIQUE_SLIDE_ORDER.filter((id) => availableSetRef.current.has(id));
-      if (uniqueAvail.length === 0) return prev;
-      const curSlide = prev.items[0]?.slide;
-      const curIdx = curSlide ? uniqueAvail.indexOf(curSlide) : -1;
-      const nextIdx = (curIdx + 1) % uniqueAvail.length;
-
-      let nextUid = prev.nextUid;
-      const alloc = (slide: SlideId, page?: number): QueueItem =>
-        page !== undefined ? { uid: nextUid++, slide, page } : { uid: nextUid++, slide };
-
-      const ordered: QueueItem[] = [];
-      for (let i = 0; i < uniqueAvail.length; i++) {
-        const slide = uniqueAvail[(nextIdx + i) % uniqueAvail.length];
-        ordered.push(alloc(slide, isPaginatedSlide(slide) ? 0 : undefined));
-      }
-      return {
-        ...prev,
-        items: ordered,
-        nextUid,
-      };
-    });
-  }, [advanceSignal]);
-
-  // Optional 'r' hotkey resumes normal automatic rotation
-  useEffect(() => {
-    if (resumeSignal === lastResumeSignalRef.current) return;
-    lastResumeSignalRef.current = resumeSignal;
-    setManualMode(false);
-    setPinnedSlide(null);
-    setQueueState((prev) =>
-      prev.items.length > 0 ? { ...prev, items: [prev.items[0]], pendingPages: [] } : prev,
-    );
     setSlideEpoch((n) => n + 1);
-  }, [resumeSignal]);
+  }, [advanceSignal, resumeSignal, availableSet, current]);
 
-  // As soon as the collector finishes historical sync and goes live, smoothly exit any structural
-  // warmup slide (RPKI/IPv6/Backbone) right into the live core schedule instead of waiting out its timer.
+  // Keep the dwell timer independent of live events and changes to future slides.
   useEffect(() => {
-    if (phase !== 'idle') return;
-    const wentLive = !prevLiveForTransitionRef.current && hasStatesReady;
-    prevLiveForTransitionRef.current = hasStatesReady;
-    if (!wentLive || pinnedSlide || manualMode) return;
-    if (queue[0] && SLOW_SLIDES.has(queue[0].slide)) {
-      startTransition(pickDefaultSlide(availableSet));
+    if (!canRotate) {
+      setPhase('idle');
+      return;
     }
-  }, [hasStatesReady, pinnedSlide, manualMode, phase, queue, availableSet, startTransition]);
-
-  // Track latest anomaly timestamp without hijacking the lower deck (alerts display as live outskirt cards on the map)
-  useEffect(() => {
-    if (lastAnomalyAddedAtMs > lastHandledWarningRef.current) {
-      lastHandledWarningRef.current = lastAnomalyAddedAtMs;
-    }
-  }, [lastAnomalyAddedAtMs]);
-
-  // Steady-state slide timer: fires right as the active pill's progress fill reaches the end
-  useEffect(() => {
-    if (pinnedSlide || manualMode || phase !== 'idle' || queue.length <= 1) return;
-
-    const priorityHoldMs = isDemo ? 12_000 : 20_000;
+    if (phase === 'shifting') return;
     const timer = window.setTimeout(() => {
-      if (
-        hasWarnings &&
-        queue[0]?.slide === 'warnings' &&
-        lastAnomalyAddedAtMs > 0 &&
-        Date.now() - lastAnomalyAddedAtMs < priorityHoldMs
-      ) {
-        setSlideEpoch((n) => n + 1);
-        return;
-      }
-      startTransition();
-    }, activeDurationMs);
-
+      setPhase(phase === 'idle' ? 'morphing' : 'shifting');
+    }, phase === 'idle' ? activeDurationMs : 320);
     return () => window.clearTimeout(timer);
-  }, [
-    pinnedSlide,
-    manualMode,
-    phase,
-    queue.length,
-    activeDurationMs,
-    slideEpoch,
-    hasWarnings,
-    lastAnomalyAddedAtMs,
-    isDemo,
-    startTransition,
-  ]);
+  }, [canRotate, activeDurationMs, phase]);
+
+  useEffect(() => {
+    if (phase !== 'shifting') return;
+    const timer = window.setTimeout(() => {
+      setRotation({ slide: upcoming.slide, lastPanel: upcoming.lastPanel });
+      setSlideEpoch((n) => n + 1);
+      setPhase('idle');
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [phase, upcoming.slide, upcoming.lastPanel]);
 
   const meta = SLIDE_META[displayedSlide];
   const isFlappyAnimating =
@@ -2016,14 +1352,13 @@ export function BroadcastDeck({
                 {topCountries.map((c) => {
                   const pct = Math.max(0, Math.min(100, c.percentage));
                   const barWidth = Math.max(8, Math.min(100, (pct / maxCountryPct) * 100));
-                  const barGradient =
-                    pct >= 50
-                      ? 'linear-gradient(90deg, #d91e3a 0%, #ff5c6c 100%)'
-                      : pct >= 20
-                        ? 'linear-gradient(90deg, #e05a14 0%, #ff9933 100%)'
-                        : 'linear-gradient(90deg, #c98218 0%, #ffca57 100%)';
-                  const valueColor =
-                    pct >= 50 ? '#ff7a88' : pct >= 20 ? '#ffad5c' : '#ffd57a';
+                  const tone = volatilityTone(pct);
+                  const barGradient = tone === 'crimson'
+                    ? 'linear-gradient(90deg, #d91e3a 0%, #ff5c6c 100%)'
+                    : tone === 'amber'
+                      ? 'linear-gradient(90deg, #e05a14 0%, #ff9933 100%)'
+                      : 'linear-gradient(90deg, #149c5e 0%, #2ee8a5 100%)';
+                  const valueColor = tone === 'crimson' ? '#ff7a88' : tone === 'amber' ? '#ffad5c' : '#6bffc8';
                   return (
                     <div key={c.countryCode} className="space-y-[0.24rem] min-w-0">
                       <div className="flex items-baseline justify-between gap-[0.5rem] text-deck-body">

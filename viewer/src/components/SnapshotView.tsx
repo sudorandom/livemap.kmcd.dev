@@ -4,7 +4,7 @@ import { buildDemoSnapshotBundle } from '../grpc/demoStream';
 import { fetchSnapshotBundle, type SnapshotBundle } from '../grpc/liveMapClient';
 import { GLOBAL_CAMERA } from '../renderer/mollweide';
 import { WebGLMapRenderer } from '../renderer/WebGLMapRenderer';
-import { CloudflareOutageOverlay, computePlacedAlerts } from './CloudflareOutageOverlay';
+import { activeAlertCountries, CloudflareOutageOverlay, computePlacedAlerts } from './CloudflareOutageOverlay';
 
 const SNAPSHOT_MAP_SCALE = 0.85;
 const SNAPSHOT_Y_OFFSET = 0.0;
@@ -202,6 +202,7 @@ export function SnapshotView({ config }: { config: SnapshotConfig }) {
       bundle.anomalies,
       bundle.cloudflareOutages,
     );
+    renderer.setAlertCountries(activeAlertCountries(bundle.cloudflareOutages, bundle.anomalies), true);
     renderer.resetHeatmapField();
     renderer.setHeatmapSplats(splats);
     renderer.render(0);

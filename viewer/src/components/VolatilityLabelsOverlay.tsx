@@ -1,4 +1,4 @@
-import { volatilityLeaders } from '../engine/choropleth';
+import { volatilityLeaders, volatilityTone } from '../engine/choropleth';
 import { COUNTRY_CENTROIDS } from '../engine/countryCentroids';
 import type { VolatileCountryItem } from '../grpc/liveMapClient';
 import type { CameraState } from '../renderer/mollweide';
@@ -51,7 +51,7 @@ export function VolatilityLabelsOverlay({
     items.push({
       code: c.countryCode,
       subtitle: `${c.percentage.toFixed(1)}%`,
-      tone: 'crimson',
+      tone: volatilityTone(c.percentage),
     });
   }
 
@@ -63,7 +63,7 @@ export function VolatilityLabelsOverlay({
     items.push({
       code,
       subtitle: `${stat.percentage.toFixed(1)}%`,
-      tone: 'amber',
+      tone: volatilityTone(stat.percentage),
     });
   }
 

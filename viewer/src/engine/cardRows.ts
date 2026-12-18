@@ -14,22 +14,25 @@ export function cardLeaderPoints(
     channel?: { x: number; y: number };
   },
   aspect: number,
+  maxHeightPct = Infinity,
 ) {
   const { xPct: x, yPct: y } = marker;
   const side = anchorEdge === 'left' || anchorEdge === 'right';
-  if (channel) {
-    const end = side ? `${channel.x},${anchorY}` : `${anchorX},${channel.y}`;
-    return `${x},${y} ${channel.x},${channel.y} ${end} ${anchorX},${anchorY}`;
+  const delta = side ? anchorX - x : anchorY - y;
+  const step = Math.sign(delta) * Math.min(Math.abs(delta) * 0.22, side ? 1.6 : 1.6 * aspect);
+  const first = channel ?? (side ? { x: x + step, y } : { x, y: y + step });
+  const second = side
+    ? { x: channel?.x ?? anchorX - step, y: anchorY }
+    : { x: anchorX, y: channel?.y ?? anchorY - step };
+  // Measure the actual three segments in viewport-height units, including
+  // detours around adjacent cards. Both the stroke and its dot use this result.
+  if (Number.isFinite(maxHeightPct)) {
+    const length = Math.hypot((first.x - x) * aspect, first.y - y)
+      + Math.hypot((second.x - first.x) * aspect, second.y - first.y)
+      + Math.hypot((anchorX - second.x) * aspect, anchorY - second.y);
+    if (length > maxHeightPct) return '';
   }
-  const dx = anchorX - x;
-  const dy = anchorY - y;
-  const step = side
-    ? Math.sign(dx) * Math.min(Math.abs(dx) * 0.22, 1.6)
-    : Math.sign(dy) * Math.min(Math.abs(dy) * 0.22, 1.6 * aspect);
-  const mid = side
-    ? `${x + step},${y} ${anchorX - step},${anchorY}`
-    : `${x},${y + step} ${anchorX},${anchorY - step}`;
-  return `${x},${y} ${mid} ${anchorX},${anchorY}`;
+  return `${x},${y} ${first.x},${first.y} ${second.x},${second.y} ${anchorX},${anchorY}`;
 }
 
 /**

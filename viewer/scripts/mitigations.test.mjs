@@ -17,6 +17,8 @@ const { MitigationMarkers } = await vite.ssrLoadModule('/src/components/Mitigati
 const { createInitialTelemetry, mapSummaryResponse } = await vite.ssrLoadModule('/src/grpc/liveMapClient.ts');
 const { GetSummaryResponseSchema } = await vite.ssrLoadModule('/src/gen/livemap/v1/livemap_pb.ts');
 const { BroadcastDeck } = await vite.ssrLoadModule('/src/components/BroadcastDeck.tsx');
+const { placeMitigations } = await vite.ssrLoadModule('/src/engine/mitigationLayout.ts');
+const { nextSlide } = await vite.ssrLoadModule('/src/engine/slideRotation.ts');
 const view = { camera: { cx: 0, cy: 0, zoom: 1 }, mapScale: 0.8, aspect: 16 / 9 };
 const marker = {
   asn: 64496, asName: 'Example', prefixCount: 3, geo: { lat: 0, lon: 45 },
@@ -139,11 +141,9 @@ test('one tagged prefix can occupy a whole bar, with other buckets at zero', () 
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
-const { placeMitigations } = await vite.ssrLoadModule('/src/engine/mitigationLayout.ts');
-
 function layout(count, yPct = 43.5, aspect = view.aspect) {
   const anchors = Array.from({ length: count }, (_, i) => ({
-    item: { asn: 1000 + i }, xPct: 50, yPct, hasLocation: true,
+    id: String(1000 + i), xPct: 50, yPct, hasLocation: true,
   }));
   return placeMitigations(anchors, aspect, 5.05);
 }
@@ -179,14 +179,14 @@ test('cards leave room for the HUD, the deck and one another at every density', 
   }
 });
 
-test('a busy map connects all 20 cards to one shared pin with two bends per line', () => {
+test('a busy map keeps the shared pin and only draws short two-bend connectors', () => {
   const items = Array.from({ length: 20 }, (_, i) => ({ ...marker, recentPrefixes, asn: 1000 + i }));
   const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
   assert.equal(html.match(/role="img"/g)?.length, 20);
   assert.doesNotMatch(html, /<ellipse |Showing /);
   assert.equal(html.match(/viewBox="0 0 24 24"/g)?.length, 1);
   const leaders = [...html.matchAll(/<polyline points="([^"]+)" stroke="#d296ff"/g)];
-  assert.equal(leaders.length, 20);
+  assert.ok(leaders.length > 0 && leaders.length < 20);
   const ends = new Set();
   for (const [, points] of leaders) {
     const path = points.split(' ');
@@ -195,7 +195,7 @@ test('a busy map connects all 20 cards to one shared pin with two bends per line
     assert.ok(Math.abs(x - 61.25) < 1e-6 && Math.abs(y - 43.5) < 1e-6);
     ends.add(path.at(-1));
   }
-  assert.equal(ends.size, 20);
+  assert.equal(ends.size, leaders.length);
 });
 
 test('overflow uses prefix rank, shows the count and keeps dots for unlabelled networks', () => {
@@ -233,4 +233,44 @@ test('missing or expired geography never draws a line to an invented location', 
   assert.equal(html.match(/role="img"/g)?.length, 2);
   assert.equal(html.match(/>No location</g)?.length, 2);
   assert.doesNotMatch(html, /AS12|<polyline|<ellipse|<path/);
+});
+
+test('country cards join AS names and keep distinct totals from the complete collector window', () => {
+  const snapshot = create(GetSummaryResponseSchema, {
+    mitigations: [
+      { ...marker, recentPrefixes },
+      { ...marker, asn: 64497, asName: 'Metro' },
+    ],
+    mitigationCountries: [
+      { countryCode: 'DK', singleIps: 4, addressBlocks: 2, asns: [64496, 64497], expiresAt: marker.expiresAt },
+      { countryCode: '', singleIps: 1, addressBlocks: 0, asns: [64496], expiresAt: marker.expiresAt },
+      { countryCode: 'DE', singleIps: 1, asns: [64496], expiresAt: 1n },
+    ],
+  });
+  const telemetry = mapSummaryResponse(snapshot, createInitialTelemetry('', false), Date.now());
+  const html = renderToStaticMarkup(createElement(MitigationMarkers, {
+    ...view, items: telemetry.mitigations, panel: true, countries: telemetry.mitigationCountries,
+  }));
+  assert.equal(html.match(/role="img"/g)?.length, 2);
+  assert.equal(html.match(/<polyline /g)?.length, 2);
+  assert.doesNotMatch(html, /Germany|203\.0\.113/);
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /Denmark 6 prefixes 4 single IPs · 2 blocks AS64496 Example AS64497 Metro/);
+  assert.match(text, /Unknown country 1 prefix 1 single IP · 0 blocks AS64496 Example/);
+});
+
+test('state takes every other turn and all seven available panels get one equal turn', () => {
+  const others = ['flappiest', 'ddos', 'vulnerabilities', 'countries', 'rpki', 'ipv6', 'backbone'];
+  const available = new Set(['states', ...others]);
+  let current = { slide: 'states' };
+  const rotation = [];
+  for (let i = 0; i < 28; i++) {
+    rotation.push(current.slide);
+    current = nextSlide(current, available);
+  }
+  assert.deepEqual(rotation, [...others, ...others].flatMap(id => ['states', id]));
+  available.delete('ddos');
+  assert.equal(nextSlide({ slide: 'states', lastPanel: 'flappiest' }, available).slide, 'vulnerabilities');
+  assert.equal(nextSlide({ slide: 'flappiest' }, available, true).slide, 'vulnerabilities');
+  assert.equal(nextSlide({ slide: 'states' }, new Set(['states'])).slide, 'states');
 });

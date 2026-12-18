@@ -1,5 +1,7 @@
 use crate::classifier::BlackholeTags;
-use crate::livemap_proto::{GeoData, MitigationBreakdown, MitigationMarker, MitigationPrefix};
+use crate::livemap_proto::{
+    GeoData, MitigationBreakdown, MitigationCountry, MitigationMarker, MitigationPrefix,
+};
 use buffa::MessageField;
 use ipnet::IpNet;
 use std::cmp::Reverse;
@@ -12,10 +14,12 @@ const PREFIX_PREVIEW_SIZE: usize = 2;
 pub(crate) struct MitigationSignal {
     pub tags: BlackholeTags,
     pub location: Option<(f32, f32)>,
+    pub country: Option<[u8; 2]>,
 }
 
 #[derive(Default)]
 struct LastSeen {
+    country: Option<[u8; 2]>,
     standard: Option<i64>,
     other: Option<i64>,
 }
@@ -30,6 +34,7 @@ struct Network {
 #[derive(Clone, Default)]
 pub(crate) struct MitigationSnapshot {
     pub markers: Vec<MitigationMarker>,
+    pub countries: Vec<MitigationCountry>,
     pub prefix_count: u32,
     pub breakdown: MitigationBreakdown,
 }
@@ -57,6 +62,9 @@ impl MitigationWindow {
         }
         let prefix = prefix.trunc();
         let seen = self.tags.entry(prefix).or_default();
+        if Some(ts) >= seen.standard.max(seen.other) {
+            seen.country = signal.country;
+        }
         if matches!(signal.tags, BlackholeTags::Standard | BlackholeTags::Both) {
             seen.standard = seen.standard.max(Some(ts));
         }
@@ -86,7 +94,8 @@ impl MitigationWindow {
         // Count each (origin ASN, prefix) once, including origins where this
         // prefix won't make the preview. Repeated peer reports share one entry.
         let mut origins = HashMap::with_capacity(self.tags.len());
-        self.networks.retain(|_, network| {
+        let mut countries = HashMap::new();
+        self.networks.retain(|&asn, network| {
             network.prefixes.retain(|&net, ts| {
                 if *ts <= cutoff {
                     return false;
@@ -95,6 +104,27 @@ impl MitigationWindow {
                 let (count, expiry) = origins.entry(net).or_insert((0, expires_at));
                 *count += 1;
                 *expiry = (*expiry).min(expires_at);
+
+                // Use the prefix's own country. A single ASN may appear in several
+                // countries, and a multi-origin prefix still counts only once.
+                let code = self.tags[&net].country;
+                let country = countries.entry(code).or_insert_with(|| MitigationCountry {
+                    country_code: code
+                        .map(|c| String::from_utf8_lossy(&c).into_owned())
+                        .unwrap_or_default(),
+                    expires_at,
+                    ..Default::default()
+                });
+                country.asns.push(asn);
+                // Keep the card mounted between polls while any prefix is active.
+                country.expires_at = country.expires_at.max(expires_at);
+                if *count == 1 {
+                    if net.prefix_len() == net.max_prefix_len() {
+                        country.single_ips += 1;
+                    } else {
+                        country.address_blocks += 1;
+                    }
+                }
                 true
             });
             !network.prefixes.is_empty()
@@ -179,8 +209,19 @@ impl MitigationWindow {
             }
             true
         });
+        let mut countries: Vec<_> = countries.into_values().collect();
+        for country in &mut countries {
+            country.asns.sort_unstable();
+            country.asns.dedup();
+        }
+        countries.sort_unstable_by(|a, b| {
+            (b.single_ips + b.address_blocks)
+                .cmp(&(a.single_ips + a.address_blocks))
+                .then_with(|| a.country_code.cmp(&b.country_code))
+        });
         MitigationSnapshot {
             markers,
+            countries,
             prefix_count: self.tags.len() as u32,
             breakdown,
         }
@@ -195,7 +236,50 @@ mod tests {
         MitigationSignal {
             tags: BlackholeTags::Standard,
             location,
+            country: None,
         }
+    }
+
+    #[test]
+    fn countries_partition_prefixes_and_deduplicate_origins() {
+        let mut window = MitigationWindow::default();
+        for (asn, cidr, country, ts) in [
+            (1, "192.0.2.1/32", Some(*b"DK"), 100),
+            (2, "192.0.2.1/32", Some(*b"DK"), 110),
+            (1, "2001:db8::/48", Some(*b"DK"), 110),
+            (1, "2001:db8::2/128", Some(*b"DE"), 110),
+            (1, "203.0.113.0/24", None, 110),
+        ] {
+            window.record(
+                asn,
+                "",
+                cidr.parse().unwrap(),
+                MitigationSignal {
+                    country,
+                    ..standard(None)
+                },
+                ts,
+                110,
+            );
+        }
+        let snapshot = window.snapshot(110);
+        assert_eq!(snapshot.prefix_count, 4);
+        let countries = snapshot.countries;
+        assert_eq!(countries.len(), 3);
+        assert_eq!(countries[0].country_code, "DK");
+        assert_eq!(countries[0].asns, [1, 2]);
+        assert_eq!(
+            (countries[0].single_ips, countries[0].address_blocks),
+            (1, 1)
+        );
+        assert_eq!(countries[0].expires_at, 410);
+        assert_eq!(countries[1].country_code, "");
+        assert_eq!(countries[1].address_blocks, 1);
+        assert_eq!(countries[2].country_code, "DE");
+        assert_eq!(countries[2].single_ips, 1);
+        let next = window.snapshot(400);
+        assert_eq!(next.countries[0].expires_at, 410);
+        assert!(window.snapshot(410).countries.is_empty());
     }
 
     #[test]
@@ -205,6 +289,7 @@ mod tests {
         let other = MitigationSignal {
             tags: BlackholeTags::Other,
             location: None,
+            country: None,
         };
         window.record(1, "", host, standard(None), 100, 100);
         window.record(2, "", host, other, 120, 120);
@@ -243,6 +328,7 @@ mod tests {
             MitigationSignal {
                 tags: BlackholeTags::Both,
                 location: None,
+                country: None,
             },
             410,
             410,

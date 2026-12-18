@@ -13,7 +13,7 @@ import { buildDemoHistoryFrames } from '../grpc/demoStream';
 import { fetchActivityHistory, type SnapshotBundle } from '../grpc/liveMapClient';
 import { GLOBAL_CAMERA } from '../renderer/mollweide';
 import { WebGLMapRenderer } from '../renderer/WebGLMapRenderer';
-import { CloudflareOutageOverlay, computePlacedAlerts } from './CloudflareOutageOverlay';
+import { activeAlertCountries, CloudflareOutageOverlay, computePlacedAlerts } from './CloudflareOutageOverlay';
 import { TimelapseLegend } from './TimelapseLegend';
 import { TimelapseMomentBanner } from './TimelapseMomentBanner';
 
@@ -39,6 +39,7 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
   const rendererRef = useRef<WebGLMapRenderer | null>(null);
   const splatCacheRef = useRef<KeyedHeatmapFrame[]>([]);
   const playheadRef = useRef(0);
+  const renderedIndexRef = useRef(-1);
   const simClockRef = useRef(0);
   const playingRef = useRef(config.autoplay);
   const speedRef = useRef(config.framesPerSecond);
@@ -170,7 +171,6 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
 
     let rafId = 0;
     let lastMs = performance.now();
-    let lastRenderedIdx = -1;
 
     const drawAt = (pos: number, simSec: number) => {
       const maxIdx = frames.length - 1;
@@ -188,15 +188,17 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
 
       const splats = sampleCubicBSplineHeatmapFrames(splatCacheRef.current, clamped, config.loop);
       renderer.setHeatmapSplats(splats);
-      renderer.render(simSec);
-
       const nearestIdx = Math.round(clamped);
-      if (nearestIdx !== lastRenderedIdx) {
-        lastRenderedIdx = nearestIdx;
+      if (nearestIdx !== renderedIndexRef.current) {
+        renderedIndexRef.current = nearestIdx;
+        const frame = frames[nearestIdx];
+        renderer.setAlertCountries(activeAlertCountries(frame.cloudflareOutages, frame.anomalies), true);
         setActiveIndex(nearestIdx);
       }
+      renderer.render(simSec);
     };
 
+    renderedIndexRef.current = -1;
     renderer.resetHeatmapField();
     drawAt(playheadRef.current, simClockRef.current);
 
@@ -264,6 +266,8 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
     const frame = frames[clamped];
     const renderer = rendererRef.current;
     if (renderer) {
+      renderedIndexRef.current = clamped;
+      renderer.setAlertCountries(activeAlertCountries(frame.cloudflareOutages, frame.anomalies), true);
       renderer.updateSolarPosition(new Date(frame.timestampSec * 1000));
       const splats = sampleCubicBSplineHeatmapFrames(splatCacheRef.current, clamped, config.loop);
       renderer.resetHeatmapField();

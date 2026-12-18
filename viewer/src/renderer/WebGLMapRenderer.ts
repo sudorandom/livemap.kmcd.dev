@@ -1,3 +1,4 @@
+import { COUNTRY_TO_ID } from '../engine/countryIds';
 import {
   BLUR_FRAG,
   CABLE_FLOW_FRAG,
@@ -156,6 +157,9 @@ export class WebGLMapRenderer {
   private reliefLoaded = false;
   private countryIdTex: WebGLTexture | null = null;
   private countryIdLoaded = false;
+  private readonly alertOpacity = new Float32Array(256);
+  private readonly targetAlertOpacity = new Float32Array(256);
+  private alertsTransitioning = false;
   private countryPaletteTex: WebGLTexture | null = null;
   private cityIpsTex: WebGLTexture | null = null;
   private cityIpsLoaded = false;
@@ -250,6 +254,8 @@ export class WebGLMapRenderer {
     this.mapLocs = {
       u_reliefTex: gl.getUniformLocation(this.mapProg, 'u_reliefTex'),
       u_countryIdTex: gl.getUniformLocation(this.mapProg, 'u_countryIdTex'),
+      u_alertOpacity: gl.getUniformLocation(this.mapProg, 'u_alertOpacity[0]'),
+      u_hasCountryAlerts: gl.getUniformLocation(this.mapProg, 'u_hasCountryAlerts'),
       u_countryPaletteTex: gl.getUniformLocation(this.mapProg, 'u_countryPaletteTex'),
       u_choroplethMix: gl.getUniformLocation(this.mapProg, 'u_choroplethMix'),
       u_cityIpsTex: gl.getUniformLocation(this.mapProg, 'u_cityIpsTex'),
@@ -614,11 +620,24 @@ export class WebGLMapRenderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.bindTexture(gl.TEXTURE_2D, null);
       this.countryIdLoaded = true;
-      if (this.choroplethMix > 0 || this.targetChoroplethMix > 0) {
-        this.mapDirty = true;
-      }
+      this.mapDirty = true;
     } finally {
       bitmap.close();
+    }
+  }
+
+  public setAlertCountries(countries: Iterable<string>, immediate = false): void {
+    const target = this.targetAlertOpacity;
+    target.fill(0);
+    for (const code of countries) {
+      const id = COUNTRY_TO_ID[code];
+      if (id) target[id] = 1;
+    }
+    this.alertsTransitioning = target.some((value, id) => value !== this.alertOpacity[id]);
+    if (immediate && this.alertsTransitioning) {
+      this.alertOpacity.set(target);
+      this.alertsTransitioning = false;
+      this.mapDirty = true;
     }
   }
 
@@ -1126,6 +1145,18 @@ export class WebGLMapRenderer {
     this.lastRenderSec = nowSec;
     const step = Math.min(1, dt * 2.4);
 
+    if (this.alertsTransitioning) {
+      this.alertsTransitioning = false;
+      const delta = dt / 0.45;
+      for (let id = 1; id < this.alertOpacity.length; id++) {
+        const diff = this.targetAlertOpacity[id] - this.alertOpacity[id];
+        if (!diff) continue;
+        this.alertOpacity[id] += Math.max(-delta, Math.min(delta, diff));
+        if (Math.abs(diff) > delta) this.alertsTransitioning = true;
+      }
+      this.mapDirty = true;
+    }
+
     if (Math.abs(this.targetChoroplethMix - this.choroplethMix) > 0.002) {
       this.choroplethMix += (this.targetChoroplethMix - this.choroplethMix) * step;
       if (Math.abs(this.targetChoroplethMix - this.choroplethMix) <= 0.003) {
@@ -1174,6 +1205,9 @@ export class WebGLMapRenderer {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.countryIdTex);
       gl.uniform1i(this.mapLocs.u_countryIdTex, 1);
+      const hasAlerts = this.countryIdLoaded && this.alertOpacity.some(value => value > 0);
+      gl.uniform1i(this.mapLocs.u_hasCountryAlerts, hasAlerts ? 1 : 0);
+      if (hasAlerts) gl.uniform4fv(this.mapLocs.u_alertOpacity, this.alertOpacity);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.countryPaletteTex);
       gl.uniform1i(this.mapLocs.u_countryPaletteTex, 2);

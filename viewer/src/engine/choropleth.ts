@@ -53,14 +53,19 @@ const IPV6_STOPS: ColorStop[] = [
   { t: 1.0, r: 118, g: 232, b: 255, a: 245 },
 ];
 
-// Country volatility (0%..6%+ anomalous prefixes): dark calm slate -> warm amber -> blazing crimson
+// Measured volatility runs from green through orange to red. Unmeasured
+// countries retain the neutral base land color.
 const VOLATILITY_STOPS: ColorStop[] = [
-  { t: 0.0, r: 42, g: 54, b: 72, a: 185 },
-  { t: 0.12, r: 158, g: 108, b: 40, a: 215 },
-  { t: 0.38, r: 235, g: 124, b: 36, a: 232 },
-  { t: 0.75, r: 242, g: 54, b: 60, a: 244 },
-  { t: 1.0, r: 255, g: 36, b: 48, a: 250 },
+  { t: 0, r: 20, g: 156, b: 94, a: 225 },
+  { t: 0.15, r: 70, g: 183, b: 89, a: 228 },
+  { t: 0.46, r: 250, g: 144, b: 34, a: 235 },
+  { t: 0.75, r: 246, g: 67, b: 43, a: 244 },
+  { t: 1, r: 255, g: 36, b: 48, a: 250 },
 ];
+
+export function volatilityTone(percentage: number) {
+  return percentage < 1 ? 'emerald' : percentage < 4 ? 'amber' : 'crimson';
+}
 
 function fillBaseLand(out: Uint8Array, r: number, g: number, b: number, a: number): void {
   // Entry 0 = ocean (transparent); 1..255 = muted default land for countries with no data
@@ -173,7 +178,8 @@ export const LENS_LEGEND: Record<
     label: 'Anomalous Prefixes',
     lowLabel: 'Calm',
     highLabel: '6%+',
-    gradient: 'linear-gradient(90deg, #2a3648 0%, #9e6c28 20%, #eb7c24 50%, #f2363c 85%, #ff2430 100%)',
+    gradient: `linear-gradient(90deg, ${VOLATILITY_STOPS.map(({ t, r, g, b }) =>
+      `rgb(${r}, ${g}, ${b}) ${t * 100}%`).join(', ')})`,
   },
   backbone: {
     label: 'Peering & Cables',

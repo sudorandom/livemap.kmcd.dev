@@ -5,6 +5,7 @@ import {
   GetRecentVulnerabilitiesResponseSchema,
   MitigationBreakdownSchema,
   MitigationMarkerSchema,
+  MitigationCountrySchema,
   RPKIStatus,
 } from '../gen/livemap/v1/livemap_pb';
 import { getClassificationMeta, SUMMARY_DISPLAY_ORDER } from '../engine/classifications';
@@ -694,6 +695,15 @@ export class DemoStreamRunner {
           ipv4Hosts: 8, ipv4Blocks: 3, ipv6Hosts: 3, ipv6Blocks: 2,
         }),
         mitigationPrefixCount: 16,
+        mitigationCountries: [
+          { countryCode: 'SG', singleIps: 3, addressBlocks: 3, asns: [64496] },
+          { countryCode: 'CH', singleIps: 2, addressBlocks: 2, asns: [64498] },
+          { countryCode: 'DE', singleIps: 4, addressBlocks: 0, asns: [64498, 64500] },
+          { countryCode: 'US', singleIps: 1, addressBlocks: 0, asns: [64497, 64500] },
+          { countryCode: 'AU', singleIps: 1, addressBlocks: 0, asns: [64499] },
+        ].map((country) => create(MitigationCountrySchema, {
+          ...country, expiresAt: BigInt(Math.floor(nowMs / 1000) + 300),
+        })),
         mitigations: [
           { asn: 64496, asName: 'Pacific Edge', lat: 1.35, lon: 103.82, v4: 5, len4: 24, v6: 1, len6: 64,
             prefixes: ['192.0.2.0/24', '2001:db8:10::/64'] },

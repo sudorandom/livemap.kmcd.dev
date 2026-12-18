@@ -12,6 +12,7 @@ import {
   type GetSummaryResponse,
   type MitigationBreakdown,
   type MitigationMarker,
+  type MitigationCountry,
 } from '../gen/livemap/v1/livemap_pb';
 import {
   formatShortNumber,
@@ -19,8 +20,8 @@ import {
   normalizeClassification,
   SUMMARY_DISPLAY_ORDER,
 } from '../engine/classifications';
-import { COUNTRY_CENTROIDS } from '../engine/countryCentroids';
 import type { PulseSmoothingBuffer } from '../engine/pulseBuffer';
+import { COUNTRY_CENTROIDS } from '../engine/countryCentroids';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'demo';
 
@@ -174,6 +175,7 @@ export interface TelemetrySnapshot {
   topFlappiestAsn: number;
   anomalies: CriticalAnomalyItem[];
   mitigations: MitigationMarker[];
+  mitigationCountries: MitigationCountry[];
   mitigationPrefixCount: number | undefined;
   mitigationBreakdown?: MitigationBreakdown;
   lastAnomalyAddedAtMs: number;
@@ -236,6 +238,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     topFlappiestAsn: 0,
     anomalies: [],
     mitigations: [],
+    mitigationCountries: [],
     mitigationPrefixCount: undefined,
     lastAnomalyAddedAtMs: 0,
     volatileCountries: [],
@@ -257,6 +260,13 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
   };
 }
 
+// Zero pairs are protobuf defaults. A single zero is valid on the equator or prime meridian.
+export function hasAlertCoordinates(point: { lat?: number; lon?: number }): point is { lat: number; lon: number } {
+  const { lat, lon } = point;
+  return lat !== undefined && lon !== undefined && Number.isFinite(lat) && Number.isFinite(lon)
+    && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0);
+}
+
 export function mapCloudflareOutage(o: CloudflareOutage): CloudflareOutageItem {
   return {
     id: o.id,
@@ -271,8 +281,8 @@ export function mapCloudflareOutage(o: CloudflareOutage): CloudflareOutageItem {
     startDate: o.startDate,
     endDate: o.endDate,
     ongoing: o.ongoing,
-    lat: o.lat !== 0 || o.lon !== 0 ? o.lat : undefined,
-    lon: o.lat !== 0 || o.lon !== 0 ? o.lon : undefined,
+    lat: hasAlertCoordinates(o) ? o.lat : undefined,
+    lon: hasAlertCoordinates(o) ? o.lon : undefined,
     city: o.city || undefined,
     country: o.country || undefined,
   };
@@ -399,6 +409,7 @@ export function mapSummaryResponse(
     ...prev,
     anomalies,
     mitigations: resp.mitigations,
+    mitigationCountries: resp.mitigationCountries,
     mitigationPrefixCount: resp.mitigationPrefixCount,
     mitigationBreakdown: resp.mitigationBreakdown,
     maxPrependedPath,
@@ -526,7 +537,7 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
       detailLabel = 'Location';
       if (alert.location?.city) {
         detailValue = `${alert.location.city}, ${countryNameFromCode(alert.location.country)}`;
-      } else if (alert.location) {
+      } else if (alert.location && hasAlertCoordinates(alert.location)) {
         detailValue = `${alert.location.lat.toFixed(1)}, ${alert.location.lon.toFixed(1)}`;
       }
       break;
@@ -562,36 +573,17 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
           ? alert.country
           : alert.organization || 'global';
 
-  let lat: number | undefined;
-  let lon: number | undefined;
+  const point = alert.location && hasAlertCoordinates(alert.location) ? alert.location : undefined;
+  const countryCode = (alert.country || alert.location?.country || '').toUpperCase();
+  const centroid = alert.alertType === AlertType.BY_COUNTRY ? COUNTRY_CENTROIDS[countryCode] : undefined;
   let shortLabel = detailValue;
-
   if (alert.alertType === AlertType.BY_COUNTRY) {
-    const code = (alert.country || alert.location?.country || '').toUpperCase();
-    shortLabel = countryNameFromCode(code);
-    if (alert.location && (alert.location.lat !== 0 || alert.location.lon !== 0)) {
-      lat = alert.location.lat;
-      lon = alert.location.lon;
-    } else if (code && COUNTRY_CENTROIDS[code]) {
-      lat = COUNTRY_CENTROIDS[code][0];
-      lon = COUNTRY_CENTROIDS[code][1];
-    }
-  } else if (alert.location && (alert.location.lat !== 0 || alert.location.lon !== 0)) {
-    lat = alert.location.lat;
-    lon = alert.location.lon;
-    shortLabel = alert.location.city || countryNameFromCode(alert.location.country);
-  } else if (alert.country) {
-    const c = COUNTRY_CENTROIDS[alert.country.toUpperCase()];
-    if (c) {
-      lat = c[0];
-      lon = c[1];
-      shortLabel = countryNameFromCode(alert.country);
-    }
+    shortLabel = countryNameFromCode(countryCode);
+  } else if (point) {
+    shortLabel = point.city || (countryCode ? countryNameFromCode(countryCode) : detailValue);
   } else if (alert.asn > 0) {
     shortLabel = `AS${alert.asn}`;
   }
-
-  const countryCode = (alert.country || alert.location?.country || '').toUpperCase();
 
   const pctIncrease = Math.round(alert.percentageIncrease);
   const impactLine =
@@ -611,8 +603,8 @@ export function alertToAnomaly(alert: Alert): CriticalAnomalyItem | null {
     uiHex: meta.uiHex,
     priority: meta.priority,
     resolved: false,
-    lat,
-    lon,
+    lat: centroid?.[0] ?? point?.lat,
+    lon: centroid?.[1] ?? point?.lon,
     shortLabel,
     alertType: alert.alertType,
     asn: alert.asn || undefined,

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { cardLeaderPoints } from '../engine/cardRows';
 import { placeMitigations } from '../engine/mitigationLayout';
-import { geoToViewportPercent } from '../engine/countryCentroids';
-import type { MitigationMarker } from '../gen/livemap/v1/livemap_pb';
+import { COUNTRY_CENTROIDS, geoToViewportPercent } from '../engine/countryCentroids';
+import { countryNameFromCode } from '../grpc/liveMapClient';
+import type { MitigationCountry, MitigationMarker } from '../gen/livemap/v1/livemap_pb';
 import type { CameraState } from '../renderer/mollweide';
 
 interface Anchor {
@@ -26,6 +26,7 @@ interface CompactProps extends Props {
 
 interface PanelProps extends Props {
   panel: true;
+  countries?: MitigationCountry[];
 }
 
 export function MitigationMarkers(props: CompactProps | PanelProps) {
@@ -33,11 +34,19 @@ export function MitigationMarkers(props: CompactProps | PanelProps) {
   const [, setTick] = useState(0);
   const now = Date.now();
   let nextExpiry = Infinity;
+  const countries = props.panel && props.countries?.length
+    ? props.countries.filter((country) => {
+        const expiry = Number(country.expiresAt) * 1000;
+        if (expiry <= now) return false;
+        nextExpiry = Math.min(nextExpiry, expiry);
+        return true;
+      })
+    : undefined;
   const items = props.items.flatMap((m) => {
     const expires = Number(m.expiresAt) * 1000;
     if (!m.asn || !m.prefixCount || expires <= now) return [];
     nextExpiry = Math.min(nextExpiry, expires);
-    if (props.panel && m.recentPrefixes?.length) {
+    if (props.panel && !countries && m.recentPrefixes?.length) {
       const recentPrefixes = m.recentPrefixes.filter((prefix) => {
         const expiry = Number(prefix.expiresAt) * 1000;
         if (expiry <= now) return false;
@@ -60,7 +69,7 @@ export function MitigationMarkers(props: CompactProps | PanelProps) {
   }, [nextExpiry]);
 
   if (!items.length) return null;
-  if (props.panel) return <PanelMarkers {...props} items={items} />;
+  if (props.panel) return <PanelMarkers {...props} items={items} countries={countries} />;
   return <CompactMarkers {...props} items={items} />;
 }
 
@@ -148,13 +157,101 @@ function prefixPreview(item: MitigationMarker) {
   return recent.slice(0, recent.some((p) => p.cidr.length > 24) ? 1 : 2);
 }
 
-function PanelMarkers({ items, camera, mapScale, aspect }: PanelProps) {
-  const anchors = items.map((item) => {
-    const point = item.geo && geoToViewportPercent(item.geo.lat, item.geo.lon, camera, mapScale, aspect);
-    return { item, hasLocation: !!point, xPct: point?.xPct ?? 0, yPct: point?.yPct ?? 0 };
+// Older collectors only provide per-ASN summaries. Never infer a country
+// from an ASN's latest coordinate or a sample of its prefixes.
+function networkLabel(item: MitigationMarker, hasLocation: boolean) {
+  const asn = `AS${item.asn}`;
+  const name = item.asName && item.asName !== asn ? item.asName : '';
+  const prefixes = `${item.prefixCount.toLocaleString('en-US')} ${item.prefixCount === 1 ? 'prefix' : 'prefixes'}`;
+  const preview = prefixPreview(item);
+  const summary = preview.length && preview.length < item.prefixCount ? `${preview.length} of ${prefixes}` : prefixes;
+  const details = preview.map(({ cidr, originCount }) =>
+    `${cidr}, ${originCount} origin ${originCount === 1 ? 'ASN' : 'ASNs'}`);
+  const status = hasLocation ? '' : item.geo ? 'Outside map' : 'No location';
+  return {
+    label: [`${asn}${name && ' · ' + name}`, 'DDoS Mitigation', summary, status, ...details].filter(Boolean).join(', '),
+    content: (
+      <>
+        <div className="flex items-baseline justify-between gap-[0.4em]">
+          <span className="font-display font-bold text-white truncate">{name || asn}</span>
+          {name && <span className="text-[0.8em] font-semibold text-[#dfafff]">{asn}</span>}
+        </div>
+        <div className="flex items-center justify-between gap-[0.4em] text-[0.8em] font-semibold text-[#dfafff]">
+          <span className="shrink-0">{summary}</span>
+          {status && <span className="truncate">{status}</span>}
+          {preview.length > 0 && <span className="shrink-0">Origin ASNs</span>}
+        </div>
+        {preview.map(({ cidr, originCount }) => (
+          <div key={cidr} className="flex justify-between gap-[0.5em] font-mono-num text-[0.78em] text-[#e2eefb]">
+            <span className="break-all text-balance">{cidr}</span>
+            <span className="shrink-0 font-semibold text-[#dfafff]">{originCount.toLocaleString('en-US')}</span>
+          </div>
+        ))}
+      </>
+    ),
+  };
+}
+
+function countryLabel(country: MitigationCountry, names: Map<number, string>, rows: number) {
+  const title = country.countryCode ? countryNameFromCode(country.countryCode) : 'Unknown country';
+  const { singleIps, addressBlocks, asns } = country;
+  const count = singleIps + addressBlocks;
+  const prefixes = `${count.toLocaleString('en-US')} ${count === 1 ? 'prefix' : 'prefixes'}`;
+  const hosts = `${singleIps.toLocaleString('en-US')} single ${singleIps === 1 ? 'IP' : 'IPs'}`;
+  const blocks = `${addressBlocks.toLocaleString('en-US')} ${addressBlocks === 1 ? 'block' : 'blocks'}`;
+  const networks = asns.map((asn) => {
+    const name = names.get(asn);
+    return { asn: `AS${asn}`, name: name && name !== `AS${asn}` ? name : '' };
+  });
+  const remaining = networks.length - rows;
+  return {
+    label: [title, 'DDoS Mitigation', prefixes, hosts, blocks,
+      ...networks.map(({ asn, name }) => [asn, name].filter(Boolean).join(' '))].join(', '),
+    content: (
+      <>
+        <div className="flex items-baseline justify-between gap-[0.4em] font-bold">
+          <span className="font-display text-white truncate">{title}</span>
+          <span className="shrink-0 text-[0.84em] text-[#dfafff]">{prefixes}</span>
+        </div>
+        <div className="flex items-baseline justify-between text-[0.8em] font-semibold text-[#dfafff]">
+          <span>{hosts} · {blocks}</span>
+          {remaining > 0 && <span>+{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}</span>}
+        </div>
+        {networks.slice(0, rows).map(({ asn, name }) => (
+          <div key={asn} className="flex gap-[0.6em] items-baseline text-[0.8em] leading-[1.2] text-[#e2eefb]">
+            <span className="font-mono-num shrink-0 text-[#b6c4df]">{asn}</span>
+            <span className="truncate font-semibold">{name}</span>
+          </div>
+        ))}
+      </>
+    ),
+  };
+}
+
+function PanelMarkers({ items, countries, camera, mapScale, aspect }: PanelProps) {
+  const names = new Map(items.map((item) => [item.asn, item.asName]));
+  const rows = countries ? Math.min(countries.length > 8 ? 3 : 5,
+    Math.max(1, ...countries.map((country) => country.asns.length))) : 0;
+  const project = (lat: number, lon: number) => geoToViewportPercent(lat, lon, camera, mapScale, aspect);
+  const anchors = countries ? countries.map((country) => {
+    const coords = COUNTRY_CENTROIDS[country.countryCode];
+    const point = coords && project(...coords);
+    return {
+      id: country.countryCode || 'unknown', seed: country.asns[0] ?? 0,
+      hasLocation: !!point, xPct: point?.xPct ?? 0, yPct: point?.yPct ?? 0,
+      ...countryLabel(country, names, rows),
+    };
+  }) : items.map((item) => {
+    const point = item.geo && project(item.geo.lat, item.geo.lon);
+    return {
+      id: String(item.asn), seed: item.asn,
+      hasLocation: !!point, xPct: point?.xPct ?? 0, yPct: point?.yPct ?? 0,
+      ...networkLabel(item, !!point),
+    };
   });
 
-  const height = items.some((item) => item.recentPrefixes?.length) ? CARD_HEIGHT : 3.1;
+  const height = countries ? 3.1 + rows * 0.96
+    : items.some((item) => item.recentPrefixes?.length) ? CARD_HEIGHT : 3.1;
   const { size, cards, overflow } = placeMitigations(anchors, aspect, height);
   const located = cards.map(({ marker }) => marker).filter((m) => m.hasLocation);
 
@@ -166,16 +263,15 @@ function PanelMarkers({ items, camera, mapScale, aspect }: PanelProps) {
   return (
     <>
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full" aria-hidden="true">
-        {overflow.map(({ item, hasLocation, xPct, yPct }) => hasLocation && (
-          <ellipse key={item.asn} cx={xPct} cy={yPct} rx={0.16 * size} ry={0.16 * size * aspect}
+        {overflow.map(({ id, hasLocation, xPct, yPct }) => hasLocation && (
+          <ellipse key={id} cx={xPct} cy={yPct} rx={0.16 * size} ry={0.16 * size * aspect}
             fill="#d296ff" fillOpacity="0.65" />
         ))}
         {cards.map((card) => {
-          const { marker } = card;
-          if (!marker.hasLocation) return null;
-          const points = cardLeaderPoints(card, aspect);
+          const { marker, points } = card;
+          if (!points) return null;
           return (
-            <g key={marker.item.asn} fill="none" strokeLinejoin="round">
+            <g key={marker.id} fill="none" strokeLinejoin="round">
               <polyline points={points} stroke="#080412" strokeWidth="max(3.5px, 0.18vw)" vectorEffect="non-scaling-stroke" />
               <polyline points={points} stroke="#d296ff" strokeOpacity="0.8" strokeWidth="max(1.5px, 0.08vw)" vectorEffect="non-scaling-stroke" />
             </g>
@@ -188,60 +284,37 @@ function PanelMarkers({ items, camera, mapScale, aspect }: PanelProps) {
           Math.abs(other.yPct - pin.yPct) < shieldWidth * aspect);
         return (
           <div
-            key={pin.item.asn}
+            key={pin.id}
             aria-hidden="true"
             className="absolute -translate-x-1/2 -translate-y-1/2"
             style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%`, width: `${crowded ? 0.42 * size : shieldWidth}vw` }}
           >
             {crowded
               ? <div className="aspect-square rounded-full bg-[#e2bbff] shadow-[0_0_6px_#ad56ff]" />
-              : <Shield asn={pin.item.asn} />}
+              : <Shield asn={pin.seed} />}
           </div>
         );
       })}
       {overflow.length > 0 && (
         <div className="absolute left-[1.1%] top-[6.6%] text-[0.85rem] font-semibold text-[#dfafff]">
-          Showing {cards.length} of {items.length} ASNs by prefix count
+          Showing {cards.length} of {anchors.length} {countries ? 'countries' : 'ASNs'} by prefix count
         </div>
       )}
-      {cards.map(({ marker, cardLeft, cardCenterY, anchorEdge }) => {
+      {cards.map(({ marker, cardLeft, cardCenterY, anchorEdge, points }) => {
         const side = anchorEdge === 'left' || anchorEdge === 'right';
-        const { item, hasLocation } = marker;
-        const asn = `AS${item.asn}`;
-        const name = item.asName && item.asName !== asn ? item.asName : '';
-        const prefixes = `${item.prefixCount.toLocaleString('en-US')} ${item.prefixCount === 1 ? 'prefix' : 'prefixes'}`;
-        const preview = prefixPreview(item);
-        const summary = preview.length && preview.length < item.prefixCount ? `${preview.length} of ${prefixes}` : prefixes;
-        const details = preview.map(({ cidr, originCount }) =>
-          `${cidr}, ${originCount} origin ${originCount === 1 ? 'ASN' : 'ASNs'}`);
-        const status = hasLocation ? '' : item.geo ? 'Outside map' : 'No location';
         return (
           <div
-            key={item.asn}
+            key={marker.id}
             role="img"
-            aria-label={[`${asn}${name && ' · ' + name}`, 'DDoS Mitigation', summary, status, ...details].filter(Boolean).join(', ')}
+            aria-label={marker.label}
             className="absolute -translate-y-1/2 flex flex-col rounded-[0.35em] border border-[#d296ff]/65 bg-[#100a20]/95 px-[0.65em] pt-[0.32em] leading-tight shadow-lg"
             style={{ left: `${cardLeft}%`, top: `${cardCenterY}%`, fontSize: `${size}vw`, width: '17em', height: `${height}em` }}
           >
-            {hasLocation && (
+            {points && (
               <span className="absolute size-[0.45em] rounded-full border border-white bg-[#d296ff] shadow-[0_0_8px_#ad56ff]"
                 style={{ [anchorEdge]: '-0.225em', [side ? 'top' : 'left']: 'calc(50% - 0.225em)' }} />
             )}
-            <div className="flex items-baseline justify-between gap-[0.4em]">
-              <span className="font-display font-bold text-white truncate">{name || asn}</span>
-              {name && <span className="text-[0.8em] font-semibold text-[#dfafff]">{asn}</span>}
-            </div>
-            <div className="flex items-center justify-between gap-[0.4em] text-[0.8em] font-semibold text-[#dfafff]">
-              <span className="shrink-0">{summary}</span>
-              {status && <span className="truncate">{status}</span>}
-              {preview.length > 0 && <span className="shrink-0">Origin ASNs</span>}
-            </div>
-            {preview.map(({ cidr, originCount }) => (
-              <div key={cidr} className="flex justify-between gap-[0.5em] font-mono-num text-[0.78em] text-[#e2eefb]">
-                <span className="break-all text-balance">{cidr}</span>
-                <span className="shrink-0 font-semibold text-[#dfafff]">{originCount.toLocaleString('en-US')}</span>
-              </div>
-            ))}
+            {marker.content}
           </div>
         );
       })}

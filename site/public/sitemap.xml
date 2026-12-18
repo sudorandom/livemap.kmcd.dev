@@ -35,7 +35,7 @@
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/ddos-mitigation.jpg</image:loc>
       <image:title>DDoS Mitigation</image:title>
-      <image:caption>Shields mark networks asking peers to drop traffic to targeted IP addresses.</image:caption>
+      <image:caption>Blackhole requests by country, with counts of targeted IPs and address blocks and the networks announcing them.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://livemap.kmcd.dev/screenshots/flappiest-networks.jpg</image:loc>
