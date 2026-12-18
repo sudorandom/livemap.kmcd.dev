@@ -15,6 +15,7 @@ import { formatOutageCause } from './CloudflareOutageOverlay';
 import { ShapeGlyph } from './ShapeGlyph';
 import { VulnerabilityTrend } from './VulnerabilityTrend';
 import { VulnerabilityPanel } from './VulnerabilityPanel';
+import { BackboneDiagram } from './BackboneDiagram';
 import { MitigationPanel } from './MitigationPanel';
 
 interface BroadcastDeckProps {
@@ -114,7 +115,7 @@ const SLIDE_META: Record<
     title: 'Internet Backbone',
     dot: '#5fd4ff',
     explainer:
-      'Subsea cables link continents. Internet exchanges let thousands of networks share traffic directly.',
+      'Subsea cables carry data as pulses of light. A copper tube carries power to repeaters that amplify the signal.',
   },
 };
 
@@ -1481,88 +1482,8 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'backbone' && (
-              regionalBackbone.length > 0 ? (
-                (() => {
-                  const regions = regionalBackbone.slice(0, 6);
-                  const maxTbps = Math.max(1, ...regions.map((r) => r.peeringCapacityTbps));
-                  const maxCables = Math.max(1, ...regions.map((r) => r.submarineCables));
-                  return (
-                    <div className="flex flex-col justify-center h-full gap-[0.24rem]">
-                      <div className="flex items-center justify-between gap-[0.8rem]">
-                        <span className="font-mono-num text-deck-label font-bold tracking-[0.04em] text-[#a5bdd6] uppercase leading-none">
-                          Regional Peering &amp; Subsea Interconnects
-                        </span>
-                        <div className="flex items-center gap-[0.85rem] font-mono-num text-deck-label tracking-[0.04em] uppercase leading-none">
-                          <span className="inline-flex items-center gap-[0.28rem] text-[#8be3ff]">
-                            <span className="w-[0.45rem] h-[0.18rem] rounded-full bg-[#4bd5ff]" />
-                            Public Peering
-                          </span>
-                          <span className="inline-flex items-center gap-[0.28rem] text-[#c5a4ff]">
-                            <span className="w-[0.45rem] h-[0.18rem] rounded-full bg-[#9a75ff]" />
-                            Subsea Cables
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-x-[1.35rem] gap-y-[0.18rem] items-center">
-                        {regions.map((r) => {
-                          const peerWidth = Math.max(
-                            6,
-                            Math.min(100, (r.peeringCapacityTbps / maxTbps) * 100),
-                          );
-                          const cableWidth = Math.max(
-                            6,
-                            Math.min(100, (r.submarineCables / maxCables) * 100),
-                          );
-                          const tbpsLabel =
-                            r.peeringCapacityTbps >= 100
-                              ? `${Math.round(r.peeringCapacityTbps).toLocaleString('en-US')} Tbps`
-                              : `${r.peeringCapacityTbps.toFixed(1)} Tbps`;
-                          return (
-                            <div key={r.region} className="space-y-[0.09rem] min-w-0">
-                              <div className="flex items-baseline justify-between gap-[0.4rem] leading-tight">
-                                <span className="text-deck-value font-semibold text-[#f4f8fd] truncate">
-                                  {r.region}
-                                </span>
-                                <div className="flex items-baseline gap-[0.38rem] font-mono-num shrink-0">
-                                  <span className="text-deck-detail font-bold text-[#7ce0ff]">
-                                    {tbpsLabel}
-                                  </span>
-                                  <span className="text-deck-label text-[#6d85a0]">·</span>
-                                  <span className="text-deck-detail font-semibold text-[#c9abff]">
-                                    {r.submarineCables} cables
-                                  </span>
-                                </div>
-                              </div>
-                              <div className="space-y-[0.08rem]">
-                                <div className="h-[0.18rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full transition-[width] duration-700"
-                                    style={{
-                                      width: `${peerWidth}%`,
-                                      background:
-                                        'linear-gradient(90deg, #1b9ad6 0%, #6ce4ff 100%)',
-                                    }}
-                                  />
-                                </div>
-                                <div className="h-[0.14rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full transition-[width] duration-700"
-                                    style={{
-                                      width: `${cableWidth}%`,
-                                      background:
-                                        'linear-gradient(90deg, #6e45e2 0%, #c6a0ff 100%)',
-                                    }}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })()
+              regionalBackbone.length > 0 || !hasBackbone ? (
+                <BackboneDiagram />
               ) : (
                 <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center h-full">
                   <div className="pr-[1.2rem] flex flex-col justify-center gap-[0.3rem] min-w-0">

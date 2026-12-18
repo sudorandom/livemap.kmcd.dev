@@ -204,3 +204,13 @@ body,
     .overlay-enter { opacity: 0; }
   }
 }
+
+@keyframes backbone-pulse {
+  to { stroke-dashoffset: -100; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .backbone-pulse {
+    animation: backbone-pulse 3s linear infinite;
+  }
+}
