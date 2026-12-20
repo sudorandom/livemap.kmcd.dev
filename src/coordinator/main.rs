@@ -110,7 +110,7 @@ struct Cli {
     #[arg(long, default_value = "rtmp://127.0.0.1:1935")]
     mediamtx_url: String,
 
-    /// Capture engine: auto | gstreamer-wpe | cage-chromium | macos-sck-vt | chrome-ffmpeg | fake
+    /// Capture engine: auto | chrome-ffmpeg | wayland-dmabuf | gstreamer-wpe | cage-chromium | macos-sck-vt | fake
     #[arg(long, default_value = "auto")]
     capture_engine: String,
 
@@ -2400,6 +2400,7 @@ fn browser_to_proto(b: &pipeline::BrowserSessionState) -> BrowserSessionStatus {
         pipeline::CaptureEngineKind::CageChromium => CaptureEngine::CageChromium,
         pipeline::CaptureEngineKind::MacosSckVt => CaptureEngine::MacosSckVt,
         pipeline::CaptureEngineKind::ChromeFfmpeg => CaptureEngine::ChromeFfmpeg,
+        pipeline::CaptureEngineKind::WaylandDmabuf => CaptureEngine::WaylandDmabuf,
         pipeline::CaptureEngineKind::Fake => CaptureEngine::Fake,
     };
     let mode = match b.capture_mode {
@@ -2488,6 +2489,7 @@ fn parse_capture_engine(raw: &str) -> pipeline::CaptureEngineKind {
         "cage-chromium" => pipeline::CaptureEngineKind::CageChromium,
         "macos-sck-vt" => pipeline::CaptureEngineKind::MacosSckVt,
         "chrome-ffmpeg" => pipeline::CaptureEngineKind::ChromeFfmpeg,
+        "wayland-dmabuf" | "wayland" => pipeline::CaptureEngineKind::WaylandDmabuf,
         "fake" => pipeline::CaptureEngineKind::Fake,
         _ => pipeline::CaptureEngineKind::default_for_os(),
     }

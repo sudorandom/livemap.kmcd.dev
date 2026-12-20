@@ -1880,6 +1880,7 @@ function renderStatus(st) {
     if ($('cap-engine')) {
       const engMap = {
         ChromeFfmpeg: 'chrome-ffmpeg',
+        WaylandDmabuf: 'wayland-dmabuf',
         GstreamerWpe: 'gstreamer-wpe',
         MacosSckVt: 'macos-sck-vt',
         Fake: 'fake',

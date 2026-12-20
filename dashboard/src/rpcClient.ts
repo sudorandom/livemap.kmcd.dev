@@ -64,6 +64,8 @@ function captureEngineLabel(e: CaptureEngine): string {
       return 'MacosSckVt';
     case CaptureEngine.CHROME_FFMPEG:
       return 'ChromeFfmpeg';
+    case CaptureEngine.WAYLAND_DMABUF:
+      return 'WaylandDmabuf';
     case CaptureEngine.FAKE:
       return 'Fake';
     default:

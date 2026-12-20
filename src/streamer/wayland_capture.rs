@@ -4,21 +4,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-/// Returns `true` when the user explicitly opts into Linux headless Wayland DMA-BUF capture via
-/// `LIVEMAP_CAPTURE_BACKEND=wayland` and the host has `sway`, `wf-recorder`, Chromium, and a
-/// VA-API render node. Defaults to Chrome CDP until Wayland frame pacing is further tuned.
-pub fn is_available(vaapi_dev: Option<&str>) -> bool {
+/// Returns `true` when headless Wayland DMA-BUF capture is requested via the dashboard
+/// Capture Engine setting (`wayland-dmabuf`) or `LIVEMAP_CAPTURE_BACKEND=wayland`, and the
+/// Linux host has `sway`, `wf-recorder`, Chromium, and a VA-API render node.
+pub fn is_available(vaapi_dev: Option<&str>, capture_engine: &str) -> bool {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = vaapi_dev;
+        let _ = (vaapi_dev, capture_engine);
         false
     }
     #[cfg(target_os = "linux")]
     {
-        let enabled = std::env::var("LIVEMAP_CAPTURE_BACKEND")
+        let requested_by_engine = capture_engine.eq_ignore_ascii_case("wayland-dmabuf")
+            || capture_engine.eq_ignore_ascii_case("wayland");
+        let requested_by_env = std::env::var("LIVEMAP_CAPTURE_BACKEND")
             .ok()
             .is_some_and(|v| v.eq_ignore_ascii_case("wayland"));
-        if !enabled {
+        if !requested_by_engine && !requested_by_env {
             return false;
         }
         let Some(dev) = vaapi_dev else {

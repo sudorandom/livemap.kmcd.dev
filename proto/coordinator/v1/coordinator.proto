@@ -9,6 +9,7 @@ enum CaptureEngine {
     CAPTURE_ENGINE_MACOS_SCK_VT = 3;
     CAPTURE_ENGINE_CHROME_FFMPEG = 4;
     CAPTURE_ENGINE_FAKE = 5;
+    CAPTURE_ENGINE_WAYLAND_DMABUF = 6;
 }
 
 enum CaptureMode {

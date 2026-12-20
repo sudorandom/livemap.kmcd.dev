@@ -103,6 +103,7 @@ pub enum CaptureEngineKind {
     CageChromium,
     MacosSckVt,
     ChromeFfmpeg,
+    WaylandDmabuf,
     Fake,
 }
 
@@ -2113,6 +2114,7 @@ impl StreamManager {
                 },
                 "capture_engine": match browser.capture_engine {
                     CaptureEngineKind::ChromeFfmpeg => "chrome-ffmpeg",
+                    CaptureEngineKind::WaylandDmabuf => "wayland-dmabuf",
                     CaptureEngineKind::GstreamerWpe => "gstreamer-wpe",
                     CaptureEngineKind::CageChromium => "cage-chromium",
                     CaptureEngineKind::MacosSckVt => "macos-sck-vt",
@@ -2641,7 +2643,10 @@ impl StreamManager {
                 "-i".into(),
                 format!("testsrc2=size={width}x{height}:rate={fps}"),
             ]);
-        } else if engine == CaptureEngineKind::ChromeFfmpeg {
+        } else if matches!(
+            engine,
+            CaptureEngineKind::ChromeFfmpeg | CaptureEngineKind::WaylandDmabuf
+        ) {
             use_cdp = true;
             needs_scale_filter = true;
             args.extend([

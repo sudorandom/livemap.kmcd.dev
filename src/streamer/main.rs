@@ -427,9 +427,10 @@ impl StreamerState {
         height: u32,
         fps: u32,
         vaapi_dev: Option<&str>,
+        capture_engine: &str,
     ) -> Result<AttachedSource, String> {
         let shared_url = canonical_shared_viewer_url(raw_viewer_url, variant);
-        let prefer_wayland = wayland_capture::is_available(vaapi_dev);
+        let prefer_wayland = wayland_capture::is_available(vaapi_dev, capture_engine);
         let mut old_cdp_to_stop: Option<cdp_capture::CdpSessionHandle> = None;
         let mut old_wl_to_stop: Option<wayland_capture::WaylandSessionHandle> = None;
 
@@ -448,9 +449,10 @@ impl StreamerState {
                     .unwrap_or(height);
                 let max_fps = src.subscribers.values().map(|v| v.2).max().unwrap_or(fps);
 
-                if max_w > src.width || max_h > src.height || max_fps > src.fps {
+                let backend_changed = src.wayland.is_some() != prefer_wayland;
+                if max_w > src.width || max_h > src.height || max_fps > src.fps || backend_changed {
                     log::info!(
-                        "[streamer] Upgrading shared '{}' browser source {}x{}@{} -> {}x{}@{} for '{}'",
+                        "[streamer] Reconfiguring shared '{}' browser source {}x{}@{} -> {}x{}@{} (wayland={}) for '{}'",
                         variant,
                         src.width,
                         src.height,
@@ -458,11 +460,10 @@ impl StreamerState {
                         max_w,
                         max_h,
                         max_fps,
+                        prefer_wayland,
                         output_id
                     );
-                    if src.wayland.is_some()
-                        && let Some(dev) = vaapi_dev
-                    {
+                    if prefer_wayland && let Some(dev) = vaapi_dev {
                         let new_wl = self
                             .spawn_variant_wayland(
                                 variant,
@@ -476,6 +477,7 @@ impl StreamerState {
                             )
                             .await?;
                         old_wl_to_stop = src.wayland.replace(new_wl);
+                        old_cdp_to_stop = src.cdp.take();
                     } else {
                         let new_cdp = self.spawn_variant_capture(
                             variant,
@@ -488,6 +490,7 @@ impl StreamerState {
                             src.subscriber_ids.clone(),
                         )?;
                         old_cdp_to_stop = src.cdp.replace(new_cdp);
+                        old_wl_to_stop = src.wayland.take();
                     }
                     src.width = max_w;
                     src.height = max_h;
@@ -802,6 +805,8 @@ impl StreamerState {
         if use_cdp
             && !req.capture_engine.eq_ignore_ascii_case("chrome-ffmpeg")
             && !req.capture_engine.eq_ignore_ascii_case("chromefmpeg")
+            && !req.capture_engine.eq_ignore_ascii_case("wayland-dmabuf")
+            && !req.capture_engine.eq_ignore_ascii_case("wayland")
             && !req.capture_engine.eq_ignore_ascii_case("auto")
             && !req.capture_engine.trim().is_empty()
         {
@@ -884,6 +889,7 @@ impl StreamerState {
                     height,
                     fps,
                     vaapi_dev,
+                    &req.capture_engine,
                 )
                 .await
             {
