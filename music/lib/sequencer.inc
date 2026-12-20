@@ -792,3 +792,262 @@ instr ResolveEnd
     endif
     turnoff
 endin
+
+; ----------------------------------------------------------------------------
+; FeltChordSeq - cozy autumn upright felt-piano chord comping with human roll
+;   p4 = chordTable, p5 = beatsPerChord, p6 = vel, p7 = swing, p8 = warmthHz
+; ----------------------------------------------------------------------------
+instr FeltChordSeq
+    iBeatSec = 60.0 / giBPM
+    iBarSec  = 4.0 * iBeatSec
+    iStepSec = 0.25 * iBeatSec
+    iTab     = p4
+    iBpc     = (p5 > 0 ? p5 : 4)
+    iVel     = p6
+    iSwing   = p7
+    iWarm    = (p8 > 300 ? p8 : 1650)
+    iNumCh   = int(ftlen(iTab) / 6)
+    iBars    = int(p3 / iBarSec + 0.05)
+
+    iBar = 0
+    while (iBar < iBars) do
+        iCh    = int((iBar * 4) / iBpc) % iNumCh
+        iBase  = iCh * 6
+        iStart = iBar * iBarSec
+        iDur   = (iBpc >= 8 ? 24.0 : 12.0) * iStepSec
+
+        iV = 0
+        while (iV < 5) do
+            iMidi table iBase + 1 + iV, iTab
+            if (iMidi > 0) then
+                iRoll = iV * (0.022 + rnd(0.008))
+                iNv   = iVel * (0.88 + rnd(0.14))
+                iPan  = -0.22 + 0.11 * iV
+                schedule "FeltPiano", iStart + iRoll, iDur, iMidi, iNv, iWarm, iPan
+            endif
+            iV += 1
+        od
+
+        ; Gentle syncopated upper-voicing answer on odd bars
+        if (iBar % 2 == 1) then
+            iSw SwingSec 10, iSwing, iStepSec
+            iM2 table iBase + 3, iTab
+            iM4 table iBase + 5, iTab
+            if (iM2 > 0) then
+                schedule "FeltPiano", iStart + 10 * iStepSec + iSw, 5.5 * iStepSec, iM2, iVel * 0.62, iWarm, 0.12
+            endif
+            if (iM4 > 0) then
+                schedule "FeltPiano", iStart + 10 * iStepSec + iSw + 0.024, 5.5 * iStepSec, iM4, iVel * 0.56, iWarm, 0.24
+            endif
+        endif
+        iBar += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; GuitarArpSeq - fingerpicked clean warm jazz guitar pattern
+;   p4 = chordTab, p5 = beatsPerChord, p6 = cellTab, p7 = stride16, p8 = vel, p9 = toneHz, p10 = swing
+; ----------------------------------------------------------------------------
+instr GuitarArpSeq
+    iBeatSec = 60.0 / giBPM
+    iBarSec  = 4.0 * iBeatSec
+    iStepSec = 0.25 * iBeatSec
+    iChTab   = p4
+    iBpc     = (p5 > 0 ? p5 : 4)
+    iCellTab = p6
+    iStride  = (p7 >= 1 ? int(p7) : 2)
+    iVel     = p8
+    iTone    = (p9 > 400 ? p9 : 2300)
+    iSwing   = p10
+    iNumCh   = int(ftlen(iChTab) / 6)
+    iCellLen = ftlen(iCellTab)
+    iBars    = int(p3 / iBarSec + 0.05)
+
+    iBar = 0
+    while (iBar < iBars) do
+        iCh   = int((iBar * 4) / iBpc) % iNumCh
+        iBase = iCh * 6
+        iS    = 0
+        while (iS < 16) do
+            iSlot = int(iS / iStride) % iCellLen
+            iVIdx table iSlot, iCellTab
+            iMidi table iBase + 1 + (iVIdx % 5), iChTab
+            if (iMidi > 0) then
+                iSw   SwingSec iS, iSwing, iStepSec
+                iWhen = iBar * iBarSec + iS * iStepSec + iSw + rnd(0.008)
+                iDur  = iStride * iStepSec * 2.2
+                iNv   = (0.64 + (iS % 4 == 0 ? 0.16 : 0) + rnd(0.08)) * iVel
+                iPan  = -0.28 + 0.56 * ((iS % 4) / 3.0)
+                schedule "WarmGuitar", iWhen, iDur, iMidi, iNv, iTone, iPan
+            endif
+            iS += iStride
+        od
+        iBar += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; VelvetPadSeq - lush nocturnal VelvetPad chord bed
+;   p4 = chordTab, p5 = beatsPerChord, p6 = vel, p7 = baseCut
+; ----------------------------------------------------------------------------
+instr VelvetPadSeq
+    iBeatSec = 60.0 / giBPM
+    iTab     = p4
+    iBpcSec  = (p5 > 0 ? p5 : 4) * iBeatSec
+    iVel     = p6
+    iCut     = (p7 > 150 ? p7 : 760)
+    iNumCh   = int(ftlen(iTab) / 6)
+
+    iT   = 0
+    iIdx = 0
+    while (iT < p3 - 0.02) do
+        iDur  = (iT + iBpcSec <= p3 ? iBpcSec : p3 - iT)
+        iCh   = iIdx % iNumCh
+        iBase = iCh * 6
+        iV    = 0
+        while (iV < 5) do
+            iMidi table iBase + 1 + iV, iTab
+            if (iMidi > 0) then
+                iPan = -0.72 + 1.44 * (iV / 4.0)
+                schedule "VelvetPad", iT, max(0.25, iDur - 0.03), iMidi, iVel, iCut, iPan
+            endif
+            iV += 1
+        od
+        iT   += iBpcSec
+        iIdx += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; JunoArpSeq - hypnotic Roland Juno-60 coding-synthwave pluck arpeggiator
+;   p4 = chordTab, p5 = beatsPerChord, p6 = cellTab, p7 = stride16, p8 = vel, p9 = cutHz, p10 = swing, p11 = octUp
+; ----------------------------------------------------------------------------
+instr JunoArpSeq
+    iBeatSec = 60.0 / giBPM
+    iBarSec  = 4.0 * iBeatSec
+    iStepSec = 0.25 * iBeatSec
+    iChTab   = p4
+    iBpc     = (p5 > 0 ? p5 : 4)
+    iCellTab = p6
+    iStride  = (p7 >= 1 ? int(p7) : 1)
+    iVel     = p8
+    iCut     = (p9 > 200 ? p9 : 2100)
+    iSwing   = p10
+    iOctUp   = p11
+    iNumCh   = int(ftlen(iChTab) / 6)
+    iCellLen = ftlen(iCellTab)
+    iBars    = int(p3 / iBarSec + 0.05)
+
+    iBar = 0
+    while (iBar < iBars) do
+        iCh   = int((iBar * 4) / iBpc) % iNumCh
+        iBase = iCh * 6
+        iS    = 0
+        while (iS < 16) do
+            iSlot = int(iS / iStride) % iCellLen
+            iVIdx table iSlot, iCellTab
+            iMidi table iBase + 1 + (iVIdx % 5), iChTab
+            if (iMidi > 0) then
+                if (iOctUp > 0 && (iS % 8 == 6)) then
+                    iMidi += 12
+                endif
+                iSw   SwingSec iS, iSwing, iStepSec
+                iWhen = iBar * iBarSec + iS * iStepSec + iSw
+                iDur  = iStride * iStepSec * 1.5
+                iNv   = (0.60 + (iS % 4 == 0 ? 0.18 : 0) + rnd(0.06)) * iVel
+                iPan  = 0.42 * sin(iS * 0.62 + iBar * 0.45)
+                schedule "JunoPluck", iWhen, iDur + 0.3, iMidi, iNv, iCut, iPan
+            endif
+            iS += iStride
+        od
+        iBar += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; WarmBassSeq - cozy round fingered bass sequencer using WarmSubBass
+;   p4 = chordTab, p5 = beatsPerChord, p6 = patBar1, p7 = patBar2, p8 = vel, p9 = swing
+; ----------------------------------------------------------------------------
+instr WarmBassSeq
+    iBeatSec = 60.0 / giBPM
+    iBarSec  = 4.0 * iBeatSec
+    iStepSec = 0.25 * iBeatSec
+    iChTab   = p4
+    iBpc     = (p5 > 0 ? p5 : 4)
+    iPat1    = p6
+    iPat2    = p7
+    iVel     = p8
+    iSwing   = p9
+    iNumCh   = int(ftlen(iChTab) / 6)
+    iBars    = int(p3 / iBarSec + 0.05)
+
+    iPrevMidi = 0
+    iBar = 0
+    while (iBar < iBars) do
+        iCh   = int((iBar * 4) / iBpc) % iNumCh
+        iRoot table iCh * 6, iChTab
+        iPat  = (iBar % 2 == 0 ? iPat1 : iPat2)
+        iCnt  = int(ftlen(iPat) / 5)
+        iK    = 0
+        while (iK < iCnt) do
+            iStep table iK * 5, iPat
+            iOff  table iK * 5 + 1, iPat
+            iDurS table iK * 5 + 2, iPat
+            iV    table iK * 5 + 3, iPat
+            iMidi = iRoot + iOff
+            iSw   SwingSec iStep, iSwing, iStepSec
+            iWhen = iBar * iBarSec + iStep * iStepSec + iSw
+            schedule "WarmSubBass", iWhen, iDurS * iStepSec, iMidi, iV * iVel, iPrevMidi
+            iPrevMidi = iMidi
+            iK += 1
+        od
+        iBar += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; WarmResolveEnd - clean tonic resolution with FeltPiano + VelvetPad (zero Rhodes)
+;   p4 = endChordTab, p5 = padCut, p6 = useGuitar (0/1)
+; ----------------------------------------------------------------------------
+instr WarmResolveEnd
+    iBeatSec = 60.0 / giBPM
+    iBarSec  = 4.0 * iBeatSec
+    iTab     = p4
+    iCut     = (p5 > 150 ? p5 : 720)
+    iGuitar  = int(p6)
+    iNumCh   = int(ftlen(iTab) / 6)
+
+    iR0 table 0, iTab
+    schedule "WarmSubBass", 0, iBarSec * 1.1, iR0, 0.62, 0
+    iV = 0
+    while (iV < 5) do
+        iM0 table 1 + iV, iTab
+        if (iM0 > 0) then
+            schedule "FeltPiano", iV * 0.032, iBarSec * 1.3, iM0, 0.60, 1550, -0.22 + 0.11 * iV
+            schedule "VelvetPad", 0, iBarSec * 1.2, iM0, 0.45, iCut, -0.70 + 1.40 * (iV / 4.0)
+        endif
+        iV += 1
+    od
+    if (iNumCh >= 2) then
+        iR1 table 6, iTab
+        schedule "WarmSubBass", iBarSec, iBarSec * 2.2, iR1, 0.58, iR0
+        iV = 0
+        while (iV < 5) do
+            iM1 table 7 + iV, iTab
+            if (iM1 > 0) then
+                schedule "FeltPiano", iBarSec + iV * 0.042, iBarSec * 2.6, iM1, 0.56, 1450, -0.24 + 0.12 * iV
+                schedule "VelvetPad", iBarSec, iBarSec * 2.2, iM1, 0.48, iCut * 0.85, -0.72 + 1.44 * (iV / 4.0)
+                if (iGuitar > 0 && iV >= 2) then
+                    schedule "WarmGuitar", iBarSec + (iV - 2) * 0.28, iBarSec * 1.8, iM1, 0.44, 2100, -0.2 + 0.2 * (iV - 2)
+                endif
+            endif
+            iV += 1
+        od
+    endif
+    turnoff
+endin

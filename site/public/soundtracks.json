@@ -1,8 +1,20 @@
 {
   "album": "BGP Live Stream Sessions",
   "artist": "livemap.kmcd.dev",
-  "count": 25,
+  "count": 20,
   "tracks": [
+    {
+      "slug": "Midnight_Compiler_Loop",
+      "title": "Midnight Compiler Loop",
+      "genre": "Coding Synthwave",
+      "style": "synthwave",
+      "styleLabel": "Synthwave",
+      "badgeClass": "is-chill",
+      "bpm": 96,
+      "durationSec": 192,
+      "sizeLabel": "4.4 MB",
+      "source": "Midnight_Compiler_Loop.csd"
+    },
     {
       "slug": "Neon_Overpass",
       "title": "Neon Overpass",
@@ -14,6 +26,18 @@
       "durationSec": 205,
       "sizeLabel": "4.7 MB",
       "source": "Neon_Overpass.csd"
+    },
+    {
+      "slug": "Dark_Mode_Telemetry",
+      "title": "Dark Mode Telemetry",
+      "genre": "Coding Synthwave",
+      "style": "chillwave",
+      "styleLabel": "Chillwave",
+      "badgeClass": "is-chill",
+      "bpm": 92,
+      "durationSec": 201,
+      "sizeLabel": "4.6 MB",
+      "source": "Dark_Mode_Telemetry.csd"
     },
     {
       "slug": "Resonance_Drift",
@@ -28,18 +52,6 @@
       "source": "Resonance_Drift.csd"
     },
     {
-      "slug": "Cassette_Horizon",
-      "title": "Cassette Horizon",
-      "genre": "Lo-Fi Synthwave / Dreamwave",
-      "style": "dreamwave",
-      "styleLabel": "Dreamwave",
-      "badgeClass": "is-lofi",
-      "bpm": 84,
-      "durationSec": 210,
-      "sizeLabel": "4.8 MB",
-      "source": "Cassette_Horizon.csd"
-    },
-    {
       "slug": "Arcade_Starlight",
       "title": "Arcade Starlight",
       "genre": "Retro-Gaming Synthwave / Outrun",
@@ -52,16 +64,16 @@
       "source": "Arcade_Starlight.csd"
     },
     {
-      "slug": "Midnight_Backbone_Suite",
-      "title": "Midnight Backbone Suite",
-      "genre": "Progressive Electronica / Ambient House",
-      "style": "deep_house",
-      "styleLabel": "Ambient House",
-      "badgeClass": "is-house",
-      "bpm": 118,
-      "durationSec": 633,
-      "sizeLabel": "14 MB",
-      "source": "Midnight_Backbone_Suite.csd"
+      "slug": "Phosphor_Horizon",
+      "title": "Phosphor Horizon",
+      "genre": "Coding Synthwave",
+      "style": "outrun_chill",
+      "styleLabel": "Outrun Chill",
+      "badgeClass": "is-chill",
+      "bpm": 100,
+      "durationSec": 185,
+      "sizeLabel": "4.2 MB",
+      "source": "Phosphor_Horizon.csd"
     },
     {
       "slug": "Submarine_Fiber_Pulse",
@@ -88,88 +100,40 @@
       "source": "Coral_Thermocline.csd"
     },
     {
-      "slug": "Absolution_Drift",
-      "title": "Absolution Drift",
-      "genre": "Chill Beats / Space Hop",
+      "slug": "Amber_Leaf_Latency",
+      "title": "Amber Leaf Latency",
+      "genre": "Cozy Autumn Lo-Fi",
       "style": "chill_beats",
       "styleLabel": "Chill Beats",
       "badgeClass": "is-chill",
-      "bpm": 98,
-      "durationSec": 238,
-      "sizeLabel": "5.4 MB",
-      "source": "Absolution_Drift.csd"
-    },
-    {
-      "slug": "Orbital_Station_Bump",
-      "title": "Orbital Station Bump",
-      "genre": "Chill Beats / Space Hop",
-      "style": "chill_beats",
-      "styleLabel": "Chill Beats",
-      "badgeClass": "is-chill",
-      "bpm": 94,
-      "durationSec": 248,
-      "sizeLabel": "5.7 MB",
-      "source": "Orbital_Station_Bump.csd"
-    },
-    {
-      "slug": "Rain_on_the_Fiber_Glass",
-      "title": "Rain on the Fiber Glass",
-      "genre": "Lo-Fi Study Beats",
-      "style": "lofi_girl",
-      "styleLabel": "Lo-Fi Study",
-      "badgeClass": "is-lofi",
-      "bpm": 78,
-      "durationSec": 262,
-      "sizeLabel": "6.0 MB",
-      "source": "Rain_on_the_Fiber_Glass.csd"
-    },
-    {
-      "slug": "Window_Seat_Telemetry",
-      "title": "Window Seat Telemetry",
-      "genre": "Lo-Fi Study Beats",
-      "style": "lofi_girl",
-      "styleLabel": "Lo-Fi Study",
-      "badgeClass": "is-lofi",
-      "bpm": 82,
-      "durationSec": 249,
-      "sizeLabel": "5.7 MB",
-      "source": "Window_Seat_Telemetry.csd"
-    },
-    {
-      "slug": "Neon_Terminal_3AM",
-      "title": "Neon Terminal 3AM",
-      "genre": "Nocturnal Lo-Fi",
-      "style": "lofi_boy",
-      "styleLabel": "Nocturnal Lo-Fi",
-      "badgeClass": "is-lofi",
-      "bpm": 84,
+      "bpm": 80,
       "durationSec": 243,
       "sizeLabel": "5.6 MB",
-      "source": "Neon_Terminal_3AM.csd"
+      "source": "Amber_Leaf_Latency.csd"
     },
     {
-      "slug": "Subway_Packet_Drift",
-      "title": "Subway Packet Drift",
-      "genre": "Nocturnal Lo-Fi",
-      "style": "lofi_boy",
-      "styleLabel": "Nocturnal Lo-Fi",
-      "badgeClass": "is-lofi",
-      "bpm": 80,
-      "durationSec": 255,
-      "sizeLabel": "5.8 MB",
-      "source": "Subway_Packet_Drift.csd"
+      "slug": "Copper_Tea_Packets",
+      "title": "Copper Tea Packets",
+      "genre": "Cozy Autumn Lo-Fi",
+      "style": "chill_beats",
+      "styleLabel": "Chill Beats",
+      "badgeClass": "is-chill",
+      "bpm": 76,
+      "durationSec": 218,
+      "sizeLabel": "5.0 MB",
+      "source": "Copper_Tea_Packets.csd"
     },
     {
-      "slug": "Solar_Terminator_LoFi",
-      "title": "Solar Terminator Lo-Fi",
-      "genre": "Lo-Fi Synth",
-      "style": "synth_lofi",
-      "styleLabel": "Lo-Fi Synth",
-      "badgeClass": "is-lofi",
-      "bpm": 86,
-      "durationSec": 304,
-      "sizeLabel": "7.0 MB",
-      "source": "Solar_Terminator_LoFi.csd"
+      "slug": "Fireside_Routing_Table",
+      "title": "Fireside Routing Table",
+      "genre": "Cozy Autumn Lo-Fi",
+      "style": "chill_beats",
+      "styleLabel": "Chill Beats",
+      "badgeClass": "is-chill",
+      "bpm": 84,
+      "durationSec": 197,
+      "sizeLabel": "4.5 MB",
+      "source": "Fireside_Routing_Table.csd"
     },
     {
       "slug": "Packet_Loss_at_3AM",
@@ -182,30 +146,6 @@
       "durationSec": 305,
       "sizeLabel": "7.0 MB",
       "source": "Packet_Loss_at_3AM.csd"
-    },
-    {
-      "slug": "Coastline_Fiber_Breeze",
-      "title": "Coastline Fiber Breeze",
-      "genre": "Smooth Jazz / Fusion",
-      "style": "smooth_jazz",
-      "styleLabel": "Smooth Jazz",
-      "badgeClass": "is-jazz",
-      "bpm": 92,
-      "durationSec": 253,
-      "sizeLabel": "5.8 MB",
-      "source": "Coastline_Fiber_Breeze.csd"
-    },
-    {
-      "slug": "Velvet_Peering_Lounge",
-      "title": "Velvet Peering Lounge",
-      "genre": "Smooth Jazz / Fusion",
-      "style": "smooth_jazz",
-      "styleLabel": "Smooth Jazz",
-      "badgeClass": "is-jazz",
-      "bpm": 96,
-      "durationSec": 242,
-      "sizeLabel": "5.6 MB",
-      "source": "Velvet_Peering_Lounge.csd"
     },
     {
       "slug": "Convergence_Wave",

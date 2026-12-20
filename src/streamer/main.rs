@@ -935,7 +935,7 @@ impl StreamerState {
             ..
         }) = attached_source
         {
-            let vfifo = std::env::temp_dir().join(format!("livemap-streamer-vid-{}.ts", req.id));
+            let vfifo = std::env::temp_dir().join(format!("livemap-streamer-vid-{}.flv", req.id));
             let _ = std::fs::remove_file(&vfifo);
             let mk_ok = Command::new("mkfifo")
                 .arg(&vfifo)
@@ -1009,20 +1009,31 @@ impl StreamerState {
                 }
             }
 
-            // Lightweight FFmpeg muxer: copies the already-encoded VA-API H.264 stream verbatim
-            // (`-c:v copy`, ~2-10% CPU) while muxing our continuous PCM audio mixer FIFO to RTMP.
+            // Lightweight FFmpeg muxer: copies the already-encoded VA-API H.264 FLV stream verbatim
+            // (`-c:v copy`, low-latency probe without discarding keyframe 0) while muxing our
+            // continuous PCM audio mixer FIFO to RTMP with immediate packet flushing.
             args.extend([
                 "-fflags".into(),
                 "+genpts".into(),
+                "-flags".into(),
+                "low_delay".into(),
+                "-analyzeduration".into(),
+                "300000".into(),
+                "-probesize".into(),
+                "800000".into(),
                 "-thread_queue_size".into(),
                 "512".into(),
                 "-f".into(),
-                "mpegts".into(),
+                "flv".into(),
                 "-i".into(),
                 vfifo.to_string_lossy().to_string(),
             ]);
             if let Some(ref fifo) = audio_fifo_path {
                 args.extend([
+                    "-analyzeduration".into(),
+                    "0".into(),
+                    "-probesize".into(),
+                    "32768".into(),
                     "-thread_queue_size".into(),
                     "512".into(),
                     "-f".into(),
@@ -1055,6 +1066,8 @@ impl StreamerState {
                 "160k".into(),
                 "-ar".into(),
                 "48000".into(),
+                "-flush_packets".into(),
+                "1".into(),
             ]);
         } else {
             // Reserve AMD VCN's single hardware MJPEG decoder (`-hwaccel vaapi`) for >1080p outputs

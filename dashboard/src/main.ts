@@ -1029,9 +1029,12 @@ function renderPipelineAndDetails(st) {
 }
 
 function renderSelectedNodeDetails(st, ctx) {
+  const headEl = $('node-detail-head');
+  const splitEl = $('node-detail-split');
+  const stageEl = $('node-detail-stage');
   const bodyEl = $('node-detail-body');
   const logsEl = $('node-detail-logs');
-  if (!bodyEl || !logsEl || !selectedPipelineNode) return;
+  if (!headEl || !bodyEl || !logsEl || !selectedPipelineNode) return;
 
   const col = st.collector || {};
   const br = st.browser || {};
@@ -1047,7 +1050,8 @@ function renderSelectedNodeDetails(st, ctx) {
     return `/viewer/?${q.toString()}`;
   };
 
-  let html = '';
+  let headHtml = '';
+  let bodyHtml = '';
   let showLogs = false;
   let logText = '';
   let currentBroadcastId = null;
@@ -1066,7 +1070,7 @@ function renderSelectedNodeDetails(st, ctx) {
         ? 'Warming up historical state'
         : 'Streaming live BGP updates'
       : 'Unreachable';
-    html = `
+    headHtml = `
       <div class="detail-head">
         <div class="detail-head-main">
           <span class="detail-type-tag">Collector</span>
@@ -1078,30 +1082,33 @@ function renderSelectedNodeDetails(st, ctx) {
           <span class="detail-sub mono">${escapeHtml(col.url || 'http://127.0.0.1:50051')} · ${col.latency_ms || 0} ms</span>
         </div>
       </div>
-      <div class="detail-metrics-row">
-        <div class="detail-metric">
-          <span class="detail-metric-k">BGP Throughput</span>
-          <strong class="detail-metric-v mono">${escapeHtml(ctx.rateText)}</strong>
+    `;
+    bodyHtml = `
+      <div class="detail-side-label">Collector Telemetry</div>
+      <div class="detail-rows">
+        <div class="detail-row">
+          <span class="detail-row-k">BGP Throughput</span>
+          <strong class="detail-row-v mono">${escapeHtml(ctx.rateText)}</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">IPv4 Prefixes</span>
-          <strong class="detail-metric-v mono">${(col.ipv4_prefix_count || 0).toLocaleString()}</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">IPv4 Prefixes</span>
+          <strong class="detail-row-v mono">${(col.ipv4_prefix_count || 0).toLocaleString()}</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">IPv6 Prefixes</span>
-          <strong class="detail-metric-v mono">${(col.ipv6_prefix_count || 0).toLocaleString()}</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">IPv6 Prefixes</span>
+          <strong class="detail-row-v mono">${(col.ipv6_prefix_count || 0).toLocaleString()}</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">Tracked ASNs</span>
-          <strong class="detail-metric-v mono">${(col.asn_count || 0).toLocaleString()}</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">Tracked ASNs</span>
+          <strong class="detail-row-v mono">${(col.asn_count || 0).toLocaleString()}</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">Max Lag</span>
-          <strong class="detail-metric-v mono">${col.max_lag_seconds || 0}s</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">Max Lag</span>
+          <strong class="detail-row-v mono">${col.max_lag_seconds || 0}s</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">Feed State</span>
-          <strong class="detail-metric-v">${escapeHtml(feedState)}</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">Feed State</span>
+          <strong class="detail-row-v">${escapeHtml(feedState)}</strong>
         </div>
       </div>
       ${!col.reachable && col.last_error ? `<div class="service-error mono">${escapeHtml(col.last_error)}. Verify the collector service is running and reachable.</div>` : ''}
@@ -1138,17 +1145,20 @@ function renderSelectedNodeDetails(st, ctx) {
         : 'In-Process';
 
     const chipsHtml = vs.vSessions.length
-      ? `<div class="viewer-sessions-list">${vs.vSessions
-          .map((s) => {
-            const isStream = !!s.is_stream || String(s.mode || '').startsWith('output:');
-            const label = s.label || (isStream ? 'Stream Output' : 'Browser Tab');
-            const mb = Math.round((s.heap_bytes || 0) / (1024 * 1024));
-            const roleTag = isStream ? 'STREAM' : 'TAB';
-            const warnCls = s.lagging ? ' is-warn' : '';
-            const lagTxt = s.lagging && s.lag_reason ? ` · ${escapeHtml(s.lag_reason)}` : '';
-            return `<span class="viewer-session-chip${isStream ? ' is-stream' : ' is-tab'}${warnCls}${s.last_error ? ' is-err' : ''}"><span class="viewer-session-dot"></span><span class="viewer-session-role">${roleTag}</span><span class="viewer-session-name">${escapeHtml(label)}</span><span>${Math.round(s.fps || 0)} fps · ${mb} MB${lagTxt}</span></span>`;
-          })
-          .join('')}</div>`
+      ? `<div class="detail-side-section">
+          <div class="detail-side-label">Connected Sessions</div>
+          <div class="viewer-sessions-list">${vs.vSessions
+            .map((s) => {
+              const isStream = !!s.is_stream || String(s.mode || '').startsWith('output:');
+              const label = s.label || (isStream ? 'Stream Output' : 'Browser Tab');
+              const mb = Math.round((s.heap_bytes || 0) / (1024 * 1024));
+              const roleTag = isStream ? 'STREAM' : 'TAB';
+              const warnCls = s.lagging ? ' is-warn' : '';
+              const lagTxt = s.lagging && s.lag_reason ? ` · ${escapeHtml(s.lag_reason)}` : '';
+              return `<div class="viewer-session-chip${isStream ? ' is-stream' : ' is-tab'}${warnCls}${s.last_error ? ' is-err' : ''}"><span class="viewer-session-main"><span class="viewer-session-dot"></span><span class="viewer-session-role">${roleTag}</span><span class="viewer-session-name">${escapeHtml(label)}</span></span><span class="viewer-session-stat">${Math.round(s.fps || 0)} fps · ${mb} MB${lagTxt}</span></div>`;
+            })
+            .join('')}</div>
+        </div>`
       : '<div class="detail-sub mono">No active stream viewers or browser tabs connected for this view variant.</div>';
 
     const renderHealthVal = vs.vErr
@@ -1166,7 +1176,7 @@ function renderSelectedNodeDetails(st, ctx) {
           ? 'is-good'
           : '';
 
-    html = `
+    headHtml = `
       <div class="detail-head">
         <div class="detail-head-main">
           <span class="detail-type-tag">Viewer Variant</span>
@@ -1183,30 +1193,33 @@ function renderSelectedNodeDetails(st, ctx) {
           <a href="/layout" data-route="/layout" class="btn btn-secondary btn-sm">Layout Controls</a>
         </div>
       </div>
-      <div class="detail-metrics-row">
-        <div class="detail-metric">
-          <span class="detail-metric-k">Render Health</span>
-          <strong class="detail-metric-v ${renderHealthCls}">${renderHealthVal}</strong>
+    `;
+    bodyHtml = `
+      <div class="detail-side-label">Viewer Telemetry</div>
+      <div class="detail-rows">
+        <div class="detail-row">
+          <span class="detail-row-k">Render Health</span>
+          <strong class="detail-row-v ${renderHealthCls}">${renderHealthVal}</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">Stream Viewers</span>
-          <strong class="detail-metric-v mono">${vs.vStream.length > 0 ? `${vs.vStream.length} active` : '0'}</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">Stream Viewers</span>
+          <strong class="detail-row-v mono">${vs.vStream.length > 0 ? `${vs.vStream.length} active` : '0'}</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">Browser Tabs</span>
-          <strong class="detail-metric-v mono">${vs.vTabs.length > 0 ? `${vs.vTabs.length} open` : '0'}</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">Browser Tabs</span>
+          <strong class="detail-row-v mono">${vs.vTabs.length > 0 ? `${vs.vTabs.length} open` : '0'}</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">Render FPS</span>
-          <strong class="detail-metric-v mono ${vs.vLagReason ? 'is-warn' : ''}">${Math.round(vs.vFps)} FPS</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">Render FPS</span>
+          <strong class="detail-row-v mono ${vs.vLagReason ? 'is-warn' : ''}">${Math.round(vs.vFps)} FPS</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">JS Heap</span>
-          <strong class="detail-metric-v mono">${vs.vHeapMb} MB</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">JS Heap</span>
+          <strong class="detail-row-v mono">${vs.vHeapMb} MB</strong>
         </div>
-        <div class="detail-metric">
-          <span class="detail-metric-k">Media Worker</span>
-          <strong class="detail-metric-v mono">${escapeHtml(workerTxt)}</strong>
+        <div class="detail-row">
+          <span class="detail-row-k">Media Worker</span>
+          <strong class="detail-row-v mono">${escapeHtml(workerTxt)}</strong>
         </div>
       </div>
       ${vs.vLagReason ? `<div class="output-warn mono">Rendering not keeping up: ${escapeHtml(vs.vLagReason)}.</div>` : ''}
@@ -1367,7 +1380,7 @@ function renderSelectedNodeDetails(st, ctx) {
         vis !== 'public' &&
         !(st.keys?.youtube_oauth_set || st.keys?.youtube_refresh_set);
 
-      html = `
+      headHtml = `
         <div class="detail-head">
           <div class="detail-head-main">
             <span class="detail-type-tag">Broadcast</span>
@@ -1390,34 +1403,37 @@ function renderSelectedNodeDetails(st, ctx) {
             <a href="/streams" data-route="/streams" class="btn btn-secondary btn-sm">${iconEdit}<span>Edit</span></a>
           </div>
         </div>
-        <div class="detail-metrics-row">
-          ${needsKey ? `<div class="detail-metric">
-            <span class="detail-metric-k">Viewers</span>
-            <strong class="detail-metric-v mono ${isRunning && (o.viewer_count || 0) > 0 ? 'is-good' : ''}">${isRunning ? Number(o.viewer_count || 0).toLocaleString() : 'Offline'}</strong>
+      `;
+      bodyHtml = `
+        <div class="detail-side-label">Broadcast Telemetry</div>
+        <div class="detail-rows">
+          ${needsKey ? `<div class="detail-row">
+            <span class="detail-row-k">Viewers</span>
+            <strong class="detail-row-v mono ${isRunning && (o.viewer_count || 0) > 0 ? 'is-good' : ''}">${isRunning ? Number(o.viewer_count || 0).toLocaleString() : 'Offline'}</strong>
           </div>` : ''}
-          <div class="detail-metric">
-            <span class="detail-metric-k">Video</span>
-            <strong class="detail-metric-v mono ${fpsBelow ? 'is-warn' : ''}">${escapeHtml(videoSpecText)}</strong>
+          <div class="detail-row">
+            <span class="detail-row-k">Video</span>
+            <strong class="detail-row-v mono ${fpsBelow ? 'is-warn' : ''}">${escapeHtml(videoSpecText)}</strong>
           </div>
-          <div class="detail-metric">
-            <span class="detail-metric-k">Encode Speed</span>
-            <strong class="detail-metric-v mono ${speedCls}">${speedText}</strong>
+          <div class="detail-row">
+            <span class="detail-row-k">Encode Speed</span>
+            <strong class="detail-row-v mono ${speedCls}">${speedText}</strong>
           </div>
-          <div class="detail-metric">
-            <span class="detail-metric-k">Bitrate</span>
-            <strong class="detail-metric-v mono">${formatBitrateLabel(o.bitrate_kbps)}</strong>
+          <div class="detail-row">
+            <span class="detail-row-k">Bitrate</span>
+            <strong class="detail-row-v mono">${formatBitrateLabel(o.bitrate_kbps)}</strong>
           </div>
-          <div class="detail-metric">
-            <span class="detail-metric-k">Dropped Frames</span>
-            <strong class="detail-metric-v mono ${dropsCls}">${dropsVal}</strong>
+          <div class="detail-row">
+            <span class="detail-row-k">Dropped Frames</span>
+            <strong class="detail-row-v mono ${dropsCls}">${dropsVal}</strong>
           </div>
-          <div class="detail-metric">
-            <span class="detail-metric-k">View Variant</span>
-            <strong class="detail-metric-v">${escapeHtml(variantMeta(o.variant).title)}</strong>
+          <div class="detail-row">
+            <span class="detail-row-k">View Variant</span>
+            <strong class="detail-row-v">${escapeHtml(variantMeta(o.variant).title)}</strong>
           </div>
-          <div class="detail-metric">
-            <span class="detail-metric-k">Destination</span>
-            <strong class="detail-metric-v mono" title="${escapeHtml(rawDest)}">${escapeHtml(destLabel || 'Configured target')}</strong>
+          <div class="detail-row">
+            <span class="detail-row-k">Destination</span>
+            <strong class="detail-row-v mono" title="${escapeHtml(rawDest)}">${escapeHtml(destLabel || 'Configured target')}</strong>
           </div>
         </div>
         ${ytVisibilityUnenforced ? `<div class="output-warn mono">Visibility (${escapeHtml(vis)}) cannot be enforced over RTMP without YouTube OAuth. <a href="/streams" data-route="/streams" data-stab="accounts" class="output-live-link">Connect YouTube OAuth &rarr;</a> or set default privacy in YouTube Studio.</div>` : ''}
@@ -1427,9 +1443,21 @@ function renderSelectedNodeDetails(st, ctx) {
     }
   }
 
-  if (bodyEl._lastHtml !== html) {
-    bodyEl.innerHTML = html;
-    bodyEl._lastHtml = html;
+  if (headEl._lastHtml !== headHtml) {
+    headEl.innerHTML = headHtml;
+    headEl._lastHtml = headHtml;
+  }
+  if (bodyEl._lastHtml !== bodyHtml) {
+    bodyEl.innerHTML = bodyHtml;
+    bodyEl._lastHtml = bodyHtml;
+  }
+
+  const hasMedia = !!previewOrientation || !!embedSpec;
+  if (stageEl) {
+    stageEl.hidden = !hasMedia;
+  }
+  if (splitEl) {
+    splitEl.classList.toggle('has-media', hasMedia);
   }
 
   // Live Stream Preview drawer: shown only when a Viewer node is selected in the pipeline graph
@@ -1704,8 +1732,8 @@ function renderStatus(st) {
   $('aud-toggle-icon').innerHTML = aud.playing
     ? '<rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />'
     : '<polygon points="7 5 20 12 7 19 7 5" />';
-  $('aud-shuffle').classList.toggle('is-active', !!aud.shuffle);
-  $('aud-shuffle').setAttribute('aria-pressed', String(!!aud.shuffle));
+  $('aud-shuffle').classList.add('is-active');
+  $('aud-shuffle').setAttribute('aria-pressed', 'true');
   $('aud-title').textContent = cur ? cur.title : 'No tracks found in music/out/';
   const [styleLabel, badgeCls] = STYLE_BADGE[cur?.style] || [cur?.style || 'Ready', 'is-house'];
   $('aud-style-badge').textContent = styleLabel;
@@ -2779,7 +2807,11 @@ $('pip-form').addEventListener('submit', async (ev) => {
 $('aud-prev').addEventListener('click', async () => { await rpc.controlAudio({ action: 'prev' }); await refreshAll(); });
 $('aud-toggle').addEventListener('click', async () => { await rpc.controlAudio({ action: 'toggle' }); await refreshAll(); });
 $('aud-next').addEventListener('click', async () => { await rpc.controlAudio({ action: 'next' }); await refreshAll(); });
-$('aud-shuffle').addEventListener('click', async () => { await rpc.controlAudio({ action: 'toggle_shuffle' }); await refreshAll(); });
+$('aud-shuffle').addEventListener('click', async () => {
+  await rpc.controlAudio({ action: 'toggle_shuffle' });
+  showToast('Reshuffled next track');
+  await refreshAll();
+});
 $('aud-mute').addEventListener('click', async () => {
   const curVol = latestStatus?.audio?.volume ?? 0.85;
   if (curVol > 0.01) {

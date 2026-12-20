@@ -124,9 +124,9 @@ fn spawn_wayland_chromium(
     let _ = std::fs::create_dir_all(profile_dir);
     let args = [
         "--ozone-platform=wayland".to_string(),
-        "--enable-features=UseOzonePlatform,Vulkan".to_string(),
+        "--enable-features=UseOzonePlatform".to_string(),
         "--use-gl=angle".to_string(),
-        "--use-angle=vulkan".to_string(),
+        "--use-angle=gl".to_string(),
         "--ignore-gpu-blocklist".to_string(),
         "--enable-webgl".to_string(),
         "--kiosk".to_string(),
@@ -223,16 +223,17 @@ pub async fn spawn_wayland_capture(
     }
 
     let profile_dir = runtime_dir.join("profile");
+    let effective_url = ensure_viewer_fps_param(&viewer_url, refresh_hz);
     let chrome = spawn_wayland_chromium(
         &chrome_bin,
         &runtime_dir,
         &wayland_display,
         &profile_dir,
-        &viewer_url,
+        &effective_url,
     )?;
 
     on_log(format!(
-        "[wayland] Headless sway + Wayland Chromium active ({width}x{height}@{fps}Hz, zero-copy DMA-BUF on {vaapi_dev})"
+        "[wayland] Headless sway + Wayland Chromium (ANGLE/GL) active ({width}x{height}@{refresh_hz}Hz -> {fps}fps capture, zero-copy DMA-BUF on {vaapi_dev})"
     ));
     in_slate.store(false, Ordering::Relaxed);
     on_slate_state(false);
@@ -247,7 +248,7 @@ pub async fn spawn_wayland_capture(
     let sup_rt = runtime_dir.clone();
     let sup_disp = wayland_display.clone();
     let sup_profile = profile_dir.clone();
-    let sup_url = viewer_url.clone();
+    let sup_url = effective_url;
     let sup_log = on_log.clone();
     let sup_slate = on_slate_state.clone();
     let sup_in_slate = in_slate.clone();
@@ -416,9 +417,23 @@ async fn capture_grim_jpeg(
     }
 }
 
+/// Ensures the viewer URL specifies `fps=<refresh_hz>` so WebGL2 paints at the compositor
+/// refresh rate and avoids phase-beat frame duplication against `wf-recorder -r <fps>`.
+fn ensure_viewer_fps_param(url: &str, refresh_hz: u32) -> String {
+    let has_fps = url
+        .split_once('?')
+        .map(|(_, q)| q.split('&').any(|kv| kv.starts_with("fps=")))
+        .unwrap_or(false);
+    if has_fps {
+        return url.to_string();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}fps={refresh_hz}")
+}
+
 /// Spawns `wf-recorder` capturing zero-copy DMA-BUF GPU frames from `HEADLESS-1`, scaling on GPU
 /// via `scale_vaapi` with exact BT.709 TV-range color tagging, encoding via `h264_vaapi` CBR, and
-/// streaming MPEG-TS into `video_fifo`.
+/// streaming low-latency FLV into `video_fifo`.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_wf_recorder_encoder(
     runtime_dir: &Path,
@@ -438,7 +453,9 @@ pub fn spawn_wf_recorder_encoder(
         "4.2"
     };
     let bitrate_bps = (bitrate_kbps as u64) * 1000;
-    let bufsize_bps = bitrate_bps;
+    // Tight VBV buffer (~0.2s of bitrate, min 2 Mbit) plus qmin=20 keeps AMD VA-API IDR
+    // keyframes under ~570 KB at 4K (~220 KB at 1080p) and prevents post-keyframe P-frame starvation.
+    let bufsize_bps = (bitrate_bps / 5).max(2_000_000);
     let filter =
         format!("scale_vaapi=w={width}:h={height}:format=nv12:out_color_matrix=bt709:out_range=tv");
 
@@ -452,6 +469,10 @@ pub fn spawn_wf_recorder_encoder(
         "-D".to_string(),
         "-r".to_string(),
         fps.to_string(),
+        "-B".to_string(),
+        fps.to_string(),
+        "-b".to_string(),
+        "0".to_string(),
         "-F".to_string(),
         filter,
         "-p".to_string(),
@@ -463,7 +484,7 @@ pub fn spawn_wf_recorder_encoder(
         "-p".to_string(),
         "aud=1".to_string(),
         "-p".to_string(),
-        "async_depth=4".to_string(),
+        "async_depth=2".to_string(),
         "-p".to_string(),
         "bf=0".to_string(),
         "-p".to_string(),
@@ -477,6 +498,8 @@ pub fn spawn_wf_recorder_encoder(
         "-p".to_string(),
         format!("bufsize={bufsize_bps}"),
         "-p".to_string(),
+        "qmin=20".to_string(),
+        "-p".to_string(),
         "color_range=tv".to_string(),
         "-p".to_string(),
         "colorspace=bt709".to_string(),
@@ -485,7 +508,7 @@ pub fn spawn_wf_recorder_encoder(
         "-p".to_string(),
         "color_trc=bt709".to_string(),
         "-m".to_string(),
-        "mpegts".to_string(),
+        "flv".to_string(),
         "-f".to_string(),
         video_fifo.to_string_lossy().to_string(),
     ];
@@ -506,4 +529,32 @@ pub fn spawn_wf_recorder_encoder(
         .spawn()
         .map_err(|e| format!("failed to launch wf-recorder: {e}"))?;
     Ok((child, cmd_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_viewer_fps_param;
+
+    #[test]
+    fn appends_fps_param_when_missing() {
+        assert_eq!(
+            ensure_viewer_fps_param("http://127.0.0.1:50052/viewer/?session=shared-standard", 60),
+            "http://127.0.0.1:50052/viewer/?session=shared-standard&fps=60"
+        );
+        assert_eq!(
+            ensure_viewer_fps_param("http://127.0.0.1:50052/viewer/", 60),
+            "http://127.0.0.1:50052/viewer/?fps=60"
+        );
+    }
+
+    #[test]
+    fn preserves_existing_fps_param() {
+        assert_eq!(
+            ensure_viewer_fps_param(
+                "http://127.0.0.1:50052/viewer/?session=shared-standard&fps=30",
+                60
+            ),
+            "http://127.0.0.1:50052/viewer/?session=shared-standard&fps=30"
+        );
+    }
 }

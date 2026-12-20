@@ -851,6 +851,177 @@ instr WaveLead
 endin
 
 ; ----------------------------------------------------------------------------
+; FeltPiano - warm upright felt piano (soft hammer, natural woody decay, zero FM harshness)
+;   p4 = midi, p5 = vel, p6 = warmthHz, p7 = pan
+; ----------------------------------------------------------------------------
+instr FeltPiano
+    iDrift = semitone(rnd(0.025) - 0.0125)
+    iFreq  = cpsmidinn(p4) * iDrift
+    iVel   = p5
+    iWarm  = (p6 > 300 ? p6 : 1650)
+    iPan   = p7
+
+    ; Higher notes decay faster like a real upright piano string
+    iScale = pow(2.0, (60.0 - p4) / 30.0)
+    kEnv1  expseg 0.001, 0.009, 1.0, 2.8 * iScale, 0.002
+    kEnv2  expseg 0.001, 0.007, 1.0, 1.4 * iScale, 0.001
+    kEnv3  expseg 0.001, 0.005, 1.0, 0.55 * iScale, 0.0005
+    kRel   linenr 1.0, 0.006, 0.45, 0.01
+
+    ; Warm additive partials with subtle piano string inharmonicity
+    aH1    oscili 0.68 * kEnv1, iFreq, giSine
+    aH2    oscili 0.24 * kEnv2, iFreq * 2.0006, giSine
+    aH3    oscili 0.10 * kEnv3 * (0.45 + 0.55 * iVel), iFreq * 3.0018, giSine
+    aH4    oscili 0.04 * kEnv3 * iVel, iFreq * 4.0035, giSine
+
+    ; Soft muted felt hammer thump (warm wood body, no metallic click)
+    aN     noise 1.0, 0.0
+    aThmp  butterbp aN, 290, 220
+    aThmpE expseg 1.0, 0.018, 0.0003
+
+    aBody  = aH1 + aH2 + aH3 + aH4 + aThmp * aThmpE * 0.14 * iVel
+    aSig   butterlp aBody, limit(iWarm * (0.65 + 0.55 * iVel), 650, 4200)
+    aSig   butterhp aSig, 85
+    aSig   = tanh(aSig * 1.12) * kRel * iVel * 0.34
+
+    ; Subtle natural keyboard stereo spread
+    iBaseP = limit(iPan + (p4 - 60) * 0.015, -0.65, 0.65)
+    aL, aR pan2 aSig, (iBaseP + 1.0) * 0.5
+    gaDryL += aL * 0.72
+    gaDryR += aR * 0.72
+    gaPadL += aL * 0.22
+    gaPadR += aR * 0.22
+    gaRevL += aL * 0.52
+    gaRevR += aR * 0.52
+endin
+
+; ----------------------------------------------------------------------------
+; WarmGuitar - Karplus-Strong clean jazz / nylon plucked guitar with wooden body
+;   p4 = midi, p5 = vel, p6 = toneHz, p7 = pan
+; ----------------------------------------------------------------------------
+instr WarmGuitar
+    iDrift = semitone(rnd(0.03) - 0.015)
+    iFreq  = cpsmidinn(p4) * iDrift
+    iVel   = p5
+    iTone  = (p6 > 400 ? p6 : 2400)
+    iPan   = p7
+
+    ; Physical waveguide plucked string (method 1 = simple averaging lowpass)
+    aStr   pluck 0.75, iFreq, iFreq, 0, 1
+    ; Warm hollow-body resonance
+    aB1    butterbp aStr, 195, 120
+    aB2    butterbp aStr, 430, 220
+    aMix   = aStr * 0.78 + aB1 * 0.24 + aB2 * 0.16
+
+    kAtk   linseg 0, 0.006, 1, max(0.05, p3 - 0.006), 1
+    kRel   linenr 1.0, 0.004, 0.32, 0.01
+    kCut   expseg limit(iTone * (0.85 + 0.45 * iVel), 900, 5200), 0.38, limit(iTone * 0.52, 550, 2600)
+
+    aSig   butterlp aMix, kCut
+    aSig   butterhp aSig, 95
+    aSig   = tanh(aSig * 1.15) * a(kAtk) * kRel * iVel * 0.34
+
+    aL, aR pan2 aSig, (iPan + 1.0) * 0.5
+    gaDryL += aL * 0.78
+    gaDryR += aR * 0.78
+    gaPadL += aL * 0.18
+    gaPadR += aR * 0.18
+    gaDelL += aL * 0.34
+    gaDelR += aR * 0.34
+    gaRevL += aL * 0.46
+    gaRevR += aR * 0.46
+endin
+
+; ----------------------------------------------------------------------------
+; VelvetPad - lush warm nocturnal analog pad (Juno/Prophet velvet bed, zero harshness)
+;   p4 = midi, p5 = vel, p6 = baseCut, p7 = pan
+; ----------------------------------------------------------------------------
+instr VelvetPad
+    iFreq = cpsmidinn(p4)
+    iVel  = p5
+    iCut  = (p6 > 150 ? p6 : 760)
+    iPan  = p7
+
+    kPw   lfo 0.18, 0.24, 0
+    aS1   vco2 0.26, iFreq * 0.9955, 0
+    aS2   vco2 0.26, iFreq * 1.0045, 0
+    aTri  vco2 0.34, iFreq, 12
+    aPls  vco2 0.18, iFreq * 1.0012, 2, 0.48 + kPw
+    aSub  oscili 0.18, iFreq * 0.5, giSine
+
+    kLfo  lfo 0.10, 0.14, 0
+    kEnv  linenr 1.0, 0.65, 1.9, 0.01
+    kFc   = limit(iCut * gkCutoffMacro * (1.0 + kLfo) * (0.55 + 0.45 * kEnv), 180, 4800)
+
+    aL    moogladder2 (aS1 + aTri + aPls * 0.65 + aSub), kFc, 0.14
+    aR    moogladder2 (aS2 + aTri + aPls * 0.65 + aSub), kFc * 1.02, 0.14
+    aL    = tanh(aL * 1.08) * kEnv * iVel * 0.24 * (0.76 - iPan * 0.24)
+    aR    = tanh(aR * 1.08) * kEnv * iVel * 0.24 * (0.76 + iPan * 0.24)
+
+    gaPadL += aL
+    gaPadR += aR
+    gaRevL += aL * 0.58
+    gaRevR += aR * 0.58
+endin
+
+; ----------------------------------------------------------------------------
+; JunoPluck - warm Roland Juno-60 style coding-synthwave pluck & arpeggio voice
+;   p4 = midi, p5 = vel, p6 = cutHz, p7 = pan
+; ----------------------------------------------------------------------------
+instr JunoPluck
+    iDrift = semitone(rnd(0.035) - 0.0175)
+    iFreq  = cpsmidinn(p4) * iDrift
+    iVel   = p5
+    iCut   = (p6 > 200 ? p6 : 2100)
+    iPan   = p7
+
+    aSaw   vco2 0.40, iFreq, 0
+    aPls   vco2 0.34, iFreq * 1.0028, 2, 0.42
+    aSub   vco2 0.22, iFreq * 0.5, 12
+
+    kAEnv  expseg 0.001, 0.0035, 1.0, 0.34, 0.0005
+    kFEnv  expseg 1.0, 0.12, 0.12, 0.28, 0.04
+    kFc    = limit(iCut * gkCutoffMacro * (0.24 + 0.76 * kFEnv * (0.60 + 0.40 * iVel)), 190, 7600)
+
+    aSig   moogladder2 (aSaw + aPls + aSub), kFc, 0.22
+    aSig   = tanh(aSig * 1.18) * kAEnv * iVel * 0.29
+    aSig   butterhp aSig, 150
+
+    aL, aR pan2 aSig, (iPan + 1.0) * 0.5
+    gaDryL += aL * 0.72
+    gaDryR += aR * 0.72
+    gaPadL += aL * 0.30
+    gaPadR += aR * 0.30
+    gaDelL += aL * 0.68
+    gaDelR += aR * 0.68
+    gaRevL += aL * 0.44
+    gaRevR += aR * 0.44
+endin
+
+; ----------------------------------------------------------------------------
+; WarmSubBass - cozy round upright / fingered electric bass with smooth glide
+;   p4 = midi, p5 = vel, p6 = prevMidi
+; ----------------------------------------------------------------------------
+instr WarmSubBass
+    iTgt   = cpsmidinn(p4)
+    iSrc   = (p6 > 12 ? cpsmidinn(p6) : iTgt)
+    iVel   = p5
+
+    kFreq  expseg iSrc, 0.055, iTgt, max(0.06, p3), iTgt
+    aFund  oscili 0.68, kFreq, giSine
+    aTri   vco2 0.28, kFreq, 12
+    aH2    oscili 0.16, kFreq * 2.0, giSine
+
+    kAEnv  mxadsr 0.008, 0.28, 0.72, 0.18
+    kFEnv  expseg 1.0, 0.14, 0.18, 0.4, 0.12
+    aBody  butterlp (aFund + aTri + aH2), 260 + 420 * kFEnv * iVel
+    aSig   = tanh(aBody * 1.25) * kAEnv * iVel * 0.48
+
+    gaBassL += aSig
+    gaBassR += aSig
+endin
+
+; ----------------------------------------------------------------------------
 ; MasterFX — Juno BBD chorus, sidechain ducking, stereo ping-pong tape delay,
 ;            Sean Costello reverbsc hall, optional lo-fi tape & bus mastering
 ; ----------------------------------------------------------------------------

@@ -161,41 +161,46 @@
 
         <!-- 3. SELECTED NODE DETAILS PANEL -->
         <section id="node-detail-panel" class="hud-panel panel node-detail-panel" aria-live="polite">
-          <div id="node-detail-body" class="node-detail-body"></div>
-          <div id="node-detail-preview" class="node-detail-preview" hidden>
-            <div class="detail-embed-head">
-              <span class="detail-embed-label">Live Stream Preview</span>
-              <div class="inline-actions">
-                <span id="preview-meta" class="panel-hint mono">Waiting for capture...</span>
-                <button id="btn-capture-now" type="button" class="btn btn-secondary btn-sm">Capture Now</button>
-              </div>
-            </div>
-            <div id="live-preview-h-slot" class="preview-slot detail-preview-slot is-landscape-slot">
-              <div class="preview-slot-head mono">
-                <span class="preview-slot-title">16:9 Horizontal</span>
-                <span id="preview-h-meta" class="preview-slot-sub">Pending</span>
-              </div>
-              <div class="preview-frame is-landscape">
-                <img id="live-preview-h-img" class="preview-img" alt="Latest 16:9 horizontal stream frame" hidden />
-                <div id="live-preview-h-empty" class="preview-empty mono">
-                  No 16:9 frame yet.
+          <div id="node-detail-head" class="node-detail-head"></div>
+          <div id="node-detail-split" class="detail-split">
+            <div id="node-detail-stage" class="detail-stage" hidden>
+              <div id="node-detail-preview" class="node-detail-preview" hidden>
+                <div class="detail-embed-head">
+                  <span class="detail-embed-label">Live Stream Preview</span>
+                  <div class="inline-actions">
+                    <span id="preview-meta" class="panel-hint mono">Waiting for capture...</span>
+                    <button id="btn-capture-now" type="button" class="btn btn-secondary btn-sm">Capture Now</button>
+                  </div>
+                </div>
+                <div id="live-preview-h-slot" class="preview-slot detail-preview-slot is-landscape-slot">
+                  <div class="preview-slot-head mono">
+                    <span class="preview-slot-title">16:9 Horizontal</span>
+                    <span id="preview-h-meta" class="preview-slot-sub">Pending</span>
+                  </div>
+                  <div class="preview-frame is-landscape">
+                    <img id="live-preview-h-img" class="preview-img" alt="Latest 16:9 horizontal stream frame" hidden />
+                    <div id="live-preview-h-empty" class="preview-empty mono">
+                      No 16:9 frame yet.
+                    </div>
+                  </div>
+                </div>
+                <div id="live-preview-v-slot" class="preview-slot detail-preview-slot is-vertical-slot" hidden>
+                  <div class="preview-slot-head mono">
+                    <span class="preview-slot-title">9:16 Vertical</span>
+                    <span id="preview-v-meta" class="preview-slot-sub">Pending</span>
+                  </div>
+                  <div class="preview-frame is-portrait">
+                    <img id="live-preview-v-img" class="preview-img" alt="Latest 9:16 vertical stream frame" hidden />
+                    <div id="live-preview-v-empty" class="preview-empty mono">
+                      No 9:16 frame yet.
+                    </div>
+                  </div>
                 </div>
               </div>
+              <div id="node-detail-embed" class="node-detail-embed" hidden></div>
             </div>
-            <div id="live-preview-v-slot" class="preview-slot detail-preview-slot is-vertical-slot" hidden>
-              <div class="preview-slot-head mono">
-                <span class="preview-slot-title">9:16 Vertical</span>
-                <span id="preview-v-meta" class="preview-slot-sub">Pending</span>
-              </div>
-              <div class="preview-frame is-portrait">
-                <img id="live-preview-v-img" class="preview-img" alt="Latest 9:16 vertical stream frame" hidden />
-                <div id="live-preview-v-empty" class="preview-empty mono">
-                  No 9:16 frame yet.
-                </div>
-              </div>
-            </div>
+            <aside id="node-detail-body" class="detail-side node-detail-body" aria-label="Selected node details"></aside>
           </div>
-          <div id="node-detail-embed" class="node-detail-embed" hidden></div>
           <pre id="node-detail-logs" class="output-log-drawer" hidden></pre>
         </section>
 
@@ -543,7 +548,7 @@
               <canvas id="deck-visualizer" class="deck-visualizer" width="128" height="32" aria-hidden="true"></canvas>
 
               <div class="deck-secondary-controls">
-                <button id="aud-shuffle" type="button" class="deck-toggle-btn" aria-pressed="false" aria-label="Shuffle playlist" title="Shuffle">
+                <button id="aud-shuffle" type="button" class="deck-toggle-btn is-active" aria-pressed="true" aria-label="Shuffle always on (click to re-roll up next)" title="Shuffle always on (click to re-roll up next)">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <polyline points="16 3 21 3 21 8" />
                     <line x1="4" y1="20" x2="21" y2="3" />
@@ -566,7 +571,6 @@
                 <label class="fade-control mono">
                   <span>Fade</span>
                   <select id="aud-fade" aria-label="Crossfade duration">
-                    <option value="0">0s</option>
                     <option value="1500">1.5s</option>
                     <option value="2500">2.5s</option>
                     <option value="3500" selected>3.5s</option>
