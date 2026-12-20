@@ -218,6 +218,7 @@ struct AppState {
     cisa_cache: Arc<RwLock<livemap_proto::GetRecentVulnerabilitiesResponse>>,
     city_ips: city_ips::CityIpsCache,
     activity_ring: RwLock<RollingActivityRing>,
+    metric_history: RwLock<Vec<livemap_proto::MetricHistoryPoint>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -684,6 +685,7 @@ impl LiveMapTrait for LiveMapServiceImpl {
                     ..Default::default()
                 })
                 .collect(),
+            metric_history: self.state.metric_history.read().clone(),
             ..Default::default()
         }))
     }
@@ -2132,6 +2134,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .unwrap_or_default();
 
+    let initial_metric_history = db.get_metric_history(Utc::now().timestamp() - 86400, 288);
+
     let app_state = Arc::new(AppState {
         subscribers: RwLock::new(Vec::new()),
         alert_subscribers: RwLock::new(Vec::new()),
@@ -2171,6 +2175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cisa_cache: Arc::default(),
         city_ips: city_ips::CityIpsCache::new(),
         activity_ring: RwLock::new(RollingActivityRing::new()),
+        metric_history: RwLock::new(initial_metric_history),
     });
 
     cisa::spawn_poller(app_state.cisa_cache.clone());
@@ -2184,6 +2189,113 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         classifier.clone(),
     );
     city_ips::spawn_city_ips_refresh_task(app_state.city_ips.clone(), args.db_dir.clone());
+
+    // Record periodic 5-minute metric snapshots into SQLite for lower-third trend graphs
+    {
+        let mh_state = app_state.clone();
+        let mh_db = db.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(300));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let now = Utc::now().timestamp();
+                let ipv4_prefixes = mh_state
+                    .cached_global_ipv4_prefix_count
+                    .load(Ordering::Relaxed) as u32;
+                let ipv6_prefixes = mh_state
+                    .cached_global_ipv6_prefix_count
+                    .load(Ordering::Relaxed) as u32;
+                let rpki_valid_ipv4 = mh_state.top_rpki_valid_ipv4.load(Ordering::Relaxed);
+                let rpki_invalid_ipv4 = mh_state.top_rpki_invalid_ipv4.load(Ordering::Relaxed);
+                let rpki_not_found_ipv4 = mh_state.top_rpki_not_found_ipv4.load(Ordering::Relaxed);
+                let rpki_valid_ipv6 = mh_state.top_rpki_valid_ipv6.load(Ordering::Relaxed);
+                let rpki_invalid_ipv6 = mh_state.top_rpki_invalid_ipv6.load(Ordering::Relaxed);
+                let rpki_not_found_ipv6 = mh_state.top_rpki_not_found_ipv6.load(Ordering::Relaxed);
+
+                let (
+                    global_volatility_pct,
+                    worst_country_code,
+                    worst_country_pct,
+                    best_country_code,
+                    best_country_pct,
+                ) = {
+                    let vc = mh_state.top_volatile_countries.read();
+                    let qualified: Vec<_> = vc.iter().filter(|c| c.total_count >= 50).collect();
+                    let total_events: u64 = qualified.iter().map(|c| c.event_count as u64).sum();
+                    let total_prefixes: u64 = qualified.iter().map(|c| c.total_count as u64).sum();
+                    let global_pct = if total_prefixes > 0 {
+                        (total_events as f64 / total_prefixes as f64 * 100.0) as f32
+                    } else {
+                        0.0
+                    };
+                    let worst = qualified
+                        .iter()
+                        .max_by(|a, b| a.percentage.total_cmp(&b.percentage));
+                    let best = qualified
+                        .iter()
+                        .min_by(|a, b| a.percentage.total_cmp(&b.percentage));
+                    (
+                        global_pct,
+                        worst.map(|c| c.country_code.clone()).unwrap_or_default(),
+                        worst.map(|c| c.percentage).unwrap_or(0.0),
+                        best.map(|c| c.country_code.clone()).unwrap_or_default(),
+                        best.map(|c| c.percentage).unwrap_or(0.0),
+                    )
+                };
+
+                let (mitigation_prefixes, mitigation_asns) = {
+                    let m = mh_state.mitigations.read();
+                    (m.prefix_count, m.markers.len() as u32)
+                };
+
+                let (flapping_asns, flapping_cycles_5m) = {
+                    let f = mh_state.flap_summary.read();
+                    let cycles: u32 = f.countries.iter().map(|c| c.flap_count).sum();
+                    (f.network_count.unwrap_or(f.leaders.len() as u32), cycles)
+                };
+
+                let point = livemap_proto::MetricHistoryPoint {
+                    timestamp: now,
+                    ipv4_prefixes,
+                    ipv6_prefixes,
+                    rpki_valid_ipv4,
+                    rpki_invalid_ipv4,
+                    rpki_not_found_ipv4,
+                    rpki_valid_ipv6,
+                    rpki_invalid_ipv6,
+                    rpki_not_found_ipv6,
+                    global_volatility_pct,
+                    worst_country_code,
+                    worst_country_pct,
+                    best_country_code,
+                    best_country_pct,
+                    mitigation_prefixes,
+                    mitigation_asns,
+                    flapping_asns,
+                    flapping_cycles_5m,
+                    ..Default::default()
+                };
+
+                let db_c = mh_db.clone();
+                let point_db = point.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    db_c.record_metric_history(&point_db);
+                })
+                .await;
+
+                let mut hist = mh_state.metric_history.write();
+                hist.push(point);
+                let cutoff = now - 86400;
+                hist.retain(|p| p.timestamp >= cutoff);
+                if hist.len() > 288 {
+                    let excess = hist.len() - 288;
+                    hist.drain(0..excess);
+                }
+            }
+        });
+    }
 
     // Record compact 1-minute spatial activity + alert snapshots into SQLite for timelapse replay
     {
@@ -3656,6 +3768,7 @@ mod connect_rpc_tests {
             })),
             city_ips: city_ips::CityIpsCache::new(),
             activity_ring: RwLock::new(RollingActivityRing::new()),
+            metric_history: RwLock::new(Vec::new()),
         });
         let classifier = Arc::new(Classifier::new(16, None, None));
         (state, classifier)

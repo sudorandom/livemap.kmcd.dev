@@ -298,6 +298,13 @@ def main() -> int:
 
     elapsed = int(time.time() - t0)
     print(f"\nFinished {len(csds) - failed}/{len(csds)} tracks ({total_sec / 3600.0:.2f} hours rendered) in {elapsed}s.")
+    if not failed and in_dir == (ROOT / "tracks").resolve():
+        export_script = ROOT / "export_catalog.py"
+        if export_script.exists():
+            subprocess.run(
+                [sys.executable, str(export_script), "--csd-dir", str(in_dir), "--mp3-dir", str(out_dir)],
+                check=False,
+            )
     return 1 if failed else 0
 
 

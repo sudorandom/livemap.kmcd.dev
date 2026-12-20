@@ -1,4 +1,5 @@
 /target
+/target-linux-out
 /db
 /data
 /test_proj/
@@ -12,3 +13,6 @@ music/**/*.mp3
 __pycache__/
 .DS_Store
 .wrangler/
+/.pnpm-store/
+/dashboard/node_modules
+/dashboard/dist

@@ -205,12 +205,232 @@ body,
   }
 }
 
+@keyframes backbone-pulse-fiber {
+  0% {
+    stroke-dashoffset: 24;
+    opacity: 0;
+  }
+  3% {
+    opacity: 1;
+  }
+  17% {
+    stroke-dashoffset: -102;
+    opacity: 1;
+  }
+  20%,
+  100% {
+    stroke-dashoffset: -102;
+    opacity: 0;
+  }
+}
+
+@keyframes backbone-pulse-reticle {
+  0%,
+  13% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  17% {
+    opacity: 0.72;
+    transform: scale(1.25);
+  }
+  23%,
+  100% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
 @keyframes backbone-pulse {
-  to { stroke-dashoffset: -100; }
+  0%,
+  15% {
+    stroke-dashoffset: 6;
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  96% {
+    stroke-dashoffset: -102;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -104;
+    opacity: 0;
+  }
+}
+
+@keyframes deck-slide-in {
+  0% {
+    opacity: 0;
+    transform: translateY(0.32rem);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes deck-slide-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-0.28rem);
+    filter: blur(2px);
+  }
+}
+
+@keyframes deck-accent-sweep {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+@keyframes chart-draw-line {
+  0% {
+    stroke-dashoffset: 100;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes chart-reveal-area {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes chart-bar-rise {
+  0% {
+    opacity: 0;
+    transform: scaleY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes chart-live-pulse {
+  0%,
+  100% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.25;
+    transform: scale(1.9);
+  }
+}
+
+@keyframes eq-bar-1 {
+  0%, 100% { transform: scaleY(0.24); }
+  25% { transform: scaleY(0.92); }
+  55% { transform: scaleY(0.42); }
+  80% { transform: scaleY(0.76); }
+}
+
+@keyframes eq-bar-2 {
+  0%, 100% { transform: scaleY(0.58); }
+  30% { transform: scaleY(0.22); }
+  60% { transform: scaleY(1); }
+  85% { transform: scaleY(0.38); }
+}
+
+@keyframes eq-bar-3 {
+  0%, 100% { transform: scaleY(0.34); }
+  20% { transform: scaleY(0.78); }
+  50% { transform: scaleY(0.24); }
+  75% { transform: scaleY(0.96); }
+}
+
+@keyframes eq-bar-4 {
+  0%, 100% { transform: scaleY(0.72); }
+  35% { transform: scaleY(0.28); }
+  65% { transform: scaleY(0.86); }
+  88% { transform: scaleY(0.22); }
+}
+
+.backbone-pulse-reticle {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.chart-bar-anim {
+  transform-box: view-box;
+  transform-origin: 0 49px;
+}
+
+.chart-live-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.eq-bar-anim {
+  transform-origin: bottom;
+  will-change: transform;
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .backbone-pulse-fiber {
+    animation: backbone-pulse-fiber 3.4s linear infinite;
+  }
+  .backbone-pulse-reticle {
+    animation: backbone-pulse-reticle 3.4s linear infinite;
+  }
   .backbone-pulse {
-    animation: backbone-pulse 3s linear infinite;
+    animation: backbone-pulse 3.4s linear infinite;
+  }
+  .deck-slide-enter {
+    animation: deck-slide-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .deck-slide-exit {
+    animation: deck-slide-out 260ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+  .deck-accent-sweep {
+    animation: deck-accent-sweep 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .chart-line-anim {
+    stroke-dasharray: 100;
+    stroke-dashoffset: 0;
+    animation: chart-draw-line 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .chart-area-anim {
+    animation: chart-reveal-area 920ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .chart-bar-anim {
+    animation: chart-bar-rise 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .chart-live-halo {
+    animation: chart-live-pulse 2.2s ease-in-out infinite;
+  }
+  .eq-bar-anim.eq-bar-1 {
+    animation: eq-bar-1 1.18s ease-in-out infinite;
+  }
+  .eq-bar-anim.eq-bar-2 {
+    animation: eq-bar-2 0.86s ease-in-out infinite;
+  }
+  .eq-bar-anim.eq-bar-3 {
+    animation: eq-bar-3 1.34s ease-in-out infinite;
+  }
+  .eq-bar-anim.eq-bar-4 {
+    animation: eq-bar-4 0.98s ease-in-out infinite;
   }
 }

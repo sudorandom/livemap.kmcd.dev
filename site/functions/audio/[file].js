@@ -1,15 +1,4 @@
-const ALLOWED_TRACKS = new Set([
-  'Autonomous_System_Zero.mp3',
-  'Blackout_Cascade_Suite.mp3',
-  'Convergence_Wave.mp3',
-  'Midnight_Backbone_Suite.mp3',
-  'Packet_Loss_at_3AM.mp3',
-  'Route_Hijack_Protocol.mp3',
-  'Silent_Exfiltration.mp3',
-  'Solar_Terminator_LoFi.mp3',
-  'Submarine_Fiber_Pulse.mp3',
-  'Zero_Day_Intrusion.mp3',
-]);
+import { ALLOWED_TRACKS } from './tracks.js';
 
 function resolveFilename(params) {
   const raw = Array.isArray(params?.file) ? params.file.join('/') : String(params?.file || '');

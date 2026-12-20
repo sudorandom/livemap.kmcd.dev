@@ -1,0 +1,1299 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>livemap.kmcd.dev | Stream Coordinator</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <a href="/" data-route="/" class="brand-link">
+            <span id="conn-dot" class="status-dot is-warn" aria-hidden="true"></span>
+            <span class="brand-title">LIVEMAP</span>
+          </a>
+          <span id="host-meta" class="mono-pill">Connecting...</span>
+          <div id="viewers-pill-wrap" class="viewers-pill-wrap" tabindex="0" aria-label="Live stream viewer breakdown">
+            <span id="viewers-pill" class="mono-pill viewers-pill">
+              <svg class="viewers-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+              <strong id="viewers-total">0</strong>
+              <span id="viewers-lbl" class="viewers-lbl">watching</span>
+            </span>
+            <div id="viewers-popover" class="viewers-popover" role="tooltip">
+              <div class="viewers-pop-head">
+                <span>Live Viewers</span>
+                <span id="viewers-pop-live" class="mono">0 live</span>
+              </div>
+              <ul id="viewers-pop-list" class="viewers-pop-list"></ul>
+            </div>
+          </div>
+        </div>
+
+        <nav class="main-nav" aria-label="Coordinator sections">
+          <a href="/" data-route="/" class="nav-tab is-active">Status</a>
+          <a href="/layout" data-route="/layout" class="nav-tab">Layout &amp; Overlays</a>
+          <a href="/music" data-route="/music" class="nav-tab">Music</a>
+          <a href="/streams" data-route="/streams" class="nav-tab">Streams &amp; Keys</a>
+          <a href="/chat" data-route="/chat" class="nav-tab">Chat <span id="nav-chat-badge" class="nav-badge" hidden>0</span></a>
+          <a href="/logs" data-route="/logs" class="nav-tab">Logs</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="shell">
+      <!-- PAGE 1: OVERVIEW / STATUS (/) -->
+      <section id="page-status" class="page is-active" data-page="/">
+        <div class="page-head">
+          <div>
+            <h1>System &amp; Stream Status</h1>
+            <p class="page-sub">Live previews, broadcast pipeline topology, and system telemetry.</p>
+          </div>
+          <div class="page-head-actions">
+            <button id="btn-restart-streamer" type="button" class="btn btn-amber" hidden title="A newer livemap-streamer binary is on disk; click to restart and resume streams">Streamer Outdated · Restart</button>
+            <a id="browser-health-pill" href="/streams" data-route="/streams" data-stab="input" class="mono-pill" title="Configure video capture input">Engine: auto</a>
+            <button id="btn-switchover" type="button" class="btn btn-amber">Switchover Browser</button>
+          </div>
+        </div>
+
+        <!-- 1. FULL-WIDTH SYSTEM TELEMETRY BAR -->
+        <section id="system-stats-bar" class="hud-panel panel system-flat-panel" aria-labelledby="sys-strip-h">
+          <div class="panel-head">
+            <h2 id="sys-strip-h">System Telemetry</h2>
+            <span id="sys-uptime" class="panel-hint mono">0m</span>
+          </div>
+          <div class="sys-flat-meters">
+            <div class="sys-flat-meter">
+              <div class="sys-flat-meter-head">
+                <span class="stacked-k mono">CPU</span>
+                <span id="sys-cpu" class="stacked-v mono">0%</span>
+              </div>
+              <div class="meter is-tall"><div id="bar-cpu" class="meter-fill is-cyan"></div></div>
+            </div>
+            <div class="sys-flat-meter">
+              <div class="sys-flat-meter-head">
+                <span class="stacked-k mono">MEM</span>
+                <span id="sys-mem-pct" class="stacked-v mono">0%</span>
+              </div>
+              <div class="meter is-tall"><div id="bar-mem" class="meter-fill is-purple"></div></div>
+            </div>
+            <div class="sys-flat-meter">
+              <div class="sys-flat-meter-head">
+                <span class="stacked-k mono">GPU</span>
+                <span id="sys-gpu" class="stacked-v mono">0%</span>
+              </div>
+              <div class="meter is-tall"><div id="bar-gpu" class="meter-fill is-emerald"></div></div>
+            </div>
+          </div>
+          <div class="sys-flat-metrics">
+            <div class="sys-flat-cell">
+              <span class="sys-row-k">Memory</span>
+              <span id="sys-mem" class="sys-row-v mono">0 / 0 GB</span>
+            </div>
+            <div class="sys-flat-cell">
+              <span class="sys-row-k">GPU</span>
+              <span id="sys-gpu-meta" class="sys-row-v mono">Detecting...</span>
+            </div>
+            <div class="sys-flat-cell">
+              <span class="sys-row-k">Viewer Heap</span>
+              <span id="sys-heap-val" class="sys-row-v mono">0 MB</span>
+              <span id="sys-viewer-fps-sub" class="sys-row-sub mono">0 FPS · 0 streams</span>
+            </div>
+            <div class="sys-flat-cell">
+              <span class="sys-row-k">Media Worker</span>
+              <span id="sys-worker-val" class="sys-row-v mono">Detached</span>
+              <span id="sys-worker-sub" class="sys-row-sub mono">Engine: auto</span>
+            </div>
+            <div class="sys-flat-cell">
+              <span class="sys-row-k">Program</span>
+              <span id="sys-broadcast-sub" class="sys-row-v mono">Auto Rotation</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. HORIZONTAL PIPELINE TOPOLOGY GRAPH (Collector -> Viewers -> Broadcasts) -->
+        <section class="hud-panel panel pipeline-panel" aria-labelledby="pipeline-h">
+          <div class="panel-head">
+            <div class="pipeline-head-left">
+              <h2 id="pipeline-h">Broadcast Pipeline</h2>
+              <span class="panel-hint mono">Click any node to inspect or control</span>
+              <span id="pipeline-lag-banner" class="pipeline-lag-banner mono" hidden></span>
+            </div>
+            <div class="inline-actions">
+              <a href="/streams" data-route="/streams" class="btn btn-secondary btn-sm">Configure Outputs</a>
+            </div>
+          </div>
+          <div id="pipeline-graph" class="pipeline-graph">
+            <svg id="pipeline-edges" class="pipeline-edges" aria-hidden="true"></svg>
+            <div class="pipeline-col">
+              <div class="pipeline-col-head">
+                <span class="pipeline-col-title">Collector</span>
+                <span class="pipeline-col-count mono">1</span>
+              </div>
+              <div id="graph-col-collector" class="pipeline-col-nodes"></div>
+            </div>
+            <div class="pipeline-col">
+              <div class="pipeline-col-head">
+                <span class="pipeline-col-title">Viewers</span>
+                <span id="graph-viewers-count" class="pipeline-col-count mono">2</span>
+              </div>
+              <div id="graph-col-viewers" class="pipeline-col-nodes"></div>
+            </div>
+            <div class="pipeline-col">
+              <div class="pipeline-col-head">
+                <span class="pipeline-col-title">Broadcasts</span>
+                <span id="graph-broadcasts-count" class="pipeline-col-count mono">0</span>
+              </div>
+              <div id="graph-col-broadcasts" class="pipeline-col-nodes"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. SELECTED NODE DETAILS PANEL -->
+        <section id="node-detail-panel" class="hud-panel panel node-detail-panel" aria-live="polite">
+          <div id="node-detail-body" class="node-detail-body"></div>
+          <div id="node-detail-preview" class="node-detail-preview" hidden>
+            <div class="detail-embed-head">
+              <span class="detail-embed-label">Live Stream Preview</span>
+              <div class="inline-actions">
+                <span id="preview-meta" class="panel-hint mono">Waiting for capture...</span>
+                <button id="btn-capture-now" type="button" class="btn btn-secondary btn-sm">Capture Now</button>
+              </div>
+            </div>
+            <div id="live-preview-h-slot" class="preview-slot detail-preview-slot is-landscape-slot">
+              <div class="preview-slot-head mono">
+                <span class="preview-slot-title">16:9 Horizontal</span>
+                <span id="preview-h-meta" class="preview-slot-sub">Pending</span>
+              </div>
+              <div class="preview-frame is-landscape">
+                <img id="live-preview-h-img" class="preview-img" alt="Latest 16:9 horizontal stream frame" hidden />
+                <div id="live-preview-h-empty" class="preview-empty mono">
+                  No 16:9 frame yet.
+                </div>
+              </div>
+            </div>
+            <div id="live-preview-v-slot" class="preview-slot detail-preview-slot is-vertical-slot" hidden>
+              <div class="preview-slot-head mono">
+                <span class="preview-slot-title">9:16 Vertical</span>
+                <span id="preview-v-meta" class="preview-slot-sub">Pending</span>
+              </div>
+              <div class="preview-frame is-portrait">
+                <img id="live-preview-v-img" class="preview-img" alt="Latest 9:16 vertical stream frame" hidden />
+                <div id="live-preview-v-empty" class="preview-empty mono">
+                  No 9:16 frame yet.
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="node-detail-embed" class="node-detail-embed" hidden></div>
+          <pre id="node-detail-logs" class="output-log-drawer" hidden></pre>
+        </section>
+
+        <!-- 4. DIRECT VIEWER LINKS (Live & Demo, Normal 16:9 & Vertical 9:16) -->
+        <section class="hud-panel panel viewer-links-panel" aria-labelledby="viewer-links-h">
+          <div class="panel-head">
+            <h2 id="viewer-links-h">Map Viewer Endpoints</h2>
+            <span class="panel-hint mono">Direct browser links to the hosted viewer</span>
+          </div>
+          <div class="viewer-links-grid">
+            <a id="link-viewer-live-normal" href="/viewer/" target="_blank" rel="noopener" class="viewer-link-card">
+              <div class="viewer-link-top">
+                <span class="viewer-link-kind is-live">LIVE</span>
+                <span class="viewer-link-aspect mono">16:9</span>
+              </div>
+              <div class="viewer-link-title">Normal Map &nearr;</div>
+              <div id="link-viewer-live-normal-url" class="viewer-link-url mono">/viewer/</div>
+            </a>
+            <a id="link-viewer-live-vertical" href="/viewer/?layout=vertical" target="_blank" rel="noopener" class="viewer-link-card">
+              <div class="viewer-link-top">
+                <span class="viewer-link-kind is-live">LIVE</span>
+                <span class="viewer-link-aspect mono">9:16</span>
+              </div>
+              <div class="viewer-link-title">Vertical Map &nearr;</div>
+              <div id="link-viewer-live-vertical-url" class="viewer-link-url mono">/viewer/?layout=vertical</div>
+            </a>
+            <a id="link-viewer-demo-normal" href="/viewer/?demo=1" target="_blank" rel="noopener" class="viewer-link-card">
+              <div class="viewer-link-top">
+                <span class="viewer-link-kind is-demo">DEMO</span>
+                <span class="viewer-link-aspect mono">16:9</span>
+              </div>
+              <div class="viewer-link-title">Demo Normal Map &nearr;</div>
+              <div id="link-viewer-demo-normal-url" class="viewer-link-url mono">/viewer/?demo=1</div>
+            </a>
+            <a id="link-viewer-demo-vertical" href="/viewer/?demo=1&amp;layout=vertical" target="_blank" rel="noopener" class="viewer-link-card">
+              <div class="viewer-link-top">
+                <span class="viewer-link-kind is-demo">DEMO</span>
+                <span class="viewer-link-aspect mono">9:16</span>
+              </div>
+              <div class="viewer-link-title">Demo Vertical Map &nearr;</div>
+              <div id="link-viewer-demo-vertical-url" class="viewer-link-url mono">/viewer/?demo=1&amp;layout=vertical</div>
+            </a>
+          </div>
+        </section>
+      </section>
+
+      <!-- PAGE 2: VISUAL LAYOUT & OVERLAYS (/layout) -->
+      <section id="page-layout" class="page" data-page="/layout">
+        <div class="page-head">
+          <div>
+            <h1>Layout &amp; Overlays</h1>
+            <p class="page-sub">Visual stage editor for lower-third panels, custom producer messages, and GPU-composited PiP.</p>
+          </div>
+          <div class="page-head-actions">
+            <button id="btn-cycle-toggle" type="button" class="btn btn-secondary">Pause Auto-Cycle</button>
+          </div>
+        </div>
+
+        <div class="layout-workspace">
+          <!-- Interactive Visual Broadcast Frame Preview -->
+          <div class="stage-column">
+            <div class="hud-panel stage-card">
+              <div class="stage-toolbar">
+                <span class="mono stage-res-badge" id="stage-res-badge">3840 × 2160 · 16:9</span>
+                <span class="stage-hint mono">Drag the overlay message or PiP box, or click an anchor</span>
+              </div>
+              <div class="stage-viewport-wrap">
+                <div id="stage-canvas" class="stage-canvas">
+                  <!-- Stylized Mollweide globe backdrop -->
+                  <svg class="stage-map-bg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                    <defs>
+                      <radialGradient id="stage-glow" cx="50%" cy="46%" r="54%">
+                        <stop offset="0%" stop-color="#112b52" stop-opacity="0.72" />
+                        <stop offset="65%" stop-color="#071326" stop-opacity="0.92" />
+                        <stop offset="100%" stop-color="#03060c" stop-opacity="1" />
+                      </radialGradient>
+                    </defs>
+                    <rect width="1600" height="900" fill="url(#stage-glow)" />
+                    <ellipse cx="800" cy="410" rx="680" ry="330" fill="#071427" stroke="rgba(95,212,255,0.22)" stroke-width="2" />
+                    <ellipse cx="800" cy="410" rx="460" ry="330" fill="none" stroke="rgba(95,212,255,0.09)" stroke-width="1.5" />
+                    <ellipse cx="800" cy="410" rx="230" ry="330" fill="none" stroke="rgba(95,212,255,0.09)" stroke-width="1.5" />
+                    <line x1="120" y1="410" x2="1480" y2="410" stroke="rgba(95,212,255,0.12)" stroke-width="1.5" />
+                    <line x1="215" y1="255" x2="1385" y2="255" stroke="rgba(95,212,255,0.08)" stroke-width="1" />
+                    <line x1="215" y1="565" x2="1385" y2="565" stroke="rgba(95,212,255,0.08)" stroke-width="1" />
+                  </svg>
+
+                  <!-- Top-left title badge -->
+                  <div id="pv-brand-badge" class="pv-brand-badge">
+                    <span class="pv-live-dot"></span>
+                    <span>livemap.kmcd.dev</span>
+                    <span class="pv-live-tag mono">LIVE</span>
+                  </div>
+
+                  <!-- Top-right soundtrack pill -->
+                  <div id="pv-track-pill" class="pv-track-pill">
+                    <span class="pv-eq" aria-hidden="true"><span></span><span></span><span></span></span>
+                    <span id="pv-track-name" class="pv-track-name">Soundtrack</span>
+                  </div>
+
+                  <!-- Clickable placement hotspots for Custom Overlay -->
+                  <button type="button" class="pv-hotspot pos-top_left" data-ov-pos="top_left" title="Place message top-left">Top Left</button>
+                  <button type="button" class="pv-hotspot pos-top_center" data-ov-pos="top_center" title="Place message top-center">Top Center</button>
+                  <button type="button" class="pv-hotspot pos-top_right" data-ov-pos="top_right" title="Place message top-right">Top Right</button>
+                  <button type="button" class="pv-hotspot pos-above_deck" data-ov-pos="above_deck" title="Place message above lower-third">Above Deck</button>
+                  <button type="button" class="pv-hotspot pos-bottom_right" data-ov-pos="bottom_right" title="Place message bottom-right">Bottom Right</button>
+
+                  <!-- Live Custom Overlay preview (draggable) -->
+                  <div id="pv-overlay-box" class="pv-overlay-box pos-above_deck" hidden title="Drag to reposition message overlay">
+                    <div class="pv-overlay-head">
+                      <span id="pv-overlay-dot" class="pv-overlay-dot"></span>
+                      <span id="pv-overlay-title"></span>
+                    </div>
+                    <div id="pv-overlay-body" class="pv-overlay-body"></div>
+                  </div>
+
+                  <!-- Draggable PiP Website preview -->
+                  <div id="pv-pip-box" class="pv-pip-box" hidden title="Drag to reposition PiP window">
+                    <div class="pv-pip-bar">
+                      <span class="mono">PiP</span>
+                      <span id="pv-pip-dims" class="mono">960×540</span>
+                    </div>
+                    <div id="pv-pip-url" class="pv-pip-url mono">https://radar.cloudflare.com/</div>
+                  </div>
+
+                  <!-- Lower-third deck preview -->
+                  <div id="pv-deck" class="pv-deck">
+                    <div class="pv-deck-left">
+                      <span id="pv-deck-dot" class="pv-deck-dot"></span>
+                      <span id="pv-deck-title">BGP STATE BREAKDOWN</span>
+                    </div>
+                    <div class="pv-deck-bars" aria-hidden="true">
+                      <span></span><span></span><span></span>
+                    </div>
+                    <div id="pv-deck-mode" class="pv-deck-mode mono">AUTO</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel Switcher Strip below stage -->
+            <section class="hud-panel panel">
+              <div class="panel-head">
+                <h2>Lower-Third Panel &amp; Display Mode</h2>
+                <span id="layout-cycle-pill" class="state-pill is-running">AUTO-CYCLE ON</span>
+              </div>
+              <div id="slide-buttons" class="chip-grid" role="group" aria-label="Lower-third panels"></div>
+              <div class="toggle-row">
+                <label class="check-label">
+                  <input id="chk-track-overlay" type="checkbox" checked />
+                  <span>Show Track Title</span>
+                </label>
+                <label class="check-label">
+                  <input id="chk-clean-mode" type="checkbox" />
+                  <span>Clean Map Mode (No HUD)</span>
+                </label>
+                <label class="check-label">
+                  <input id="chk-vertical-mode" type="checkbox" />
+                  <span>Vertical Layout (9:16)</span>
+                </label>
+                <label class="inline-select">
+                  <span>Map Lens</span>
+                  <select id="sel-lens">
+                    <option value="auto">Auto (Follow Panel)</option>
+                    <option value="live">Live Pulses</option>
+                    <option value="rpki">RPKI Security</option>
+                    <option value="ipv6">IPv6 Adoption</option>
+                    <option value="volatility">Regional Volatility</option>
+                    <option value="backbone">Internet Backbone</option>
+                  </select>
+                </label>
+              </div>
+            </section>
+          </div>
+
+          <!-- Right Inspector Column: Custom Message + Website PiP -->
+          <div class="inspector-column">
+            <section class="hud-panel panel" aria-labelledby="overlay-h">
+              <div class="panel-head">
+                <h2 id="overlay-h">Custom Message Overlay</h2>
+                <span id="overlay-badge" class="state-pill is-stopped">HIDDEN</span>
+              </div>
+              <div class="ov-layout-tabs" id="ov-layout-tabs" role="tablist" aria-label="Overlay layout target">
+                <button type="button" class="ov-layout-tab is-active" data-ov-layout="normal" role="tab" aria-selected="true">
+                  <span>Normal (16:9)</span>
+                  <span id="ov-tab-dot-normal" class="ov-tab-dot" hidden></span>
+                </button>
+                <button type="button" class="ov-layout-tab" data-ov-layout="vertical" role="tab" aria-selected="false">
+                  <span>Vertical (9:16)</span>
+                  <span id="ov-tab-dot-vertical" class="ov-tab-dot" hidden></span>
+                </button>
+              </div>
+              <form id="overlay-form" class="form-stack">
+                <label>
+                  <span>Heading</span>
+                  <input id="ov-title" type="text" placeholder="Breaking Routing Event" />
+                </label>
+                <label>
+                  <span>Message</span>
+                  <textarea id="ov-body" rows="3" placeholder="Message displayed on stream..."></textarea>
+                </label>
+                <div class="field-row">
+                  <label>
+                    <span>Position</span>
+                    <select id="ov-position">
+                      <option value="above_deck">Above Lower-Third</option>
+                      <option value="top_center">Top Center</option>
+                      <option value="top_left">Top Left</option>
+                      <option value="top_right">Top Right</option>
+                      <option value="bottom_right">Bottom Right</option>
+                      <option value="custom">Custom (Dragged)</option>
+                    </select>
+                  </label>
+                  <label class="w-xs">
+                    <span>TTL (min)</span>
+                    <input id="ov-minutes" type="number" min="0" max="1440" value="0" />
+                  </label>
+                </div>
+                <div class="field-row" id="ov-coords-row">
+                  <label>
+                    <span>Left (%)</span>
+                    <input id="ov-x-pct" type="number" min="0" max="95" step="0.5" value="50" />
+                  </label>
+                  <label>
+                    <span>Top (%)</span>
+                    <input id="ov-y-pct" type="number" min="0" max="95" step="0.5" value="75" />
+                  </label>
+                </div>
+                <div class="swatch-row">
+                  <span class="field-caption">Accent</span>
+                  <div class="swatches" id="ov-swatches">
+                    <button type="button" class="swatch" data-color="#5fd4ff" style="background:#5fd4ff" aria-label="Cyan"></button>
+                    <button type="button" class="swatch" data-color="#ff475c" style="background:#ff475c" aria-label="Red"></button>
+                    <button type="button" class="swatch" data-color="#ffa033" style="background:#ffa033" aria-label="Amber"></button>
+                    <button type="button" class="swatch" data-color="#c285ff" style="background:#c285ff" aria-label="Purple"></button>
+                    <button type="button" class="swatch" data-color="#19f7a8" style="background:#19f7a8" aria-label="Emerald"></button>
+                  </div>
+                  <input id="ov-color" type="color" value="#5fd4ff" class="color-mini" aria-label="Custom accent color" />
+                </div>
+                <div class="form-btns">
+                  <button type="submit" class="btn btn-primary" id="btn-ov-submit">Show on 16:9</button>
+                  <button id="btn-ov-clear" type="button" class="btn btn-secondary">Hide</button>
+                  <button id="btn-ov-copy" type="button" class="btn btn-secondary btn-sm" title="Copy heading, message, and accent color to the other layout">Copy to 9:16</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="hud-panel panel" aria-labelledby="pip-h">
+              <div class="panel-head">
+                <h2 id="pip-h">Website Picture-in-Picture</h2>
+                <span id="pip-badge" class="state-pill is-stopped">OFF</span>
+              </div>
+              <form id="pip-form" class="form-stack">
+                <label class="check-label">
+                  <input id="pip-enabled" type="checkbox" />
+                  <span>Enable GPU-composited PiP window</span>
+                </label>
+                <label>
+                  <span>Website URL</span>
+                  <input id="pip-url" type="url" placeholder="https://radar.cloudflare.com/" />
+                </label>
+                <div class="corner-grid" role="group" aria-label="PiP snap corners">
+                  <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="top_left">Top Left</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="top_right">Top Right</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="bottom_left">Bottom Left</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="bottom_right">Bottom Right</button>
+                </div>
+                <input id="pip-position" type="hidden" value="top_right" />
+                <div class="field-row">
+                  <label class="w-xs">
+                    <span>Width</span>
+                    <input id="pip-w" type="number" min="320" max="1920" value="960" />
+                  </label>
+                  <label class="w-xs">
+                    <span>Height</span>
+                    <input id="pip-h-in" type="number" min="180" max="1080" value="540" />
+                  </label>
+                  <label class="w-xs">
+                    <span>X</span>
+                    <input id="pip-x" type="number" min="0" max="3840" value="2760" />
+                  </label>
+                  <label class="w-xs">
+                    <span>Y</span>
+                    <input id="pip-y" type="number" min="0" max="2160" value="120" />
+                  </label>
+                </div>
+                <label class="slider-field">
+                  <span>Opacity <strong id="pip-op-lbl" class="mono">100%</strong></span>
+                  <input id="pip-opacity" type="range" min="20" max="100" value="100" />
+                </label>
+                <div class="form-btns">
+                  <button type="submit" class="btn btn-primary">Apply PiP</button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE 3: MUSIC (/music - styled like livemap.kmcd.dev) -->
+      <section id="page-music" class="page" data-page="/music">
+        <div class="page-head">
+          <div>
+            <h1>Stream Soundtracks</h1>
+            <p class="page-sub">Live coordinator audio mixer with equal-power crossfading and real-time stream title updates.</p>
+          </div>
+          <div class="page-head-actions">
+            <span id="audio-track-count" class="mono-pill">0 tracks</span>
+          </div>
+        </div>
+
+        <div class="soundtrack-panel hud-panel">
+          <div class="audio-deck">
+            <div class="deck-top">
+              <div class="deck-transport">
+                <button id="aud-prev" type="button" class="deck-icon-btn" aria-label="Previous track" title="Previous">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="4" y="5" width="2.5" height="14" rx="1" />
+                    <polygon points="19 5 9 12 19 19 19 5" />
+                  </svg>
+                </button>
+                <button id="aud-toggle" type="button" class="deck-play-btn" aria-label="Play or pause">
+                  <svg id="aud-toggle-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="7 5 20 12 7 19 7 5" />
+                  </svg>
+                </button>
+                <button id="aud-next" type="button" class="deck-icon-btn" aria-label="Next track" title="Next">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="5 5 15 12 5 19 5 5" />
+                    <rect x="17.5" y="5" width="2.5" height="14" rx="1" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="deck-now-playing">
+                <div class="deck-title-row">
+                  <span id="aud-title" class="deck-track-title">No track loaded</span>
+                  <span id="aud-style-badge" class="track-badge is-house">Ready</span>
+                </div>
+                <div class="deck-meta-row">
+                  <span id="aud-meta" class="deck-track-meta mono">0:00 / 0:00</span>
+                  <span id="aud-next-up" class="deck-next-up mono"></span>
+                </div>
+              </div>
+
+              <canvas id="deck-visualizer" class="deck-visualizer" width="128" height="32" aria-hidden="true"></canvas>
+
+              <div class="deck-secondary-controls">
+                <button id="aud-shuffle" type="button" class="deck-toggle-btn" aria-pressed="false" aria-label="Shuffle playlist" title="Shuffle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="16 3 21 3 21 8" />
+                    <line x1="4" y1="20" x2="21" y2="3" />
+                    <polyline points="21 16 21 21 16 21" />
+                    <line x1="15" y1="15" x2="21" y2="21" />
+                    <line x1="4" y1="4" x2="9" y2="9" />
+                  </svg>
+                </button>
+                <div class="volume-control">
+                  <button id="aud-mute" type="button" class="deck-toggle-btn" aria-label="Mute audio" title="Mute">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                    </svg>
+                  </button>
+                  <input id="aud-vol" type="range" class="volume-slider" min="0" max="150" value="85" aria-label="Mixer volume" />
+                  <span id="aud-vol-lbl" class="mono vol-readout">85%</span>
+                </div>
+                <label class="fade-control mono">
+                  <span>Fade</span>
+                  <select id="aud-fade" aria-label="Crossfade duration">
+                    <option value="0">0s</option>
+                    <option value="1500">1.5s</option>
+                    <option value="2500">2.5s</option>
+                    <option value="3500" selected>3.5s</option>
+                    <option value="5000">5.0s</option>
+                    <option value="7000">7.0s</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="deck-scrub-row">
+              <span id="aud-cur-time" class="time-readout mono">0:00</span>
+              <div class="seek-track-ro" aria-hidden="true">
+                <div id="aud-progress-fill" class="seek-progress"></div>
+              </div>
+              <span id="aud-dur-time" class="time-readout mono">0:00</span>
+            </div>
+          </div>
+
+          <ol id="aud-playlist" class="tracklist" aria-label="Coordinator playlist"></ol>
+        </div>
+      </section>
+
+      <!-- PAGE 4: STREAMS, CREDENTIALS & DAILY POSTS (/streams) -->
+      <section id="page-streams" class="page" data-page="/streams">
+        <div class="page-head">
+          <div>
+            <h1>Streams &amp; Publishing</h1>
+            <p class="page-sub">Configure video capture input, RTMP outputs, platform titles, OAuth credentials, and automated daily recaps.</p>
+          </div>
+        </div>
+
+        <div class="settings-layout">
+          <aside class="settings-rail" aria-label="Stream settings sections">
+            <nav class="settings-nav" id="streams-subnav">
+              <button type="button" class="settings-nav-item" data-stab="input">
+                <span class="settings-nav-label">Video Input</span>
+                <span id="stab-input-pill" class="rail-pill mono">LIVE</span>
+              </button>
+              <button type="button" class="settings-nav-item is-active" data-stab="outputs">
+                <span class="settings-nav-label">Stream Outputs</span>
+                <span id="stab-outputs-count" class="rail-pill mono">0</span>
+              </button>
+              <button type="button" class="settings-nav-item" data-stab="metadata">
+                <span class="settings-nav-label">Titles</span>
+                <span id="stab-rules-count" class="rail-pill mono">OFF</span>
+              </button>
+              <button type="button" class="settings-nav-item" data-stab="accounts">
+                <span class="settings-nav-label">Accounts &amp; OAuth</span>
+                <span id="stab-auth-count" class="rail-pill mono">0/2</span>
+              </button>
+              <button type="button" class="settings-nav-item" data-stab="recaps">
+                <span class="settings-nav-label">Daily Recaps</span>
+                <span id="stab-recap-pill" class="rail-pill mono">OFF</span>
+              </button>
+            </nav>
+          </aside>
+
+          <div class="settings-content">
+            <!-- TAB 0: VIDEO INPUT -->
+            <div class="settings-pane" data-spane="input">
+              <section class="hud-panel settings-card" aria-labelledby="capture-src-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="capture-src-h">Video Capture Source</h2>
+                    <p class="settings-card-sub">Configure the video input feeding all stream outputs: live off-screen map capture via headless Chrome CDP or a synthetic test pattern.</p>
+                  </div>
+                </div>
+
+                <form id="capture-form" class="settings-form">
+                  <div class="form-grid cols-2">
+                    <label class="field">
+                      <span class="field-label">Capture Mode</span>
+                      <select id="cap-mode">
+                        <option value="browser">Live Map (Browser Capture)</option>
+                        <option value="fake">Test Pattern (Fake)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Capture Engine</span>
+                      <select id="cap-engine">
+                        <option value="auto">Auto (OS Default)</option>
+                        <option value="chrome-ffmpeg">Headless Chrome CDP &rarr; FFmpeg</option>
+                        <option value="gstreamer-wpe">GStreamer WPE (Linux)</option>
+                        <option value="macos-sck-vt">macOS Display Capture (AVFoundation)</option>
+                        <option value="fake">Fake Test Pattern</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="card-foot">
+                    <span class="card-foot-note">Restart any currently running outputs on Status for a capture source change to take effect.</span>
+                    <button type="submit" class="btn btn-primary">Save Capture Source</button>
+                  </div>
+                </form>
+              </section>
+            </div>
+
+            <!-- TAB 1: STREAM OUTPUTS -->
+            <div class="settings-pane is-active" data-spane="outputs">
+              <section class="hud-panel settings-card" aria-labelledby="cfg-outputs-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="cfg-outputs-h">Configured Stream Outputs</h2>
+                    <p class="settings-card-sub">Only outputs listed here appear on the Status page. Add multiple YouTube or Twitch destinations with independent keys.</p>
+                  </div>
+                  <button id="btn-toggle-add-output" type="button" class="btn btn-primary">+ Add Output</button>
+                </div>
+
+                <!-- Collapsible Add / Edit Output Drawer -->
+                <form id="add-output-form" class="inline-drawer" autocomplete="off" hidden>
+                  <div class="drawer-head">
+                    <span id="out-drawer-title" class="drawer-title">New Stream Output</span>
+                    <button id="btn-cancel-add-output" type="button" class="btn-ghost btn-sm">Cancel</button>
+                  </div>
+
+                  <div class="form-grid cols-2-1">
+                    <label class="field">
+                      <span class="field-label">Output Name</span>
+                      <input id="out-name" type="text" placeholder="YouTube 4K" required />
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Platform</span>
+                      <select id="out-kind">
+                        <option value="youtube">YouTube</option>
+                        <option value="twitch">Twitch</option>
+                        <option value="file">Local File</option>
+                        <option value="fake">Fake / Test Sink</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div class="form-grid cols-4" id="out-specs-grid">
+                    <label class="field">
+                      <span class="field-label">Layout Variant</span>
+                      <select id="out-variant">
+                        <option value="standard">Standard HUD</option>
+                        <option value="clean">Clean (No HUD)</option>
+                        <option value="vertical">Vertical (9:16)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Resolution</span>
+                      <select id="out-res">
+                        <option value="3840x2160">3840x2160 (4K)</option>
+                        <option value="1920x1080">1920x1080 (1080p)</option>
+                        <option value="1080x1920">1080x1920 (Vertical)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Frame Rate</span>
+                      <select id="out-fps">
+                        <option value="30">30 fps</option>
+                        <option value="60">60 fps</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Bitrate (kbps)</span>
+                      <input id="out-bitrate" type="number" min="1500" max="50000" value="18000" />
+                    </label>
+                  </div>
+
+                  <div class="form-grid cols-2" id="out-target-grid">
+                    <label class="field">
+                      <span id="out-target-label" class="field-label">RTMP Ingest URL</span>
+                      <input id="out-target" type="text" value="rtmps://a.rtmps.youtube.com/live2" />
+                    </label>
+                    <label class="field" id="out-visibility-wrap">
+                      <span class="field-label">Visibility</span>
+                      <select id="out-visibility">
+                        <option value="public">Public</option>
+                        <option value="unlisted">Unlisted</option>
+                        <option value="private">Private</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <label class="field" id="out-key-wrap">
+                    <span class="field-label">Stream Key <em class="field-note">optional with OAuth</em></span>
+                    <input id="out-key" type="password" placeholder="Leave blank to auto-manage via YouTube/Twitch OAuth" autocomplete="new-password" />
+                  </label>
+
+                  <div class="drawer-foot">
+                    <button id="out-submit-btn" type="submit" class="btn btn-primary">Create Output</button>
+                  </div>
+                </form>
+
+                <!-- Structured Outputs List -->
+                <ul id="configured-outputs-list" class="entity-list"></ul>
+              </section>
+            </div>
+
+            <!-- TAB 2: TITLES & DYNAMIC RULES -->
+            <div class="settings-pane" data-spane="metadata">
+              <section class="hud-panel settings-card" aria-labelledby="meta-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="meta-h">Platform Metadata</h2>
+                    <p class="settings-card-sub">Default titles, descriptions, and tags synced to YouTube and Twitch when no dynamic rule overrides them.</p>
+                  </div>
+                </div>
+
+                <form id="meta-form" class="settings-form">
+                  <div class="subsection">
+                    <div class="subsection-head">
+                      <span class="plat-tag is-youtube"><svg class="plat-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff3b4e" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8z"/><polygon fill="#ffffff" points="9.6 15.6 15.8 12 9.6 8.4 9.6 15.6"/></svg><span>YouTube</span></span>
+                      <span class="subsection-title">Channel Broadcast Defaults</span>
+                    </div>
+                    <label class="field">
+                      <span class="field-label">Stream Title</span>
+                      <input id="meta-yt-title" type="text" placeholder="LIVE Global Internet Routing &amp; BGP Monitor" />
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Description</span>
+                      <textarea id="meta-yt-desc" rows="3" placeholder="Live global BGP stream description..."></textarea>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Tags <em class="field-note">comma-separated</em></span>
+                      <input id="meta-yt-tags" type="text" placeholder="bgp, internet, cybersecurity, live map" />
+                    </label>
+                    <div class="switch-row">
+                      <div class="switch-copy">
+                        <span class="switch-title">Auto-like active YouTube stream</span>
+                        <span class="switch-desc">Ensure live broadcasts start with a like from the channel account.</span>
+                      </div>
+                      <label class="switch">
+                        <input id="meta-autolike" type="checkbox" checked />
+                        <span class="switch-track"></span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="subsection-divider"></div>
+
+                  <div class="subsection">
+                    <div class="subsection-head">
+                      <span class="plat-tag is-twitch"><svg class="plat-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#a970ff" d="M4.3 2 2 5.9v14.2h5.2V23l3.1-2.9h4.6L21 14V2H4.3zm14.7 11-3.1 3.1h-5l-2.7 2.5v-2.5H4.9V4.2h14.1V13z"/><rect fill="#a970ff" x="14.2" y="7" width="2" height="5.2"/><rect fill="#a970ff" x="9.6" y="7" width="2" height="5.2"/></svg><span>Twitch</span></span>
+                      <span class="subsection-title">Channel Broadcast Defaults</span>
+                    </div>
+                    <label class="field">
+                      <span class="field-label">Stream Title</span>
+                      <input id="meta-tw-title" type="text" placeholder="LIVE Global BGP &amp; Outage Monitor" />
+                    </label>
+                    <div class="form-grid cols-2">
+                      <label class="field">
+                        <span class="field-label">Category</span>
+                        <input id="meta-tw-cat" type="text" placeholder="Science &amp; Technology" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Tags <em class="field-note">comma-separated</em></span>
+                        <input id="meta-tw-tags" type="text" placeholder="Networking, BGP, LiveData" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="card-foot">
+                    <span class="card-foot-note">Syncs metadata and title rotation to connected platforms.</span>
+                    <button type="submit" class="btn btn-primary">Save &amp; Sync Platforms</button>
+                  </div>
+                </form>
+              </section>
+
+              <section class="hud-panel settings-card" aria-labelledby="rules-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="rules-h">Title Rotation</h2>
+                    <p class="settings-card-sub">Automatically cycle your stream title through this list on a fixed interval.</p>
+                  </div>
+                </div>
+
+                <div class="switch-row switch-row-accent">
+                  <div class="switch-copy">
+                    <span class="switch-title">Auto-rotate titles</span>
+                    <span class="switch-desc">Updates YouTube and Twitch titles automatically when enabled.</span>
+                  </div>
+                  <div class="rot-interval-inline">
+                    <label class="rot-every-label" for="rot-minutes">Every</label>
+                    <input id="rot-minutes" type="number" min="5" max="1440" value="60" class="rot-min-input" />
+                    <span class="rot-every-label">min</span>
+                    <label class="switch">
+                      <input id="rot-enabled" type="checkbox" />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="rot-add-row">
+                  <input id="rot-new-title" type="text" placeholder="Add a title to rotate through..." />
+                  <button id="btn-add-rot-title" type="button" class="btn btn-secondary">+ Add Title</button>
+                </div>
+
+                <ul id="rot-titles-list" class="entity-list"></ul>
+
+                <div class="card-foot">
+                  <span id="rules-dirty-note" class="card-foot-note">Changes apply when you click Save Rotation.</span>
+                  <button id="btn-save-rules" type="button" class="btn btn-primary">Save Rotation</button>
+                </div>
+              </section>
+            </div>
+
+            <!-- TAB 3: PLATFORM ACCOUNTS & OAUTH -->
+            <div class="settings-pane" data-spane="accounts">
+              <section class="hud-panel settings-card" aria-labelledby="network-host-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="network-host-h">Public Hostname</h2>
+                    <p class="settings-card-sub">Set the external hostname or URL used for OAuth callbacks and remote viewer links.</p>
+                  </div>
+                </div>
+                <form id="network-form" class="settings-form" autocomplete="off">
+                  <label class="field">
+                    <span class="field-label">Hostname or Public URL <em class="field-note">leave blank to auto-detect from browser host</em></span>
+                    <input id="net-hostname" type="text" placeholder="e.g. studio.kmcd.dev or http://ekans:50052" />
+                  </label>
+                  <div class="card-foot">
+                    <span id="net-origin-note" class="card-foot-note mono">Auto-detected from current browser host</span>
+                    <div class="inline-actions">
+                      <button id="btn-net-clear" type="button" class="btn btn-secondary btn-sm" hidden>Clear</button>
+                      <button type="submit" class="btn btn-primary btn-sm">Save Hostname</button>
+                    </div>
+                  </div>
+                </form>
+              </section>
+
+              <section class="hud-panel settings-card" aria-labelledby="keys-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="keys-h">Platform Accounts &amp; OAuth</h2>
+                    <p class="settings-card-sub">Connect YouTube and Twitch directly via OAuth 2.0. Channel IDs are auto-discovered and tokens refresh automatically in the background.</p>
+                  </div>
+                </div>
+
+                <!-- YouTube OAuth Section -->
+                <div class="oauth-account-block">
+                  <div class="oauth-account-head">
+                    <div class="oauth-account-title">
+                      <span class="plat-tag is-youtube"><svg class="plat-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff3b4e" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8z"/><polygon fill="#ffffff" points="9.6 15.6 15.8 12 9.6 8.4 9.6 15.6"/></svg><span>YouTube</span></span>
+                      <em id="k-yto-state" class="key-badge">NOT CONNECTED</em>
+                    </div>
+                    <div class="inline-actions">
+                      <button id="btn-yt-oauth" type="button" class="btn btn-primary btn-sm">Connect with Google</button>
+                      <button id="btn-yt-discover" type="button" class="btn btn-secondary btn-sm" hidden>Refresh Channel</button>
+                      <button id="btn-yt-disconnect" type="button" class="btn btn-danger btn-sm" hidden>Disconnect</button>
+                    </div>
+                  </div>
+
+                  <div id="yt-connected-bar" class="oauth-discovered" hidden>
+                    <span class="oauth-discovered-label">Channel</span>
+                    <strong id="yt-discovered-name" class="oauth-discovered-name">Discovering...</strong>
+                    <span id="yt-discovered-id" class="mono oauth-discovered-id"></span>
+                  </div>
+
+                  <details id="yt-oauth-setup" class="oauth-details">
+                    <summary class="oauth-summary">
+                      <span>Google OAuth App Setup</span>
+                      <em id="yt-app-state" class="key-badge">NOT CONFIGURED</em>
+                    </summary>
+                    <div class="oauth-details-body">
+                      <div class="oauth-redirect-row">
+                        <span class="field-label">Authorized Redirect URI <em class="field-note">add in Google Cloud Console</em></span>
+                        <div class="oauth-copy-box">
+                          <code id="yt-redirect-uri" class="mono"></code>
+                          <button type="button" class="btn btn-secondary btn-sm" data-copy-target="yt-redirect-uri">Copy</button>
+                        </div>
+                      </div>
+                      <form id="yt-app-form" class="settings-form" autocomplete="off">
+                        <div class="form-grid cols-2">
+                          <label class="field">
+                            <span class="field-label">Google OAuth Client ID</span>
+                            <input id="k-yt-cid" type="text" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off" />
+                          </label>
+                          <label class="field">
+                            <span class="field-label">Google OAuth Client Secret <em class="field-note">write-only</em></span>
+                            <input id="k-yt-csec" type="password" placeholder="GOCSPX-..." autocomplete="new-password" />
+                          </label>
+                        </div>
+                        <div class="drawer-foot">
+                          <button type="submit" class="btn btn-secondary btn-sm">Save Google App Credentials</button>
+                        </div>
+                      </form>
+                    </div>
+                  </details>
+
+                  <details class="oauth-details">
+                    <summary class="oauth-summary">
+                      <span>Manual Token Entry (Advanced)</span>
+                    </summary>
+                    <div class="oauth-details-body">
+                      <form id="yt-manual-form" class="settings-form" autocomplete="off">
+                        <label class="field">
+                          <span class="field-label">YouTube OAuth Access Token <em class="field-note">channel ID auto-discovered on save</em></span>
+                          <input id="k-yto" type="password" placeholder="Paste OAuth access token..." autocomplete="new-password" />
+                        </label>
+                        <div class="drawer-foot">
+                          <button type="submit" class="btn btn-secondary btn-sm">Save Token &amp; Discover Channel</button>
+                        </div>
+                      </form>
+                    </div>
+                  </details>
+                </div>
+
+                <div class="subsection-divider"></div>
+
+                <!-- Twitch OAuth Section -->
+                <div class="oauth-account-block">
+                  <div class="oauth-account-head">
+                    <div class="oauth-account-title">
+                      <span class="plat-tag is-twitch"><svg class="plat-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#a970ff" d="M4.3 2 2 5.9v14.2h5.2V23l3.1-2.9h4.6L21 14V2H4.3zm14.7 11-3.1 3.1h-5l-2.7 2.5v-2.5H4.9V4.2h14.1V13z"/><rect fill="#a970ff" x="14.2" y="7" width="2" height="5.2"/><rect fill="#a970ff" x="9.6" y="7" width="2" height="5.2"/></svg><span>Twitch</span></span>
+                      <em id="k-two-state" class="key-badge">NOT CONNECTED</em>
+                    </div>
+                    <div class="inline-actions">
+                      <button id="btn-tw-oauth" type="button" class="btn btn-primary btn-sm">Connect with Twitch</button>
+                      <button id="btn-tw-discover" type="button" class="btn btn-secondary btn-sm" hidden>Refresh Channel</button>
+                      <button id="btn-tw-disconnect" type="button" class="btn btn-danger btn-sm" hidden>Disconnect</button>
+                    </div>
+                  </div>
+
+                  <div id="tw-connected-bar" class="oauth-discovered" hidden>
+                    <span class="oauth-discovered-label">Channel</span>
+                    <strong id="tw-discovered-name" class="oauth-discovered-name">Discovering...</strong>
+                  </div>
+
+                  <details id="tw-oauth-setup" class="oauth-details">
+                    <summary class="oauth-summary">
+                      <span>Twitch OAuth App Setup</span>
+                      <em id="tw-app-state" class="key-badge">NOT CONFIGURED</em>
+                    </summary>
+                    <div class="oauth-details-body">
+                      <div class="oauth-redirect-row">
+                        <span class="field-label">OAuth Redirect URL <em class="field-note">add in Twitch Developer Console</em></span>
+                        <div class="oauth-copy-box">
+                          <code id="tw-redirect-uri" class="mono"></code>
+                          <button type="button" class="btn btn-secondary btn-sm" data-copy-target="tw-redirect-uri">Copy</button>
+                        </div>
+                      </div>
+                      <form id="tw-app-form" class="settings-form" autocomplete="off">
+                        <div class="form-grid cols-2">
+                          <label class="field">
+                            <span class="field-label">Twitch Client ID</span>
+                            <input id="k-tw-cid" type="text" placeholder="Helix application client ID" autocomplete="off" />
+                          </label>
+                          <label class="field">
+                            <span class="field-label">Twitch Client Secret <em class="field-note">write-only</em></span>
+                            <input id="k-tw-csec" type="password" placeholder="Twitch app client secret" autocomplete="new-password" />
+                          </label>
+                        </div>
+                        <div class="drawer-foot">
+                          <button type="submit" class="btn btn-secondary btn-sm">Save Twitch App Credentials</button>
+                        </div>
+                      </form>
+                    </div>
+                  </details>
+
+                  <details class="oauth-details">
+                    <summary class="oauth-summary">
+                      <span>Manual Token Entry (Advanced)</span>
+                    </summary>
+                    <div class="oauth-details-body">
+                      <form id="tw-manual-form" class="settings-form" autocomplete="off">
+                        <div class="form-grid cols-2">
+                          <label class="field">
+                            <span class="field-label">Twitch OAuth Token</span>
+                            <input id="k-two" type="password" placeholder="Paste OAuth access token..." autocomplete="new-password" />
+                          </label>
+                          <label class="field">
+                            <span class="field-label">Twitch Channel <em class="field-note">auto-discovered if Client ID set</em></span>
+                            <input id="k-tw-chan" type="text" placeholder="channel_name" />
+                          </label>
+                        </div>
+                        <div class="drawer-foot">
+                          <button type="submit" class="btn btn-secondary btn-sm">Save Token &amp; Discover Channel</button>
+                        </div>
+                      </form>
+                    </div>
+                  </details>
+                </div>
+
+                <div class="card-foot">
+                  <span class="card-foot-note">RTMP stream keys are managed per output under Stream Outputs. You can also supply Client ID/Secret via env vars (YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET).</span>
+                </div>
+              </section>
+            </div>
+
+            <!-- TAB 4: DAILY RECAPS & VIDEO UPLOAD -->
+            <div class="settings-pane" data-spane="recaps">
+              <section class="hud-panel settings-card" aria-labelledby="digest-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="digest-h">Daily Recap Publishing</h2>
+                    <p class="settings-card-sub">Deduplicated 24-hour BGP, outage, and CVE recap sent to YouTube Posts/Live Chat, Twitch Announcements, or a webhook.</p>
+                  </div>
+                </div>
+
+                <form id="schedule-form" class="settings-form">
+                  <div class="switch-row switch-row-accent">
+                    <div class="switch-copy">
+                      <span class="switch-title">Enable live daily recap publishing</span>
+                      <span class="switch-desc">Turn off to keep recaps strictly local-only for manual previewing and copying.</span>
+                    </div>
+                    <label class="switch">
+                      <input id="sch-enabled" type="checkbox" />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+
+                  <div id="sch-controls" class="settings-form">
+                    <div class="switch-row">
+                      <div class="switch-copy">
+                        <span class="switch-title">Auto-publish daily</span>
+                        <span class="switch-desc">Automatically send the recap once per UTC day at the hour configured below.</span>
+                      </div>
+                      <label class="switch">
+                        <input id="sch-auto" type="checkbox" />
+                        <span class="switch-track"></span>
+                      </label>
+                    </div>
+
+                    <div class="field">
+                      <span class="field-label">Target Destinations</span>
+                      <div class="target-toggle-row">
+                        <label class="check-pill">
+                          <input id="sch-yt" type="checkbox" checked />
+                          <span>YouTube (Posts API / Live Chat)</span>
+                        </label>
+                        <label class="check-pill">
+                          <input id="sch-tw" type="checkbox" checked />
+                          <span>Twitch (Helix Announcement)</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="form-grid cols-hour-webhook">
+                      <label class="field">
+                        <span class="field-label">Publish Hour (UTC)</span>
+                        <input id="sch-hour" type="number" min="0" max="23" value="23" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Optional Webhook URL <em class="field-note">Discord, Slack, or custom</em></span>
+                        <input id="sch-webhook" type="url" placeholder="https://discord.com/api/webhooks/..." />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="card-foot">
+                    <span class="card-foot-note">Draft preview stays available even when live publishing is disabled.</span>
+                    <button type="submit" class="btn btn-primary">Save Publishing Settings</button>
+                  </div>
+                </form>
+              </section>
+
+              <section class="hud-panel settings-card" aria-labelledby="draft-h">
+                <div class="settings-card-head">
+                  <div>
+                    <h2 id="draft-h">Draft Preview &amp; Manual Send</h2>
+                    <p class="settings-card-sub">Inspect today's generated recap before copying or sending live.</p>
+                  </div>
+                  <div class="inline-actions">
+                    <button id="btn-gen-digest" type="button" class="btn btn-secondary">Preview Draft</button>
+                    <button id="btn-copy-yt" type="button" class="btn btn-secondary">Copy YouTube</button>
+                    <button id="btn-copy-tw" type="button" class="btn btn-secondary">Copy Twitch</button>
+                    <button id="btn-pub-digest" type="button" class="btn btn-primary">Publish Now</button>
+                  </div>
+                </div>
+                <div id="digest-outcome" class="outcome-banner mono" hidden></div>
+                <pre id="digest-preview" class="digest-box">Click "Preview Draft" to generate today's deduplicated BGP, outage, and CVE recap.</pre>
+              </section>
+
+              <section class="hud-panel settings-card" aria-labelledby="timelapse-h">
+                <div class="settings-card-head">
+                  <div>
+                    <div class="tl-head-row">
+                      <h2 id="timelapse-h">24-Hour Heatmap Timelapse Video</h2>
+                      <span id="tl-state-pill" class="key-badge">IDLE</span>
+                    </div>
+                    <p class="settings-card-sub">Render an animated 1080p MP4 timelapse from collector history with soundtrack audio, download it, or schedule daily YouTube uploads.</p>
+                  </div>
+                  <div class="inline-actions">
+                    <button id="btn-upload-dry" type="button" class="btn btn-secondary">Render Test MP4</button>
+                    <button id="btn-upload-live" type="button" class="btn btn-amber">Render &amp; Upload Video</button>
+                  </div>
+                </div>
+
+                <div id="tl-status-box" class="tl-status-box" hidden>
+                  <div class="tl-status-top">
+                    <span id="tl-status-msg" class="mono"></span>
+                    <span id="tl-progress-pct" class="mono"></span>
+                  </div>
+                  <div id="tl-progress-track" class="tl-progress-track" hidden>
+                    <div id="tl-progress-fill" class="tl-progress-fill"></div>
+                  </div>
+                  <div id="tl-artifact-row" class="tl-artifact-row" hidden>
+                    <span id="tl-artifact-meta" class="mono"></span>
+                    <div class="inline-actions">
+                      <a id="tl-preview-link" href="/api/timelapse/latest.mp4?inline=1" target="_blank" rel="noopener" class="btn btn-sm btn-secondary">Play MP4</a>
+                      <a id="tl-download-link" href="/api/timelapse/latest.mp4" download class="btn btn-sm btn-primary">Download MP4</a>
+                      <a id="tl-youtube-link" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-amber" hidden>Watch on YouTube &rarr;</a>
+                    </div>
+                  </div>
+                  <div id="tl-error-msg" class="output-err mono" hidden></div>
+                </div>
+
+                <form id="timelapse-schedule-form" class="settings-form">
+                  <div class="switch-row">
+                    <div class="switch-copy">
+                      <span class="switch-title">Scheduled daily timelapse</span>
+                      <span class="switch-desc">Automatically render a heatmap timelapse MP4 once per UTC day at the hour below.</span>
+                    </div>
+                    <label class="switch">
+                      <input id="tl-enabled" type="checkbox" />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+
+                  <div id="tl-sched-controls" class="settings-form">
+                    <div class="switch-row">
+                      <div class="switch-copy">
+                        <span class="switch-title">Auto-upload scheduled video to YouTube</span>
+                        <span class="switch-desc">When off, the daily MP4 is still rendered and saved locally for download.</span>
+                      </div>
+                      <label class="switch">
+                        <input id="tl-auto-upload" type="checkbox" />
+                        <span class="switch-track"></span>
+                      </label>
+                    </div>
+
+                    <div class="form-grid cols-4">
+                      <label class="field">
+                        <span class="field-label">Run Hour (UTC)</span>
+                        <input id="tl-hour" type="number" min="0" max="23" value="0" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">History Window (h)</span>
+                        <input id="tl-hours" type="number" min="1" max="72" value="24" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Video Length (s)</span>
+                        <select id="tl-dur">
+                          <option value="30">30 seconds</option>
+                          <option value="45" selected>45 seconds</option>
+                          <option value="60">60 seconds</option>
+                          <option value="90">90 seconds</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span class="field-label">YouTube Privacy</span>
+                        <select id="tl-privacy">
+                          <option value="unlisted">Unlisted</option>
+                          <option value="public">Public</option>
+                          <option value="private">Private</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="card-foot">
+                    <span class="card-foot-note">Manual "Render Test MP4" always saves locally without uploading to YouTube.</span>
+                    <button type="submit" class="btn btn-primary">Save Timelapse Schedule</button>
+                  </div>
+                </form>
+              </section>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE 5: UNIFIED CHAT (/chat) -->
+      <section id="page-chat" class="page" data-page="/chat">
+        <div class="page-head">
+          <div>
+            <h1>Unified Live Chat</h1>
+            <p class="page-sub">Receive-only stream of YouTube Live Chat, Twitch IRC, and automated outage/CVE alerts.</p>
+          </div>
+          <div class="page-head-actions">
+            <div class="filter-pills" id="chat-filters">
+              <button type="button" class="chip-btn is-active" data-chat-plat="">All</button>
+              <button type="button" class="chip-btn" data-chat-plat="youtube">YouTube</button>
+              <button type="button" class="chip-btn" data-chat-plat="twitch">Twitch</button>
+              <button type="button" class="chip-btn" data-chat-plat="system">Bot &amp; Alerts</button>
+            </div>
+            <input id="chat-search" type="text" class="search-input" placeholder="Filter messages..." />
+          </div>
+        </div>
+
+        <section class="hud-panel chat-full-panel">
+          <ul id="chat-feed" class="chat-feed-full"></ul>
+        </section>
+      </section>
+
+      <!-- PAGE 6: PERSISTENT EVENT LOG (/logs) -->
+      <section id="page-logs" class="page" data-page="/logs">
+        <div class="page-head">
+          <div>
+            <h1>Persistent Event Log</h1>
+            <p class="page-sub">SQLite audit trail of stream state transitions, operator actions, browser switchovers, audio, and recaps.</p>
+          </div>
+          <div class="page-head-actions">
+            <div class="filter-pills" id="log-filters">
+              <button type="button" class="chip-btn is-active" data-log-cat="">All</button>
+              <button type="button" class="chip-btn" data-log-cat="stream">Stream</button>
+              <button type="button" class="chip-btn" data-log-cat="human">Human</button>
+              <button type="button" class="chip-btn" data-log-cat="browser">Browser</button>
+              <button type="button" class="chip-btn" data-log-cat="audio">Audio</button>
+              <button type="button" class="chip-btn" data-log-cat="digest">Recap</button>
+              <button type="button" class="chip-btn" data-log-cat="upload">Upload</button>
+            </div>
+            <input id="log-search" type="text" class="search-input" placeholder="Search log..." />
+          </div>
+        </div>
+
+        <section class="hud-panel log-full-panel">
+          <table class="log-table">
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Level</th>
+                <th>Category</th>
+                <th>Actor</th>
+                <th>Message &amp; Details</th>
+              </tr>
+            </thead>
+            <tbody id="event-log-body"></tbody>
+          </table>
+        </section>
+      </section>
+    </main>
+
+    <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

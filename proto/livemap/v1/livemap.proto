@@ -106,6 +106,29 @@ message GetSummaryResponse {
     uint32 flapping_min_count = 40;
     // The same ASN must also reach this count in the last 30 minutes, including the last five.
     uint32 flapping_half_hour_min_count = 41;
+    // Periodic metric snapshots (oldest first) for lower-third trend graphs.
+    repeated MetricHistoryPoint metric_history = 42;
+}
+
+message MetricHistoryPoint {
+    int64 timestamp = 1; // Unix seconds
+    uint32 ipv4_prefixes = 2;
+    uint32 ipv6_prefixes = 3;
+    uint64 rpki_valid_ipv4 = 4;
+    uint64 rpki_invalid_ipv4 = 5;
+    uint64 rpki_not_found_ipv4 = 6;
+    uint64 rpki_valid_ipv6 = 7;
+    uint64 rpki_invalid_ipv6 = 8;
+    uint64 rpki_not_found_ipv6 = 9;
+    float global_volatility_pct = 10;
+    string worst_country_code = 11;
+    float worst_country_pct = 12;
+    string best_country_code = 13;
+    float best_country_pct = 14;
+    uint32 mitigation_prefixes = 15;
+    uint32 mitigation_asns = 16;
+    uint32 flapping_asns = 17;
+    uint32 flapping_cycles_5m = 18;
 }
 
 message SourceStats {
@@ -411,6 +434,8 @@ message KnownExploitedVulnerability {
     string name = 2;
     string date_added = 3; // CISA KEV catalog date (YYYY-MM-DD).
     optional float cvss_score = 4; // NVD base score, absent when unscored.
+    string vendor_project = 5;
+    string product = 6;
 }
 
 message VulnerabilityWeek {

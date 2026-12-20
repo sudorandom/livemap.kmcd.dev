@@ -8,6 +8,7 @@ const strands = [
   { color: '#6edbff', end: 65 },
   { color: '#dc92ff', end: 76 },
 ];
+const fiberRay = 'M248 53 L320 53';
 const ray = 'M382 53 L402 40 442 66 482 40 522 66 562 40 602 66 642 40 682 66 717 43.25';
 
 export function BackboneDiagram() {
@@ -71,11 +72,23 @@ export function BackboneDiagram() {
         <path key={color} d={`M248 ${47 + 3 * i} C278 ${47 + 3 * i} 287 ${end} 320 ${end}`}
           stroke={color} strokeWidth="2" strokeLinecap="round" fill="none" />
       ))}
+      <g fill="none" strokeLinecap="round">
+        <path d={fiberRay} stroke="#ffb24c" opacity=".24" strokeWidth="5" />
+        <path
+          d={fiberRay}
+          pathLength="100"
+          className="backbone-pulse-fiber"
+          stroke="#fff9db"
+          strokeWidth="3.2"
+          strokeDasharray="24 120"
+        />
+      </g>
 
       {/* Magnify one strand. The ray meets each boundary at the same angle. */}
       <path d="M325 48L382 31V75L325 58Z" fill="#5fd4ff" opacity=".06" />
       <path d="M325 48L382 31M325 58L382 75" stroke="#82b6d6" strokeDasharray="3 3" />
       <circle cx="320" cy="53" r="7" stroke="#a9d8fa" fill="none" />
+      <circle cx="320" cy="53" r="5" className="backbone-pulse-reticle" fill="#ffdf94" opacity="0" />
       <circle cx="320" cy="53" r="2.5" fill="#ffcc78" />
       <rect x="382" y="31" width="320" height="44" fill="#382862" stroke="#b096ff" />
       <rect x="382" y="40" width="320" height="26" fill={`url(#${id}-glass)`} stroke="#64ddff" />
@@ -88,7 +101,7 @@ export function BackboneDiagram() {
       <g fill="none" strokeLinejoin="round" strokeLinecap="round">
         <path d={ray} stroke="#ffb24c" opacity=".18" strokeWidth="6" />
         <path d={ray} stroke="#ffbf63" strokeWidth="2" markerEnd={`url(#${id}-arrow)`} />
-        <path d={ray} pathLength="100" className="backbone-pulse" stroke="#fff9db" strokeWidth="3.5" strokeDasharray="4 96" />
+        <path d={ray} pathLength="100" className="backbone-pulse" stroke="#fff9db" strokeWidth="3.5" strokeDasharray="5 120" />
       </g>
 
       <g fontSize="12" fontWeight="600" letterSpacing=".4" textAnchor="middle">

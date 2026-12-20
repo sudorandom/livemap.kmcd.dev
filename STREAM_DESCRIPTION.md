@@ -10,7 +10,7 @@ Incoming updates get classified in real time by routing behavior, color, and sha
 
 - Red: Critical events. Potential BGP hijacks (starburst), route leaks (diamond), bogons, and sustained prefix outages (expanding rings).
 - Orange: Link flaps. Routes bouncing up and down from bad configs or flaky links, which forces routers everywhere to recalculate.
-- Purple: Path hunting and DDoS mitigation. Routers testing alternate paths while the routing table settles (rings), or traffic getting steered through DDoS scrubbing centers (triangles).
+- Purple: Path hunting and DDoS mitigation. Routers testing alternate paths while the routing table settles (rings), or traffic getting steered through DDoS scrubbing centers and blackhole routes (shields).
 - Blue: Routine routing table updates and background chatter.
 
 MAP LAYERS & LIVE ALERTS
@@ -22,13 +22,15 @@ The base map draws global elevation, ocean depth, over 600 submarine fiber cable
 ROTATING PANELS & MAP LENSES
 The bottom deck cycles through live views of the routing table. Every few minutes, the map switches into a country or backbone lens to match the panel on screen:
 
-- BGP State Breakdown: Live message rates, ASNs, and IPv4/IPv6 counts by category.
-- Active Disruptions & BGP Alerts: Ongoing Cloudflare Radar outages and live BGP warnings.
-- Flappiest Networks: The networks and prefixes bouncing the hardest right now.
-- Regional Volatility: Country map showing where routing churn is spiking.
-- RPKI Route Security: Country map of cryptographic route validation, plus live IPv4 and IPv6 bars (Green = Valid, Red = Invalid, Grey = Unsigned). BGP still runs mostly on trust, so RPKI lets routers check whether a network is actually allowed to announce an IP block.
-- IPv6 Adoption: Country map of IPv6 prefix share across the global routing table.
-- Internet Backbone: Highlights submarine cables, major regional peering hubs (IXPs), and Tier-1 transit carriers.
+- BGP State Breakdown: Live message rates, ASNs, IPv4/IPv6 counts by category, and live feed throughput.
+- Active Disruptions & BGP Alerts: Ongoing Cloudflare Radar outages and live BGP warnings on the map.
+- Flappiest Networks: The networks and prefixes bouncing the hardest right now, plus 24-hour flap churn.
+- DDoS Mitigation: Active BGP blackhole requests (65535:666 and provider :666 tags), target scope, and 24-hour mitigation trends.
+- Exploited CVEs: Recent additions to the CISA Known Exploited Vulnerabilities catalog scored by NVD CVSS alongside a 12-month weekly chart.
+- Regional Volatility: Country map showing where routing churn is spiking, with 24-hour best/worst regions and trendline.
+- RPKI Route Security: Country map of cryptographic route validation, live IPv4 and IPv6 meters (Green = Valid, Red = Invalid, Grey = Unsigned), and 24-hour validation trends.
+- IPv6 Adoption: Country map of IPv6 prefix share across the global routing table and 24-hour share trend.
+- Internet Backbone: Subsea cable cutaway, regional peering hubs (IXPs), Tier-1 transit carriers, and global backbone totals.
 
 WHY DOES THE WHOLE MAP FLASH PURPLE?
 Occasionally a huge wave of purple pulses rolls across the whole map at once. Usually that means a major transit link or backbone router just went down. Thousands of networks lose their normal route at the same moment, so routers all over the world try backup paths until the table settles down again.
@@ -48,6 +50,6 @@ RouteViews: https://www.routeviews.org/
 Cloudflare Radar: https://radar.cloudflare.com/
 
 MUSIC
-The background music is procedural ambient, lo-fi, dark synth, and house synthesized with Csound 7. All of the Csound scripts are in the music/ folder on GitHub.
+The background music is procedural ambient, chill beats, lo-fi, smooth jazz, deep house, and dark synth synthesized with Csound 7. Stream or download every track at https://livemap.kmcd.dev/#soundtracks, or inspect the Csound scripts in the music/ folder on GitHub.
 
 #BGP #Internet #Networking #Visualization #Cybersecurity #DataViz #4K #LiveStream #RPKI #IPv6

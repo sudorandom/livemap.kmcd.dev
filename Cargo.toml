@@ -11,6 +11,14 @@ path = "src/main.rs"
 name = "bgp-indexer"
 path = "src/indexer/main.rs"
 
+[[bin]]
+name = "livemap-coordinator"
+path = "src/coordinator/main.rs"
+
+[[bin]]
+name = "livemap-streamer"
+path = "src/streamer/main.rs"
+
 [dependencies]
 axum = { version = "0.8", features = ["http2"] }
 bgpkit-commons = { version = "0.10.2", features = ["asinfo", "rpki", "bogons", "as2rel", "mrt_collectors"] }
@@ -29,7 +37,7 @@ maxminddb = "0.27.3"
 parking_lot = "0.12.3"
 r2d2 = "0.8.10"
 r2d2_sqlite = "0.32.0"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rdkafka = { version = "0.39.0", features = ["cmake-build"] }
 rusqlite = { version = "0.38.0", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive", "rc"] }
@@ -38,6 +46,7 @@ sled = "0.34.7"
 tokio = { version = "1.50.0", features = ["full"] }
 tokio-stream = { version = "0.1.18", features = ["sync"] }
 tokio-tungstenite = { version = "0.26.0", features = ["rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tower-http = { version = "0.6", features = ["cors"] }
 http = "1.0"
 futures-util = "0.3.31"

@@ -41,6 +41,8 @@ CHORD_INTERVALS = {
     "add9": [0, 7, 12, 14, 16],
     "sus2": [0, 7, 12, 14, 19],
     "7": [0, 7, 10, 12, 16],
+    "9": [0, 7, 10, 14, 16],
+    "13": [0, 10, 14, 16, 21],
     "7sus4": [0, 7, 10, 12, 17],
     "7b13": [0, 7, 10, 13, 16],
     "m7b5": [0, 6, 10, 14, 15],
@@ -178,6 +180,41 @@ STYLE_DEFAULTS = {
         rev_dec=0.89, rev_damp=4200, del_fb=0.52, sc_pad=0.34, sc_bass=0.24,
         tape_wow=0.20, tape_dust=0.0, tilt=-0.6, lp=14800,
     ),
+    "chill_beats": dict(
+        genre="Chill Beats / Space Hop", kit=2, drum_mode=5,
+        pad_cut=760, pad_form=0.34, arp_cut=460, arp_res=0.32,
+        bass_cut=175, bass_env=520, bass_res=0.26, lead_cut=1640,
+        rev_dec=0.86, rev_damp=4200, del_fb=0.48, sc_pad=0.34, sc_bass=0.24,
+        tape_wow=0.42, tape_dust=0.0028, tilt=-0.7, lp=14800,
+    ),
+    "lofi_girl": dict(
+        genre="Lo-Fi Study Beats", kit=2, drum_mode=5,
+        pad_cut=580, pad_form=0.20, arp_cut=340, arp_res=0.24,
+        bass_cut=150, bass_env=320, bass_res=0.18, lead_cut=1340,
+        rev_dec=0.82, rev_damp=3200, del_fb=0.40, sc_pad=0.24, sc_bass=0.16,
+        tape_wow=1.45, tape_dust=0.0095, tilt=-1.9, lp=11600,
+    ),
+    "lofi_boy": dict(
+        genre="Nocturnal Lo-Fi", kit=3, drum_mode=6,
+        pad_cut=540, pad_form=0.16, arp_cut=310, arp_res=0.30,
+        bass_cut=148, bass_env=390, bass_res=0.22, lead_cut=1380,
+        rev_dec=0.87, rev_damp=3400, del_fb=0.46, sc_pad=0.28, sc_bass=0.20,
+        tape_wow=1.18, tape_dust=0.0072, tilt=-1.5, lp=12200,
+    ),
+    "smooth_jazz": dict(
+        genre="Smooth Jazz / Fusion", kit=3, drum_mode=6,
+        pad_cut=820, pad_form=0.42, arp_cut=480, arp_res=0.22,
+        bass_cut=190, bass_env=620, bass_res=0.20, lead_cut=1780,
+        rev_dec=0.84, rev_damp=4800, del_fb=0.38, sc_pad=0.18, sc_bass=0.12,
+        tape_wow=0.18, tape_dust=0.0012, tilt=-0.35, lp=15800,
+    ),
+    "hacker": dict(
+        genre="Cyberpunk / Dark Electro", kit=1, drum_mode=10,
+        pad_cut=620, pad_form=0.12, arp_cut=420, arp_res=0.58,
+        bass_cut=195, bass_env=1680, bass_res=0.52, lead_cut=1920,
+        rev_dec=0.84, rev_damp=4900, del_fb=0.46, sc_pad=0.44, sc_bass=0.32,
+        tape_wow=0.08, tape_dust=0.0, tilt=-0.25, lp=16200,
+    ),
 }
 
 BASS_PRESETS = {
@@ -212,6 +249,18 @@ BASS_PRESETS = {
     "deep_stealth": (
         "0 0 13.5 0.90 0.25",
         "0 0 9.5 0.88 0.20  10 1 5.5 0.82 0.50",
+    ),
+    "space_hop": (
+        "0 0 4.2 0.88 0.12  6 7 2.4 0.74 0.18  10 0 3.8 0.82 0.10  14 10 1.8 0.72 0.22",
+        "0 0 4.2 0.88 0.12  6 12 2.2 0.76 0.22  10 7 3.6 0.80 0.14  14 5 1.8 0.74 0.18",
+    ),
+    "walking_jazz": (
+        "0 0 3.4 0.84 0.08  4 4 3.2 0.76 0.10  8 7 3.4 0.80 0.12  12 11 3.2 0.74 0.15",
+        "0 0 3.4 0.84 0.08  4 7 3.2 0.78 0.10  8 9 3.4 0.80 0.12  12 5 3.2 0.76 0.14",
+    ),
+    "hacker_drive": (
+        "0 0 0.85 0.92 0.30  2 0 0.8 0.78 0.10  3 12 1.1 0.88 0.72  6 7 1.0 0.86 0.55  8 0 0.9 0.90 0.25  10 10 1.2 0.88 0.78  12 0 0.85 0.80 0.15  14 7 1.1 0.86 0.65",
+        "0 0 0.85 0.92 0.30  2 0 0.8 0.78 0.10  4 12 1.0 0.88 0.75  6 10 1.1 0.84 0.58  8 0 0.9 0.90 0.25  10 7 1.2 0.88 0.72  12 12 0.9 0.84 0.60  14 10 1.1 0.86 0.68",
     ),
 }
 
@@ -829,6 +878,406 @@ def signature_specs() -> list[dict]:
                 dict(name="act3_settle", bars=24, prog="C,A,A", drone=0.86, drums="tension", bass=0.84, pad=0.78, arp=0.78, keys="apiano", cutoff=(0.88, 0.48)),
                 dict(name="act3_quiet", bars=16, prog="A", drone=0.90, drums="clock", arp=0.42, strings="bstr", cutoff=(0.46, 0.26)),
                 dict(name="resolve", bars=6, resolve=True),
+            ],
+        ),
+
+        # 11. Orbital Station Bump (Toonami Bumps - Chill Beats)
+        dict(
+            slug="Orbital_Station_Bump", title="Orbital Station Bump", style="chill_beats",
+            bpm=94, key="Fm", swing=0.22, bars_per_chord=1, bass_preset="space_hop",
+            arp_cell="0 2 3 4 2 1 3 4", arp_stride=2,
+            progs=dict(
+                A=["Fm9", "Bbm9", "DbMaj9", "C7sus4"],
+                B=["DbMaj9", "Cm7", "Bbm9", "C7b13"],
+                C=["AbMaj9", "Fm9", "DbMaj9", "Eb6/9"],
+                End=["Bbm9", "Fm9"],
+            ),
+            motifs=dict(
+                lead=notes_from_sym([
+                    (0, 2, 4, "C5", 0.70), (0, 8, 4, "Eb5", 0.68), (0, 12, 4, "F5", 0.72),
+                    (1, 2, 6, "G5", 0.74), (1, 10, 6, "F5", 0.66),
+                    (2, 0, 4, "Eb5", 0.68), (2, 6, 4, "C5", 0.64), (2, 12, 4, "Bb4", 0.64),
+                    (3, 2, 10, "C5", 0.66),
+                    (4, 2, 4, "F5", 0.72), (4, 8, 4, "G5", 0.74), (4, 12, 4, "Ab5", 0.76),
+                    (5, 2, 6, "G5", 0.70), (5, 10, 6, "Eb5", 0.66),
+                    (6, 0, 6, "F5", 0.70), (6, 8, 6, "C5", 0.64),
+                    (7, 0, 10, "Ab4", 0.62),
+                ]),
+                glass=("GlassPluck", notes_from_sym([
+                    (0, 0, 10, "Ab5", 0.62), (1, 4, 10, "F5", 0.60), (2, 0, 10, "Eb5", 0.64), (3, 4, 10, "C5", 0.58),
+                    (4, 0, 10, "Bb5", 0.64), (5, 4, 10, "Ab5", 0.62), (6, 0, 10, "F5", 0.62), (7, 4, 12, "Eb5", 0.58),
+                ])),
+            ),
+            sections=[
+                dict(name="dock_intro", bars=8, prog="A", pad=0.42, rhodes=0.68, keys="glass", cutoff=(0.56, 0.86)),
+                dict(name="bump_a", bars=16, prog="A", pad=0.52, rhodes=0.74, bass=0.92, drums="lofi_swing", cutoff=(0.86, 0.98)),
+                dict(name="bump_theme", bars=16, prog="A", pad=0.56, rhodes=0.72, bass=0.94, arp=0.56, drums="lofi_swing", lead="lead", cutoff=(0.94, 1.06)),
+                dict(name="transmit_b", bars=16, prog="B", pad=0.60, rhodes=0.76, bass=0.90, arp=0.62, drums="downtempo", keys="glass", cutoff=(0.90, 1.04)),
+                dict(name="zero_g_break", bars=8, prog="C", pad=0.64, rhodes=0.78, keys="glass", cutoff=(0.74, 0.94)),
+                dict(name="orbit_c", bars=16, prog="C", pad=0.58, rhodes=0.74, bass=0.94, arp=0.58, drums="lofi_swing", lead="lead", cutoff=(0.94, 1.06)),
+                dict(name="outro", bars=12, prog="A", pad=0.50, rhodes=0.68, bass=0.72, drums="lofi_swing", drum_vel=1, cutoff=(0.88, 0.54)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 12. Absolution Drift (Toonami Bumps - Chill Beats)
+        dict(
+            slug="Absolution_Drift", title="Absolution Drift", style="chill_beats",
+            bpm=98, key="Dm", swing=0.18, bars_per_chord=1, bass_preset="space_hop",
+            arp_cell="0 1 3 4 2 3 1 4", arp_stride=2,
+            progs=dict(
+                A=["Dm9", "Gm9", "BbMaj9", "A7sus4"],
+                B=["BbMaj9", "Am7", "Gm9", "A7b13"],
+                C=["FMaj9", "Dm9", "Gm9", "C9"],
+                End=["Gm9", "Dm9"],
+            ),
+            motifs=dict(
+                lead=notes_from_sym([
+                    (0, 0, 5, "A4", 0.70), (0, 6, 4, "C5", 0.68), (0, 12, 4, "D5", 0.72),
+                    (1, 2, 6, "F5", 0.74), (1, 10, 6, "E5", 0.68),
+                    (2, 0, 6, "D5", 0.70), (2, 8, 6, "C5", 0.66),
+                    (3, 0, 12, "A4", 0.64),
+                    (4, 0, 4, "D5", 0.72), (4, 6, 4, "E5", 0.70), (4, 12, 4, "F5", 0.74),
+                    (5, 2, 6, "G5", 0.74), (5, 10, 6, "F5", 0.68),
+                    (6, 0, 6, "E5", 0.68), (6, 8, 6, "C5", 0.64),
+                    (7, 0, 12, "D5", 0.66),
+                ]),
+                glass=("GlassPluck", notes_from_sym([
+                    (0, 0, 10, "F5", 0.62), (1, 6, 10, "D5", 0.60), (2, 0, 10, "C5", 0.62), (3, 6, 10, "A4", 0.58),
+                    (4, 0, 10, "G5", 0.64), (5, 6, 10, "F5", 0.62), (6, 0, 10, "E5", 0.60), (7, 6, 12, "D5", 0.58),
+                ])),
+            ),
+            sections=[
+                dict(name="signal_open", bars=8, prog="A", pad=0.44, rhodes=0.66, arp=0.42, cutoff=(0.54, 0.84)),
+                dict(name="drift_a", bars=16, prog="A", pad=0.54, rhodes=0.72, bass=0.92, drums="downtempo", cutoff=(0.86, 0.98)),
+                dict(name="drift_lead", bars=16, prog="A", pad=0.58, rhodes=0.72, bass=0.95, arp=0.60, drums="lofi_swing", lead="lead", cutoff=(0.94, 1.06)),
+                dict(name="deck_b", bars=16, prog="B", pad=0.60, rhodes=0.76, bass=0.90, arp=0.58, drums="lofi_swing", keys="glass", cutoff=(0.90, 1.04)),
+                dict(name="nebula_break", bars=8, prog="C", pad=0.66, rhodes=0.78, keys="glass", cutoff=(0.76, 0.92)),
+                dict(name="return_c", bars=16, prog="C", pad=0.60, rhodes=0.74, bass=0.94, arp=0.62, drums="lofi_swing", lead="lead", cutoff=(0.94, 1.08)),
+                dict(name="fade_out", bars=12, prog="A", pad=0.48, rhodes=0.68, bass=0.70, drums="downtempo", drum_vel=1, cutoff=(0.88, 0.52)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 13. Rain on the Fiber Glass (Lo-Fi Girl)
+        dict(
+            slug="Rain_on_the_Fiber_Glass", title="Rain on the Fiber Glass", style="lofi_girl",
+            bpm=78, key="F", swing=0.28, bars_per_chord=1, bass_preset="mellow_sub",
+            arp_cell="0 1 2 3 4 2 1 3", arp_stride=2,
+            progs=dict(
+                A=["FMaj9", "Dm9", "Gm9", "C13"],
+                B=["BbMaj9", "Am7", "Gm9", "C9"],
+                C=["Dm9", "BbMaj9", "FMaj9", "C7sus4"],
+                End=["Gm9", "FMaj9"],
+            ),
+            motifs=dict(
+                rhodes=("Rhodes", notes_from_sym([
+                    (0, 2, 6, "A4", 0.66), (0, 10, 6, "C5", 0.64),
+                    (1, 2, 6, "D5", 0.68), (1, 10, 6, "C5", 0.62),
+                    (2, 2, 6, "Bb4", 0.66), (2, 10, 6, "A4", 0.62),
+                    (3, 2, 10, "G4", 0.60),
+                    (4, 2, 6, "C5", 0.68), (4, 10, 6, "D5", 0.66),
+                    (5, 2, 6, "E5", 0.70), (5, 10, 6, "D5", 0.64),
+                    (6, 2, 6, "C5", 0.66), (6, 10, 6, "A4", 0.62),
+                    (7, 2, 10, "F4", 0.60),
+                ])),
+                glass=("GlassPluck", notes_from_sym([
+                    (0, 0, 10, "C5", 0.56), (1, 4, 10, "A4", 0.54), (2, 0, 10, "G4", 0.56), (3, 4, 10, "E4", 0.52),
+                    (4, 0, 10, "D5", 0.58), (5, 4, 10, "C5", 0.56), (6, 0, 10, "A4", 0.54), (7, 4, 12, "F4", 0.52),
+                ])),
+            ),
+            sections=[
+                dict(name="window_intro", bars=8, prog="A", pad=0.36, rhodes=0.72, cutoff=(0.64, 0.86)),
+                dict(name="study_a", bars=12, prog="A", pad=0.46, rhodes=0.78, bass=0.88, drums="lofi_swing", cutoff=(0.86, 0.96)),
+                dict(name="study_melody", bars=16, prog="A", pad=0.48, rhodes=0.76, bass=0.90, drums="lofi_swing", keys="rhodes", cutoff=(0.92, 1.00)),
+                dict(name="rain_b", bars=12, prog="B", pad=0.52, rhodes=0.78, bass=0.88, arp=0.42, drums="lofi_swing", drum_vel=1, keys="glass", cutoff=(0.88, 0.98)),
+                dict(name="warm_break", bars=8, prog="C", pad=0.56, rhodes=0.80, keys="glass", cutoff=(0.76, 0.92)),
+                dict(name="study_return", bars=16, prog="C", pad=0.50, rhodes=0.76, bass=0.90, arp=0.44, drums="lofi_swing", keys="rhodes", cutoff=(0.92, 1.00)),
+                dict(name="settle", bars=8, prog="A", pad=0.42, rhodes=0.72, bass=0.68, drums="lofi_swing", drum_vel=1, cutoff=(0.84, 0.52)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 14. Window Seat Telemetry (Lo-Fi Girl)
+        dict(
+            slug="Window_Seat_Telemetry", title="Window Seat Telemetry", style="lofi_girl",
+            bpm=82, key="Eb", swing=0.26, bars_per_chord=1, bass_preset="mellow_sub",
+            arp_cell="0 2 1 3 4 2 3 1", arp_stride=2,
+            progs=dict(
+                A=["EbMaj9", "Cm9", "AbMaj9", "Bb6/9"],
+                B=["AbMaj9", "Gm7", "Fm9", "Bb13"],
+                C=["Cm9", "AbMaj9", "EbMaj9", "Bb7sus4"],
+                End=["AbMaj9", "EbMaj9"],
+            ),
+            motifs=dict(
+                lead=notes_from_sym([
+                    (0, 2, 5, "G4", 0.64), (0, 8, 5, "Bb4", 0.66),
+                    (1, 2, 6, "C5", 0.68), (1, 10, 6, "Bb4", 0.62),
+                    (2, 2, 6, "Ab4", 0.64), (2, 10, 6, "G4", 0.60),
+                    (3, 2, 10, "F4", 0.60),
+                    (4, 2, 5, "Bb4", 0.68), (4, 8, 5, "C5", 0.68),
+                    (5, 2, 6, "D5", 0.70), (5, 10, 6, "C5", 0.64),
+                    (6, 2, 6, "Bb4", 0.66), (6, 10, 6, "G4", 0.62),
+                    (7, 2, 10, "Eb4", 0.58),
+                ]),
+                glass=("GlassPluck", notes_from_sym([
+                    (0, 0, 10, "Bb4", 0.56), (1, 4, 10, "G4", 0.54), (2, 0, 10, "F4", 0.56), (3, 4, 10, "D4", 0.52),
+                    (4, 0, 10, "C5", 0.58), (5, 4, 10, "Bb4", 0.56), (6, 0, 10, "G4", 0.54), (7, 4, 12, "Eb4", 0.52),
+                ])),
+            ),
+            sections=[
+                dict(name="intro", bars=8, prog="A", pad=0.38, rhodes=0.72, cutoff=(0.66, 0.86)),
+                dict(name="groove_a", bars=12, prog="A", pad=0.48, rhodes=0.76, bass=0.88, drums="lofi_swing", cutoff=(0.86, 0.96)),
+                dict(name="theme_a", bars=16, prog="A", pad=0.50, rhodes=0.76, bass=0.90, arp=0.44, drums="lofi_swing", lead="lead", cutoff=(0.92, 1.00)),
+                dict(name="bridge_b", bars=12, prog="B", pad=0.54, rhodes=0.78, bass=0.86, arp=0.48, drums="lofi_swing", drum_vel=1, cutoff=(0.88, 0.98)),
+                dict(name="spotlight", bars=8, prog="C", pad=0.58, rhodes=0.80, keys="glass", cutoff=(0.76, 0.94)),
+                dict(name="movement_c", bars=16, prog="C", pad=0.52, rhodes=0.76, bass=0.90, arp=0.46, drums="lofi_swing", lead="lead", cutoff=(0.92, 1.00)),
+                dict(name="outro", bars=8, prog="A", pad=0.44, rhodes=0.72, bass=0.66, drums="lofi_swing", drum_vel=1, cutoff=(0.84, 0.54)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 15. Neon Terminal 3AM (Lo-Fi Boy)
+        dict(
+            slug="Neon_Terminal_3AM", title="Neon Terminal 3AM", style="lofi_boy",
+            bpm=84, key="Cm", swing=0.20, bars_per_chord=1, bass_preset="warm_down",
+            arp_cell="0 1 3 2 4 3 1 0", arp_stride=2,
+            progs=dict(
+                A=["Cm9", "AbMaj9", "Fm11", "G7sus4"],
+                B=["Fm11", "EbMaj9", "Dm7b5", "G7b13"],
+                C=["AbMaj9", "Bb6/9", "Cm9", "EbMaj9"],
+                End=["Fm9", "Cm9"],
+            ),
+            motifs=dict(
+                glass=("GlassPluck", notes_from_sym([
+                    (0, 0, 8, "G5", 0.62), (0, 8, 8, "Eb5", 0.58),
+                    (1, 0, 8, "F5", 0.60), (1, 8, 8, "C5", 0.56),
+                    (2, 0, 8, "Eb5", 0.60), (2, 8, 8, "Bb4", 0.56),
+                    (3, 0, 12, "D5", 0.58),
+                    (4, 0, 8, "Ab5", 0.64), (4, 8, 8, "G5", 0.60),
+                    (5, 0, 8, "F5", 0.60), (5, 8, 8, "Eb5", 0.58),
+                    (6, 0, 8, "D5", 0.58), (6, 8, 8, "C5", 0.56),
+                    (7, 0, 12, "G4", 0.54),
+                ])),
+                lead=notes_from_sym([
+                    (0, 4, 6, "G4", 0.64), (0, 12, 4, "Bb4", 0.62),
+                    (1, 0, 8, "C5", 0.68), (1, 10, 6, "Bb4", 0.62),
+                    (2, 0, 8, "Ab4", 0.66), (2, 10, 6, "G4", 0.62),
+                    (3, 2, 10, "F4", 0.60),
+                    (4, 4, 6, "C5", 0.68), (4, 12, 4, "D5", 0.66),
+                    (5, 0, 8, "Eb5", 0.70), (5, 10, 6, "D5", 0.64),
+                    (6, 0, 8, "C5", 0.66), (6, 10, 6, "Bb4", 0.62),
+                    (7, 2, 10, "G4", 0.60),
+                ]),
+            ),
+            sections=[
+                dict(name="midnight_in", bars=8, prog="A", pad=0.44, rhodes=0.66, keys="glass", cutoff=(0.56, 0.84)),
+                dict(name="nocturne_a", bars=12, prog="A", pad=0.54, rhodes=0.72, bass=0.92, drums="downtempo", cutoff=(0.84, 0.96)),
+                dict(name="terminal_lead", bars=16, prog="A", pad=0.56, rhodes=0.72, bass=0.94, arp=0.52, drums="downtempo", lead="lead", cutoff=(0.90, 1.02)),
+                dict(name="drift_b", bars=12, prog="B", pad=0.60, rhodes=0.74, bass=0.90, arp=0.56, drums="lofi_swing", drum_vel=1, keys="glass", cutoff=(0.86, 0.98)),
+                dict(name="static_break", bars=8, prog="C", pad=0.64, rhodes=0.76, keys="glass", cutoff=(0.72, 0.90)),
+                dict(name="night_c", bars=16, prog="C", pad=0.58, rhodes=0.72, bass=0.94, arp=0.54, drums="downtempo", lead="lead", cutoff=(0.90, 1.02)),
+                dict(name="cool_down", bars=8, prog="A", pad=0.48, rhodes=0.68, bass=0.70, drums="downtempo", drum_vel=1, cutoff=(0.82, 0.50)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 16. Subway Packet Drift (Lo-Fi Boy)
+        dict(
+            slug="Subway_Packet_Drift", title="Subway Packet Drift", style="lofi_boy",
+            bpm=80, key="Bm", swing=0.22, bars_per_chord=1, bass_preset="warm_down",
+            arp_cell="0 2 3 1 4 2 1 3", arp_stride=2,
+            progs=dict(
+                A=["Bm9", "GMaj9", "Em11", "F#7sus4"],
+                B=["Em11", "DMaj9", "C#m7b5", "F#7b13"],
+                C=["GMaj9", "A6/9", "Bm9", "DMaj9"],
+                End=["Em9", "Bm9"],
+            ),
+            motifs=dict(
+                rhodes=("Rhodes", notes_from_sym([
+                    (0, 2, 6, "F#4", 0.66), (0, 10, 6, "A4", 0.64),
+                    (1, 2, 6, "B4", 0.68), (1, 10, 6, "A4", 0.62),
+                    (2, 2, 6, "G4", 0.64), (2, 10, 6, "F#4", 0.62),
+                    (3, 2, 10, "E4", 0.60),
+                    (4, 2, 6, "B4", 0.68), (4, 10, 6, "C#5", 0.66),
+                    (5, 2, 6, "D5", 0.70), (5, 10, 6, "C#5", 0.64),
+                    (6, 2, 6, "B4", 0.66), (6, 10, 6, "A4", 0.62),
+                    (7, 2, 10, "F#4", 0.60),
+                ])),
+                glass=("GlassPluck", notes_from_sym([
+                    (0, 0, 10, "F#5", 0.58), (1, 4, 10, "D5", 0.56), (2, 0, 10, "B4", 0.58), (3, 4, 10, "A4", 0.54),
+                    (4, 0, 10, "G5", 0.60), (5, 4, 10, "F#5", 0.58), (6, 0, 10, "D5", 0.56), (7, 4, 12, "B4", 0.54),
+                ])),
+            ),
+            sections=[
+                dict(name="platform_in", bars=8, prog="A", pad=0.46, rhodes=0.68, cutoff=(0.58, 0.84)),
+                dict(name="tunnel_a", bars=12, prog="A", pad=0.54, rhodes=0.72, bass=0.90, drums="downtempo", cutoff=(0.84, 0.96)),
+                dict(name="drift_melody", bars=16, prog="A", pad=0.56, rhodes=0.72, bass=0.92, arp=0.48, drums="downtempo", keys="rhodes", cutoff=(0.90, 1.00)),
+                dict(name="station_b", bars=12, prog="B", pad=0.60, rhodes=0.74, bass=0.88, arp=0.54, drums="lofi_swing", drum_vel=1, keys="glass", cutoff=(0.86, 0.98)),
+                dict(name="rain_break", bars=8, prog="C", pad=0.64, rhodes=0.76, keys="glass", cutoff=(0.74, 0.90)),
+                dict(name="last_train_c", bars=16, prog="C", pad=0.56, rhodes=0.72, bass=0.92, arp=0.50, drums="downtempo", keys="rhodes", cutoff=(0.90, 1.02)),
+                dict(name="outro", bars=8, prog="A", pad=0.48, rhodes=0.68, bass=0.68, drums="downtempo", drum_vel=1, cutoff=(0.82, 0.50)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 17. Velvet Peering Lounge (Smooth Jazz)
+        dict(
+            slug="Velvet_Peering_Lounge", title="Velvet Peering Lounge", style="smooth_jazz",
+            bpm=96, key="Bb", swing=0.20, bars_per_chord=1, bass_preset="walking_jazz",
+            arp_cell="0 2 4 3 1 2 4 3", arp_stride=2,
+            progs=dict(
+                A=["BbMaj9", "Gm9", "Cm9", "F13"],
+                B=["EbMaj9", "Dm7", "Cm9", "F9"],
+                C=["Gm9", "EbMaj9", "Cm11", "F7sus4"],
+                End=["Cm9", "BbMaj9"],
+            ),
+            motifs=dict(
+                lead=notes_from_sym([
+                    (0, 2, 5, "D5", 0.72), (0, 8, 4, "F5", 0.74), (0, 12, 4, "G5", 0.70),
+                    (1, 0, 8, "A5", 0.76), (1, 10, 6, "G5", 0.70),
+                    (2, 0, 6, "F5", 0.72), (2, 8, 6, "D5", 0.68),
+                    (3, 0, 10, "C5", 0.66),
+                    (4, 2, 5, "G5", 0.74), (4, 8, 4, "A5", 0.76), (4, 12, 4, "Bb5", 0.78),
+                    (5, 0, 8, "A5", 0.74), (5, 10, 6, "F5", 0.70),
+                    (6, 0, 6, "G5", 0.72), (6, 8, 6, "D5", 0.68),
+                    (7, 0, 12, "C5", 0.64),
+                ]),
+                rhodes=("Rhodes", notes_from_sym([
+                    (0, 0, 6, "A4", 0.68), (0, 8, 6, "C5", 0.70),
+                    (1, 0, 8, "D5", 0.72), (1, 10, 6, "C5", 0.66),
+                    (2, 0, 8, "Bb4", 0.68), (2, 10, 6, "A4", 0.64),
+                    (3, 0, 10, "G4", 0.62),
+                    (4, 0, 6, "C5", 0.70), (4, 8, 6, "D5", 0.72),
+                    (5, 0, 8, "F5", 0.74), (5, 10, 6, "D5", 0.68),
+                    (6, 0, 8, "C5", 0.70), (6, 10, 6, "A4", 0.66),
+                    (7, 0, 12, "Bb4", 0.64),
+                ])),
+            ),
+            sections=[
+                dict(name="lounge_in", bars=8, prog="A", pad=0.40, rhodes=0.76, cutoff=(0.68, 0.88)),
+                dict(name="groove_a", bars=16, prog="A", pad=0.48, rhodes=0.80, bass=0.90, drums="downtempo", cutoff=(0.88, 0.98)),
+                dict(name="melody_a", bars=16, prog="A", pad=0.50, rhodes=0.76, bass=0.92, drums="downtempo", lead="lead", cutoff=(0.94, 1.04)),
+                dict(name="bridge_b", bars=16, prog="B", pad=0.54, rhodes=0.80, bass=0.90, arp=0.44, drums="lofi_swing", drum_vel=1, keys="rhodes", cutoff=(0.90, 1.02)),
+                dict(name="piano_solo", bars=8, prog="C", pad=0.56, rhodes=0.82, bass=0.82, keys="rhodes", cutoff=(0.84, 0.98)),
+                dict(name="reprise_c", bars=16, prog="C", pad=0.52, rhodes=0.78, bass=0.92, arp=0.46, drums="downtempo", lead="lead", cutoff=(0.94, 1.04)),
+                dict(name="nightcap", bars=12, prog="A", pad=0.46, rhodes=0.74, bass=0.72, drums="downtempo", drum_vel=1, cutoff=(0.88, 0.56)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 18. Coastline Fiber Breeze (Smooth Jazz)
+        dict(
+            slug="Coastline_Fiber_Breeze", title="Coastline Fiber Breeze", style="smooth_jazz",
+            bpm=92, key="D", swing=0.18, bars_per_chord=1, bass_preset="walking_jazz",
+            arp_cell="0 1 3 4 2 3 4 1", arp_stride=2,
+            progs=dict(
+                A=["DMaj9", "Bm9", "Em9", "A13"],
+                B=["GMaj9", "F#m7", "Em9", "A9"],
+                C=["Bm9", "GMaj9", "Em11", "A7sus4"],
+                End=["Em9", "DMaj9"],
+            ),
+            motifs=dict(
+                lead=notes_from_sym([
+                    (0, 2, 5, "F#5", 0.72), (0, 8, 4, "A5", 0.74), (0, 12, 4, "B5", 0.72),
+                    (1, 0, 8, "C#6", 0.74), (1, 10, 6, "B5", 0.70),
+                    (2, 0, 6, "A5", 0.72), (2, 8, 6, "F#5", 0.68),
+                    (3, 0, 10, "E5", 0.66),
+                    (4, 2, 5, "A5", 0.74), (4, 8, 4, "B5", 0.76), (4, 12, 4, "D6", 0.76),
+                    (5, 0, 8, "C#6", 0.72), (5, 10, 6, "A5", 0.68),
+                    (6, 0, 6, "B5", 0.70), (6, 8, 6, "F#5", 0.66),
+                    (7, 0, 12, "D5", 0.64),
+                ]),
+                glass=("GlassPluck", notes_from_sym([
+                    (0, 0, 10, "A5", 0.58), (1, 4, 10, "F#5", 0.56), (2, 0, 10, "E5", 0.58), (3, 4, 10, "C#5", 0.54),
+                    (4, 0, 10, "B5", 0.60), (5, 4, 10, "A5", 0.58), (6, 0, 10, "F#5", 0.56), (7, 4, 12, "D5", 0.54),
+                ])),
+            ),
+            sections=[
+                dict(name="breeze_in", bars=8, prog="A", pad=0.42, rhodes=0.76, keys="glass", cutoff=(0.68, 0.88)),
+                dict(name="coast_a", bars=16, prog="A", pad=0.48, rhodes=0.80, bass=0.90, drums="downtempo", cutoff=(0.88, 0.98)),
+                dict(name="sunset_lead", bars=16, prog="A", pad=0.52, rhodes=0.76, bass=0.92, drums="downtempo", lead="lead", cutoff=(0.94, 1.04)),
+                dict(name="harbor_b", bars=16, prog="B", pad=0.54, rhodes=0.80, bass=0.88, arp=0.44, drums="lofi_swing", drum_vel=1, keys="glass", cutoff=(0.90, 1.02)),
+                dict(name="interlude", bars=8, prog="C", pad=0.58, rhodes=0.82, bass=0.80, keys="glass", cutoff=(0.82, 0.96)),
+                dict(name="horizon_c", bars=16, prog="C", pad=0.52, rhodes=0.78, bass=0.92, arp=0.46, drums="downtempo", lead="lead", cutoff=(0.94, 1.04)),
+                dict(name="fade_out", bars=12, prog="A", pad=0.46, rhodes=0.74, bass=0.70, drums="downtempo", drum_vel=1, cutoff=(0.86, 0.54)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 19. Rootkit Handshake (Hacker)
+        dict(
+            slug="Rootkit_Handshake", title="Rootkit Handshake", style="hacker",
+            bpm=126, key="Cm", swing=0.02, bars_per_chord=2, bass_preset="hacker_drive",
+            arp_cell="0 1 2 4 3 1 2 0", arp_stride=1,
+            progs=dict(
+                A=["Cm", "AbMaj7", "Fm9", "G7"],
+                B=["Cm", "EbMaj7", "Fm9", "G7b13"],
+                C=["AbMaj7", "Fm9", "Dm7b5", "G7"],
+                End=["Cm9"],
+            ),
+            motifs=dict(
+                lead=notes_from_sym([
+                    (0, 0, 3, "C5", 0.78), (0, 6, 3, "Eb5", 0.76), (0, 12, 4, "G5", 0.80),
+                    (1, 2, 4, "F5", 0.76), (1, 8, 6, "Eb5", 0.74),
+                    (2, 0, 3, "D5", 0.76), (2, 6, 3, "C5", 0.74), (2, 12, 4, "Bb4", 0.72),
+                    (3, 0, 10, "G4", 0.74),
+                    (4, 0, 3, "C5", 0.80), (4, 6, 3, "G5", 0.82), (4, 12, 4, "Ab5", 0.84),
+                    (5, 2, 4, "G5", 0.78), (5, 8, 6, "F5", 0.76),
+                    (6, 0, 4, "Eb5", 0.76), (6, 8, 4, "D5", 0.74),
+                    (7, 0, 12, "C5", 0.78),
+                ]),
+                strings=notes_from_sym([
+                    (0, 0, 30, "G5", 0.62), (2, 0, 30, "Ab5", 0.66), (4, 0, 30, "F5", 0.64), (6, 0, 30, "G5", 0.68),
+                ]),
+            ),
+            sections=[
+                dict(name="probe", bars=8, prog="A", drone=0.84, arp=0.72, drums="clock", cutoff=(0.36, 0.74), riser=4),
+                dict(name="handshake_a", bars=16, prog="A", drone=0.76, bass=0.96, arp=0.92, drums="tension", cutoff=(0.74, 1.02), impact=True),
+                dict(name="escalate_a", bars=24, prog="A,B,A", pad=0.68, bass=1.00, arp=1.02, drums="chase", lead="lead", cutoff=(0.98, 1.18), impact=True),
+                dict(name="pivot_break", bars=8, prog="C", drone=0.88, pad=0.72, arp=0.58, strings="strings", cutoff=(0.44, 0.92), riser=4),
+                dict(name="payload_c", bars=24, prog="C,B,A", pad=0.76, bass=1.00, arp=1.06, drums="chase", lead="lead", strings="strings", cutoff=(1.04, 1.24), impact=True, down=True),
+                dict(name="exfil_hold", bars=16, prog="A", drone=0.74, bass=0.92, arp=0.88, drums="tension", cutoff=(0.92, 0.56)),
+                dict(name="clean_exit", bars=8, prog="A", drone=0.80, arp=0.46, drums="clock", cutoff=(0.54, 0.28)),
+                dict(name="resolve", bars=4, resolve=True),
+            ],
+        ),
+
+        # 20. Kernel Panic Sequence (Hacker)
+        dict(
+            slug="Kernel_Panic_Sequence", title="Kernel Panic Sequence", style="hacker",
+            bpm=122, key="F#m", swing=0.02, bars_per_chord=2, bass_preset="hacker_drive",
+            arp_cell="0 2 1 4 2 3 0 1", arp_stride=1,
+            progs=dict(
+                A=["F#m", "DMaj7", "Bm9", "C#7"],
+                B=["F#m", "AMaj7", "Bm9", "C#7b13"],
+                C=["DMaj7", "Bm9", "G#m7b5", "C#7"],
+                End=["F#m9"],
+            ),
+            motifs=dict(
+                lead=notes_from_sym([
+                    (0, 0, 3, "F#5", 0.78), (0, 6, 3, "A5", 0.80), (0, 12, 4, "C#6", 0.82),
+                    (1, 2, 4, "B5", 0.78), (1, 8, 6, "A5", 0.74),
+                    (2, 0, 3, "G#5", 0.76), (2, 6, 3, "F#5", 0.74), (2, 12, 4, "E5", 0.72),
+                    (3, 0, 10, "C#5", 0.74),
+                    (4, 0, 3, "F#5", 0.80), (4, 6, 3, "B5", 0.82), (4, 12, 4, "C#6", 0.84),
+                    (5, 2, 4, "D6", 0.82), (5, 8, 6, "C#6", 0.78),
+                    (6, 0, 4, "B5", 0.76), (6, 8, 4, "G#5", 0.74),
+                    (7, 0, 12, "F#5", 0.78),
+                ]),
+                strings=notes_from_sym([
+                    (0, 0, 30, "C#6", 0.62), (2, 0, 30, "D6", 0.66), (4, 0, 30, "B5", 0.64), (6, 0, 30, "C#6", 0.68),
+                ]),
+            ),
+            sections=[
+                dict(name="boot_fault", bars=8, prog="A", drone=0.86, arp=0.70, drums="clock", cutoff=(0.34, 0.72), riser=4),
+                dict(name="trace_a", bars=16, prog="A", drone=0.78, bass=0.96, arp=0.94, drums="tension", cutoff=(0.72, 1.00), impact=True),
+                dict(name="overflow_a", bars=24, prog="A,B,A", pad=0.70, bass=1.00, arp=1.04, drums="chase", lead="lead", cutoff=(0.98, 1.18), impact=True),
+                dict(name="halt_break", bars=8, prog="C", drone=0.90, pad=0.74, arp=0.56, strings="strings", cutoff=(0.42, 0.90), riser=4),
+                dict(name="panic_c", bars=24, prog="C,B,A", pad=0.78, bass=1.00, arp=1.06, drums="chase", lead="lead", strings="strings", cutoff=(1.04, 1.24), impact=True, down=True),
+                dict(name="recover", bars=16, prog="A", drone=0.76, bass=0.90, arp=0.86, drums="tension", cutoff=(0.90, 0.54)),
+                dict(name="quiet_down", bars=8, prog="A", drone=0.82, arp=0.44, drums="clock", cutoff=(0.52, 0.26)),
+                dict(name="resolve", bars=4, resolve=True),
             ],
         ),
     ]

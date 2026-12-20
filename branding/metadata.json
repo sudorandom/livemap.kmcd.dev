@@ -1,0 +1,50 @@
+{
+  "youtube": {
+    "channel_name": "Live Internet Map (livemap.kmcd.dev)",
+    "category_id": "28",
+    "category_name": "Science & Technology",
+    "default_title": "Live 4K Global Internet Map | Real-Time BGP Routing, Outages & DDoS Signals",
+    "tags": [
+      "BGP",
+      "internet map",
+      "live internet map",
+      "networking",
+      "cybersecurity",
+      "data visualization",
+      "4K livestream",
+      "RPKI",
+      "IPv6",
+      "submarine cables",
+      "DDoS mitigation",
+      "internet outages",
+      "Cloudflare Radar",
+      "RIPE RIS",
+      "RouteViews",
+      "ambient synth",
+      "lo-fi radio"
+    ],
+    "banner_path": "branding/youtube-banner.png",
+    "avatar_path": "branding/channel-avatar.png",
+    "offline_path": "branding/offline-screen.png"
+  },
+  "twitch": {
+    "category": "Science & Technology",
+    "default_title": "24/7 Live Global Internet Map | Real-Time BGP Routing, Outages & Procedural Synth",
+    "bio": "24/7 live map of global BGP routing updates from RIPE RIS Live and RouteViews. Tracks outages, route leaks, link flaps, DDoS blackholing, RPKI security, and CISA exploited CVEs over a WebGL2 world map with original Csound 7 music.",
+    "tags": [
+      "BGP",
+      "Networking",
+      "Cybersecurity",
+      "DataViz",
+      "OpenSource",
+      "Rust",
+      "WebGL",
+      "LoFi",
+      "Synth",
+      "24x7"
+    ],
+    "banner_path": "branding/twitch-banner.png",
+    "avatar_path": "branding/channel-avatar.png",
+    "offline_path": "branding/offline-screen.png"
+  }
+}

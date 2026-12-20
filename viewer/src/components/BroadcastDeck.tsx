@@ -17,6 +17,7 @@ import { VulnerabilityTrend } from './VulnerabilityTrend';
 import { VulnerabilityPanel } from './VulnerabilityPanel';
 import { BackboneDiagram } from './BackboneDiagram';
 import { MitigationPanel } from './MitigationPanel';
+import { MetricTrendChart } from './MetricTrendChart';
 
 interface BroadcastDeckProps {
   telemetry: TelemetrySnapshot;
@@ -24,6 +25,8 @@ interface BroadcastDeckProps {
   resumeSignal?: number;
   activeMapLens?: MapLens;
   onActiveSlideChange?: (slide: SlideId) => void;
+  controlledSlide?: SlideId | null;
+  autoCyclePaused?: boolean;
 }
 
 export type { SlideId } from '../engine/slideRotation';
@@ -119,60 +122,12 @@ const SLIDE_META: Record<
   },
 };
 
-const DEFAULT_BGP_SOURCES = ['RIS Live', 'RouteViews'];
-
-const SOURCE_COLORS: Record<string, string> = {
-  'RIS Live': '#5fd4ff',
-  RouteViews: '#38e8b0',
-};
-
 const LEFT_STATE_TYPES = new Set<Classification>([
   Classification.HIJACK,
   Classification.ROUTE_LEAK,
   Classification.OUTAGE,
   Classification.FLAP,
 ]);
-
-function colorForSource(source: string, index: number): string {
-  if (SOURCE_COLORS[source]) return SOURCE_COLORS[source];
-  return index % 2 === 0 ? '#5fd4ff' : '#38e8b0';
-}
-
-function getCloudflareStatus(telemetry: TelemetrySnapshot): {
-  label: string;
-  dot: string;
-  text: string;
-  active: boolean;
-} {
-  const {
-    connectionState,
-    cloudflareConfigured,
-    cloudflareUpdatedAt,
-    cloudflareLastErrorAt,
-    cloudflareRpcError,
-  } = telemetry;
-
-  if (connectionState === 'reconnecting' || cloudflareRpcError) {
-    return { label: 'ERR', dot: '#ff475c', text: '#ff8295', active: true };
-  }
-  if (connectionState === 'connecting') {
-    return { label: 'SYNC', dot: '#5fd4ff', text: '#b3ebff', active: true };
-  }
-  if (!cloudflareConfigured) {
-    return { label: 'OFF', dot: '#6b7f96', text: '#8ea8c4', active: false };
-  }
-  if (cloudflareLastErrorAt > cloudflareUpdatedAt) {
-    return { label: 'ERR', dot: '#ff475c', text: '#ff8295', active: true };
-  }
-  if (cloudflareUpdatedAt <= 0) {
-    return { label: 'SYNC', dot: '#ffa033', text: '#ffd08f', active: true };
-  }
-  const ageSec = Math.floor(Date.now() / 1000) - cloudflareUpdatedAt;
-  if (ageSec > 900) {
-    return { label: 'STALE', dot: '#ffa033', text: '#ffd08f', active: true };
-  }
-  return { label: 'OK', dot: '#00f5a0', text: '#59ffc4', active: true };
-}
 
 function formatElapsed(isoDate: string, nowMs: number): string {
   const start = Date.parse(isoDate);
@@ -201,7 +156,7 @@ function formatDurationSinceUnix(unixSec: bigint, nowMs: number): string {
   return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`;
 }
 
-function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
+function StreamStatsBlock({ telemetry }: { telemetry: TelemetrySnapshot }) {
   const {
     connectionState,
     messagesPerSecond,
@@ -209,27 +164,17 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
     ipv4PrefixCount,
     ipv6PrefixCount,
     rateHistory,
-    sourceStats,
   } = telemetry;
 
-  const cfStatus = getCloudflareStatus(telemetry);
   const isDisconnected = connectionState === 'reconnecting';
   const isConnecting = connectionState === 'connecting';
 
-  const displayedSources =
-    sourceStats.length > 0
-      ? sourceStats
-      : DEFAULT_BGP_SOURCES.map((source) => ({
-          source,
-          messagesPerSecond: 0,
-          totalCount: 0n,
-        }));
-
-  const sparkW = 140;
-  const sparkH = 18;
+  const sparkW = 320;
+  const sparkH = 64;
   let totalPath = '';
   let totalArea = '';
   let huntingPath = '';
+  let lastY = sparkH - 6;
 
   if (rateHistory.length >= 2) {
     const maxVal = Math.max(1, ...rateHistory.map((p) => p.total));
@@ -238,10 +183,11 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
     const ptsHunt: string[] = [];
     for (let i = 0; i < n; i++) {
       const x = (i / (n - 1)) * sparkW;
-      const yT = sparkH - 2 - (rateHistory[i].total / maxVal) * (sparkH - 4);
-      const yH = sparkH - 2 - (rateHistory[i].hunting / maxVal) * (sparkH - 4);
+      const yT = sparkH - 4 - (rateHistory[i].total / maxVal) * (sparkH - 12);
+      const yH = sparkH - 4 - (rateHistory[i].hunting / maxVal) * (sparkH - 12);
       ptsTotal.push(`${x.toFixed(1)},${yT.toFixed(1)}`);
       ptsHunt.push(`${x.toFixed(1)},${yH.toFixed(1)}`);
+      if (i === n - 1) lastY = yT;
     }
     totalPath = `M ${ptsTotal.join(' L ')}`;
     totalArea = `${totalPath} L ${sparkW},${sparkH} L 0,${sparkH} Z`;
@@ -249,147 +195,94 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
   }
 
   return (
-    <div className="px-[1rem] py-[0.42rem] border-r hud-divider flex flex-col justify-between font-mono-num leading-none">
-      {/* Row 1: Throughput + Live Sparkline */}
-      <div className="flex items-center gap-[0.65rem]">
-        <span className="text-deck-label font-semibold uppercase tracking-[0.07em] text-[#a5bdd6] shrink-0">
-          Events
-        </span>
+    <div className="border-l hud-divider -mr-[1.15rem] -my-[0.38rem] flex flex-col font-mono-num leading-none min-w-0">
+      {/* Top: Emphasized Global Routing Table Counts (ASNs / IPv4 / IPv6) */}
+      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] px-[0.35rem] pt-[0.46rem] pb-[0.42rem] border-b hud-divider shrink-0">
+        <div className="flex flex-col items-center justify-center gap-[0.16rem] px-[0.3rem]">
+          <span className="text-[1.18rem] font-bold tracking-[-0.01em] text-[#f7fafe]">
+            {formatShortNumber(asnCount)}
+          </span>
+          <span className="text-[0.66rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
+            ASNs
+          </span>
+        </div>
+        <div className="flex flex-col items-center justify-center gap-[0.16rem] px-[0.3rem]">
+          <span className="text-[1.18rem] font-bold tracking-[-0.01em] text-[#5fd4ff]">
+            {formatShortNumber(ipv4PrefixCount)}
+          </span>
+          <span className="text-[0.66rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
+            IPv4
+          </span>
+        </div>
+        <div className="flex flex-col items-center justify-center gap-[0.16rem] px-[0.3rem]">
+          <span className="text-[1.18rem] font-bold tracking-[-0.01em] text-[#d4a6ff]">
+            {formatShortNumber(ipv6PrefixCount)}
+          </span>
+          <span className="text-[0.66rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
+            IPv6
+          </span>
+        </div>
+      </div>
 
-        <div className="flex-1 min-w-0">
-          {totalPath && (
+      {/* Bottom: Edge-to-Edge Live BGP Throughput Graph */}
+      <div className="relative flex-1 min-h-0 flex flex-col justify-between bg-[rgba(4,10,20,0.48)]">
+        <div className="relative z-10 flex items-baseline justify-between gap-[0.45rem] px-[0.85rem] pt-[0.36rem]">
+          <span className="text-[0.68rem] font-semibold uppercase tracking-[0.07em] text-[#8ea8c4] truncate">
+            Live BGP Throughput
+          </span>
+          <div className="flex items-baseline gap-[0.2rem] shrink-0">
+            <span className="text-[#f7fafe] font-bold text-[1.02rem]">
+              {isDisconnected ? '0' : formatRate(messagesPerSecond)}
+            </span>
+            <span className="text-[#8ea8c4] text-[0.66rem] font-semibold uppercase">msg/s</span>
+          </div>
+        </div>
+
+        <div className="relative flex-1 min-h-0 w-full">
+          {totalPath ? (
             <svg
               viewBox={`0 0 ${sparkW} ${sparkH}`}
-              className="w-full h-[1.1rem] overflow-visible"
+              preserveAspectRatio="none"
+              className="w-full h-full block"
               aria-hidden="true"
             >
               <defs>
                 <linearGradient id="deck-spark-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#42d4ff" stopOpacity="0.32" />
-                  <stop offset="100%" stopColor="#42d4ff" stopOpacity="0.02" />
+                  <stop offset="0%" stopColor="#42d4ff" stopOpacity="0.38" />
+                  <stop offset="100%" stopColor="#42d4ff" stopOpacity="0.03" />
                 </linearGradient>
               </defs>
-              <path d={totalArea} fill="url(#deck-spark-fill)" />
+              <path d={totalArea} fill="url(#deck-spark-fill)" className="chart-area-anim" />
               <path
                 d={totalPath}
+                pathLength={100}
                 fill="none"
                 stroke="#5fd4ff"
-                strokeWidth="1.35"
+                strokeWidth="2"
                 strokeLinejoin="round"
                 strokeLinecap="round"
+                className="chart-line-anim"
               />
               <path
                 d={huntingPath}
+                pathLength={100}
                 fill="none"
                 stroke="#c285ff"
-                strokeWidth="1.15"
+                strokeWidth="1.4"
                 strokeLinejoin="round"
                 strokeLinecap="round"
-                opacity="0.9"
+                opacity="0.88"
+                className="chart-line-anim"
+                style={{ animationDelay: '120ms' }}
               />
+              <circle cx={sparkW - 2} cy={lastY} r="4.5" fill="#5fd4ff" opacity="0.32" className="chart-live-halo" />
+              <circle cx={sparkW - 2} cy={lastY} r="2.2" fill="#5fd4ff" />
             </svg>
-          )}
-        </div>
-
-        <div className="flex items-baseline gap-[0.22rem] shrink-0">
-          <span className="text-[#f7fafe] font-bold text-deck-emphasis">
-            {isDisconnected ? '0' : formatRate(messagesPerSecond)}
-          </span>
-          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">msg/s</span>
-        </div>
-      </div>
-
-      {/* Row 2: 3-Column Feed Health */}
-      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] pt-[0.42rem] border-t hud-divider">
-        {displayedSources.map((src, i) => {
-          const active = !isDisconnected && !isConnecting && src.messagesPerSecond > 0;
-          const dotColor = isDisconnected
-            ? '#ff475c'
-            : isConnecting
-              ? '#5fd4ff'
-              : active
-                ? colorForSource(src.source, i)
-                : '#ff475c';
-          return (
-            <div
-              key={src.source}
-              className="flex flex-col items-center gap-[0.24rem] px-[0.25rem]"
-            >
-              <div className="flex items-center gap-[0.3rem]">
-                <span
-                  className="inline-block w-[0.36rem] h-[0.36rem] rounded-full shrink-0"
-                  style={{
-                    backgroundColor: dotColor,
-                    boxShadow: `0 0 6px ${dotColor}`,
-                  }}
-                />
-                <span className="text-deck-label font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
-                  {src.source}
-                </span>
-              </div>
-              {isDisconnected ? (
-                <span className="text-deck-value font-bold tracking-[0.06em] text-[#ff8295]">
-                  ERR
-                </span>
-              ) : isConnecting ? (
-                <span className="text-deck-value font-bold tracking-[0.06em] text-[#b3ebff]">
-                  SYNC
-                </span>
-              ) : (
-                <span
-                  className="text-deck-value font-bold"
-                  style={{ color: active ? '#f4f8fd' : '#ff8295' }}
-                >
-                  {formatRate(src.messagesPerSecond)}
-                  <span className="text-[#8ea8c4] text-deck-label font-medium">/s</span>
-                </span>
-              )}
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-deck-label text-[#7e98b4]">
+              {isConnecting ? 'Connecting to BGP feeds...' : 'Waiting for rate samples'}
             </div>
-          );
-        })}
-
-        <div
-          className="flex flex-col items-center gap-[0.24rem] px-[0.25rem]"
-          style={{ opacity: cfStatus.active ? 1 : 0.5 }}
-        >
-          <div className="flex items-center gap-[0.3rem]">
-            <span
-              className="inline-block w-[0.36rem] h-[0.36rem] rounded-full shrink-0"
-              style={{
-                backgroundColor: cfStatus.dot,
-                boxShadow: cfStatus.active ? `0 0 6px ${cfStatus.dot}` : undefined,
-              }}
-            />
-            <span className="text-deck-label font-semibold uppercase tracking-[0.04em] text-[#a5bdd6] whitespace-nowrap">
-              CF Radar
-            </span>
-          </div>
-          <span
-            className="text-deck-value font-bold tracking-[0.06em]"
-            style={{ color: cfStatus.text }}
-          >
-            {cfStatus.label}
-          </span>
-        </div>
-      </div>
-
-      {/* Row 3: Global Table Scale */}
-      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] pt-[0.38rem] border-t hud-divider text-deck-value">
-        <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
-          <span className="text-[#eef5fd] font-semibold">{formatShortNumber(asnCount)}</span>
-          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">ASNs</span>
-        </div>
-        <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
-          <span className="text-[#eef5fd] font-semibold">
-            {formatShortNumber(ipv4PrefixCount)}
-          </span>
-          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">IPv4</span>
-        </div>
-        <div className="flex items-baseline justify-center gap-[0.24rem] px-[0.2rem]">
-          <span className="text-[#eef5fd] font-semibold">
-            {formatShortNumber(ipv6PrefixCount)}
-          </span>
-          <span className="text-[#a5bdd6] text-deck-label font-semibold uppercase">IPv6</span>
+          )}
         </div>
       </div>
     </div>
@@ -399,13 +292,19 @@ function FeedStatusRail({ telemetry }: { telemetry: TelemetrySnapshot }) {
 function StateBreakdownColumn({
   rows,
   maxRate,
+  withDivider = false,
 }: {
   rows: ClassificationSummaryRow[];
   maxRate: number;
+  withDivider?: boolean;
 }) {
   return (
-    <div className="flex flex-col leading-tight">
-      <div className="grid grid-cols-[1.1rem_minmax(0,1fr)_3.3rem_3.15rem_3.3rem_3.3rem] items-baseline gap-x-[0.2rem] font-mono-num text-deck-label font-semibold text-[#8ea8c4] uppercase pb-[0.14rem] mb-[0.1rem] border-b hud-divider">
+    <div
+      className={`flex flex-col h-full py-[0.02rem] leading-tight min-w-0${
+        withDivider ? ' border-r hud-divider pr-[1.05rem]' : ''
+      }`}
+    >
+      <div className="grid grid-cols-[1.15rem_minmax(5.6rem,1.25fr)_minmax(3.4rem,0.85fr)_minmax(3.2rem,0.8fr)_minmax(3.5rem,0.85fr)_minmax(3.5rem,0.85fr)] items-baseline gap-x-[0.35rem] font-mono-num text-deck-label font-semibold text-[#8ea8c4] uppercase pb-[0.12rem] border-b hud-divider">
         <span />
         <span>Type</span>
         <span className="text-right">MSG/s</span>
@@ -414,24 +313,24 @@ function StateBreakdownColumn({
         <span className="text-right">IPv6</span>
       </div>
 
-      <div className="flex flex-col gap-[0.06rem]">
+      <div className="flex-1 flex flex-col justify-evenly gap-[0.04rem] pt-[0.06rem] min-h-0">
         {rows.map((row) => {
           const active = row.rate > 0 || row.ipv4Count > 0n || row.ipv6PrefixCount > 0;
           const barPct = active
-            ? Math.max(5, Math.min(100, (Math.log10(row.rate + 1) / Math.log10(maxRate + 1)) * 100))
+            ? Math.max(6, Math.min(100, (Math.log10(row.rate + 1) / Math.log10(maxRate + 1)) * 100))
             : 0;
           return (
             <div
               key={row.type}
-              className="relative grid grid-cols-[1.1rem_minmax(0,1fr)_3.3rem_3.15rem_3.3rem_3.3rem] items-center gap-x-[0.2rem] py-[0.08rem] rounded-[0.18rem]"
+              className="relative grid grid-cols-[1.15rem_minmax(5.6rem,1.25fr)_minmax(3.4rem,0.85fr)_minmax(3.2rem,0.8fr)_minmax(3.5rem,0.85fr)_minmax(3.5rem,0.85fr)] items-center gap-x-[0.35rem] py-[0.06rem] px-[0.2rem] rounded-[0.22rem]"
               style={{ opacity: active ? 1 : 0.42 }}
             >
               {barPct > 0 && (
                 <div
-                  className="absolute inset-y-0 left-0 rounded-[0.18rem] pointer-events-none transition-[width] duration-700"
+                  className="absolute inset-y-0 left-0 rounded-[0.22rem] pointer-events-none transition-[width] duration-700"
                   style={{
                     width: `${barPct}%`,
-                    background: `linear-gradient(90deg, ${row.uiHex}22 0%, ${row.uiHex}06 100%)`,
+                    background: `linear-gradient(90deg, ${row.uiHex}26 0%, ${row.uiHex}08 100%)`,
                   }}
                 />
               )}
@@ -467,18 +366,18 @@ function StateBreakdownColumn({
   );
 }
 
-function RpkiColumnMeter({
+function RpkiRowMeter({
   protocol,
+  accent,
   valid,
   invalid,
   notFound,
-  withDivider = false,
 }: {
   protocol: string;
+  accent: string;
   valid: bigint;
   invalid: bigint;
   notFound: bigint;
-  withDivider?: boolean;
 }) {
   const total = Number(valid + invalid + notFound);
   if (total <= 0) return null;
@@ -488,21 +387,39 @@ function RpkiColumnMeter({
   const unknownPct = (Number(notFound) / total) * 100;
 
   return (
-    <div
-      className={`flex flex-col justify-center gap-[0.46rem] min-w-0 ${
-        withDivider ? 'border-r border-[#93c5fd]/14 pr-[1.6rem]' : ''
-      }`}
-    >
-      <div className="flex items-baseline gap-[0.55rem] font-mono-num">
-        <span className="text-deck-emphasis font-bold tracking-[0.05em] text-[#f4f8fd]">
-          {protocol}
-        </span>
-        <span className="text-deck-detail text-[#8ea8c4]">
-          {formatShortNumber(valid + invalid + notFound)} total prefixes
-        </span>
+    <div className="flex flex-col gap-[0.26rem] min-w-0">
+      <div className="flex items-baseline justify-between gap-[0.55rem] font-mono-num leading-none">
+        <div className="flex items-baseline gap-[0.45rem] min-w-0">
+          <span
+            className="text-deck-value font-bold tracking-[0.05em] px-[0.36rem] py-[0.1rem] rounded-[0.2rem]"
+            style={{ color: accent, backgroundColor: `${accent}18`, border: `1px solid ${accent}44` }}
+          >
+            {protocol}
+          </span>
+          <span className="text-deck-label text-[#8ea8c4] truncate">
+            {formatShortNumber(valid + invalid + notFound)} prefixes
+          </span>
+        </div>
+        <div className="flex items-baseline gap-[0.75rem] text-deck-detail shrink-0">
+          <span className="inline-flex items-baseline gap-[0.24rem]">
+            <span className="w-[0.34rem] h-[0.34rem] rounded-full bg-[#19f7a8] self-center" />
+            <span className="text-[#8ea8c4] text-deck-label">Valid</span>
+            <span className="font-bold text-[#19f7a8]">{validPct.toFixed(1)}%</span>
+          </span>
+          <span className="inline-flex items-baseline gap-[0.24rem]">
+            <span className="w-[0.34rem] h-[0.34rem] rounded-full bg-[#ff5c7c] self-center" />
+            <span className="text-[#8ea8c4] text-deck-label">Invalid</span>
+            <span className="font-bold text-[#ff5c7c]">{invalidPct.toFixed(2)}%</span>
+          </span>
+          <span className="inline-flex items-baseline gap-[0.24rem]">
+            <span className="w-[0.34rem] h-[0.34rem] rounded-full bg-[#6c829b] self-center" />
+            <span className="text-[#8ea8c4] text-deck-label">Unsigned</span>
+            <span className="font-semibold text-[#c6d8ea]">{unknownPct.toFixed(1)}%</span>
+          </span>
+        </div>
       </div>
 
-      <div className="h-[0.54rem] w-full rounded-full bg-[#091322] flex gap-[0.12rem] overflow-hidden">
+      <div className="h-[0.54rem] w-full rounded-full bg-[#091322] flex gap-[0.1rem] overflow-hidden">
         {validPct > 0.2 && (
           <div
             className="h-full rounded-l-full transition-[width] duration-700"
@@ -513,11 +430,11 @@ function RpkiColumnMeter({
             }}
           />
         )}
-        {invalidPct > 0.1 && (
+        {invalidPct > 0.05 && (
           <div
             className="h-full transition-[width] duration-700"
             style={{
-              width: `${Math.max(invalidPct, 1.4)}%`,
+              width: `${Math.max(invalidPct, 1.2)}%`,
               background: 'linear-gradient(90deg, #e02454 0%, #ff5c7c 100%)',
               boxShadow: '0 0 8px rgba(255, 76, 114, 0.45)',
             }}
@@ -532,38 +449,6 @@ function RpkiColumnMeter({
             }}
           />
         )}
-      </div>
-
-      <div className="grid grid-cols-3 gap-[0.5rem] pt-[0.06rem]">
-        <div className="flex flex-col items-start gap-[0.08rem]">
-          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">
-            <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#19f7a8]" />
-            Valid
-          </span>
-          <span className="font-mono-num text-deck-emphasis font-bold text-[#19f7a8] leading-none">
-            {validPct.toFixed(1)}%
-          </span>
-        </div>
-
-        <div className="flex flex-col items-center gap-[0.08rem]">
-          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">
-            <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#ff5c7c]" />
-            Invalid
-          </span>
-          <span className="font-mono-num text-deck-emphasis font-bold text-[#ff5c7c] leading-none">
-            {invalidPct.toFixed(1)}%
-          </span>
-        </div>
-
-        <div className="flex flex-col items-end gap-[0.08rem]">
-          <span className="inline-flex items-center gap-[0.3rem] font-mono-num text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">
-            <span className="w-[0.36rem] h-[0.36rem] rounded-full bg-[#6c829b]" />
-            Unsigned
-          </span>
-          <span className="font-mono-num text-deck-emphasis font-bold text-[#c6d8ea] leading-none">
-            {unknownPct.toFixed(1)}%
-          </span>
-        </div>
       </div>
     </div>
   );
@@ -731,6 +616,8 @@ export function BroadcastDeck({
   resumeSignal = 0,
   activeMapLens = 'live',
   onActiveSlideChange,
+  controlledSlide = null,
+  autoCyclePaused = false,
 }: BroadcastDeckProps) {
   const {
     connectionState,
@@ -739,6 +626,7 @@ export function BroadcastDeck({
     anomalies,
     cloudflareOutages,
     flappiestNetworks,
+    flappingCountries,
     flappingNetworkCount,
     flappingMinCount,
     flappingHalfHourMinCount,
@@ -753,6 +641,8 @@ export function BroadcastDeck({
     largestOrgIpv4Count,
     rpki,
     flappiestChangedAtMs,
+    metricHistory,
+    mitigationCountries,
   } = telemetry;
 
   const activeCloudflare = useMemo(
@@ -819,11 +709,12 @@ export function BroadcastDeck({
   );
   const catalog = telemetry.vulnerabilityCatalog;
   const today = new Date(nowMs).toISOString().slice(0, 10);
-  const yesterday = new Date(nowMs - 86_400_000).toISOString().slice(0, 10);
-  // Expire entries even if the viewer stays disconnected across UTC midnight.
+  const weekCutoff = new Date(nowMs - 6 * 86_400_000).toISOString().slice(0, 10);
+  // Expire entries past the 7-day UTC window even if the viewer stays disconnected across midnight.
   const vulnerabilities = useMemo(
-    () => catalog?.vulnerabilities.filter((v) => v.dateAdded === today || v.dateAdded === yesterday) ?? [],
-    [catalog, today, yesterday],
+    () =>
+      catalog?.vulnerabilities.filter((v) => v.dateAdded >= weekCutoff && v.dateAdded <= today) ?? [],
+    [catalog, today, weekCutoff],
   );
   const hasVulnerabilities = vulnerabilities.length > 0 || !!catalog?.weekly?.length;
   const hasMitigations = mitigations.length > 0;
@@ -874,11 +765,12 @@ export function BroadcastDeck({
   const [slideEpoch, setSlideEpoch] = useState(0);
   const lastAdvance = useRef(advanceSignal);
   const lastResume = useRef(resumeSignal);
-  const current = pinnedSlide && availableSet.has(pinnedSlide)
-    ? { slide: pinnedSlide }
+  const effectivePinnedSlide = controlledSlide ?? pinnedSlide;
+  const current = effectivePinnedSlide && availableSet.has(effectivePinnedSlide)
+    ? { slide: effectivePinnedSlide }
     : availableSet.has(rotation.slide) ? rotation : nextSlide(rotation, availableSet, manualMode);
   const upcoming = nextSlide(current, availableSet, manualMode);
-  const canRotate = !pinnedSlide && !manualMode && upcoming.slide !== current.slide;
+  const canRotate = !effectivePinnedSlide && !manualMode && !autoCyclePaused && upcoming.slide !== current.slide;
   const activeDurationMs = connectionState === 'demo' ? 16_800 : 24_000;
   const contentFading = phase === 'morphing';
   const displayedSlide = phase === 'shifting' ? upcoming.slide : current.slide;
@@ -963,20 +855,102 @@ export function BroadcastDeck({
   const trend = displayedSlide === 'vulnerabilities' && catalog?.weekly?.length ? catalog : null;
   const activeLegend = activeMapLens !== 'live' ? LENS_LEGEND[activeMapLens] : null;
 
-  return (
-    <section className="hud-panel rounded-[0.55rem] h-[8.45rem] w-full grid grid-cols-[23.5rem_1fr] overflow-hidden">
-      <FeedStatusRail telemetry={telemetry} />
+  // Derived time-series arrays from 24h metricHistory
+  const ipv6HistoryPct = useMemo(
+    () =>
+      metricHistory
+        .filter((p) => p.ipv4Prefixes + p.ipv6Prefixes > 0)
+        .map((p) => (p.ipv6Prefixes / (p.ipv4Prefixes + p.ipv6Prefixes)) * 100),
+    [metricHistory],
+  );
+  const rpkiV4HistoryPct = useMemo(
+    () =>
+      metricHistory
+        .filter((p) => p.rpkiValidIpv4 + p.rpkiInvalidIpv4 + p.rpkiNotFoundIpv4 > 0n)
+        .map((p) => {
+          const t = Number(p.rpkiValidIpv4 + p.rpkiInvalidIpv4 + p.rpkiNotFoundIpv4);
+          return (Number(p.rpkiValidIpv4) / t) * 100;
+        }),
+    [metricHistory],
+  );
+  const rpkiV6HistoryPct = useMemo(
+    () =>
+      metricHistory
+        .filter((p) => p.rpkiValidIpv6 + p.rpkiInvalidIpv6 + p.rpkiNotFoundIpv6 > 0n)
+        .map((p) => {
+          const t = Number(p.rpkiValidIpv6 + p.rpkiInvalidIpv6 + p.rpkiNotFoundIpv6);
+          return (Number(p.rpkiValidIpv6) / t) * 100;
+        }),
+    [metricHistory],
+  );
+  const volatilityHistoryPct = useMemo(
+    () => metricHistory.map((p) => p.globalVolatilityPct),
+    [metricHistory],
+  );
+  const volatility24hExtremes = useMemo(() => {
+    let worst: { code: string; pct: number } | null = null;
+    let best: { code: string; pct: number } | null = null;
+    for (const p of metricHistory) {
+      if (p.worstCountryCode && (!worst || p.worstCountryPct > worst.pct)) {
+        worst = { code: p.worstCountryCode, pct: p.worstCountryPct };
+      }
+      if (p.bestCountryCode && (!best || p.bestCountryPct < best.pct)) {
+        best = { code: p.bestCountryCode, pct: p.bestCountryPct };
+      }
+    }
+    return { worst, best };
+  }, [metricHistory]);
+  const flapCyclesHistory = useMemo(
+    () => metricHistory.map((p) => p.flappingCycles5m),
+    [metricHistory],
+  );
+  const backboneTotals = useMemo(() => {
+    let cables = 0;
+    let landings = 0;
+    let capacityTbps = 0;
+    let members = 0;
+    let facilities = 0;
+    for (const r of regionalBackbone) {
+      cables += r.submarineCables;
+      landings += r.landingPoints;
+      capacityTbps += r.peeringCapacityTbps;
+      members += r.peeringMembers;
+      facilities += r.facilityCount;
+    }
+    return { cables, landings, capacityTbps, members, facilities };
+  }, [regionalBackbone]);
+  const totalFlapCycles5m = useMemo(
+    () => flappingCountries.reduce((sum, c) => sum + c.flapCount, 0),
+    [flappingCountries],
+  );
+  const maxLeaderFlaps5m = useMemo(
+    () => Math.max(1, ...flappiestNetworks.slice(0, 3).map((n) => Math.round(n.eventRate * 300))),
+    [flappiestNetworks],
+  );
 
-      {/* Right Rotating Stage: Plain-English Context + Wide Live Data */}
+  const stageAnimClass = contentFading ? 'deck-slide-exit' : 'deck-slide-enter';
+
+  return (
+    <section className="hud-panel relative rounded-[0.55rem] h-[8.45rem] w-full overflow-hidden">
+      {/* Subtle thematic top-edge sweep on panel transitions */}
+      <div
+        key={`accent-${displayedSlide}-${slideEpoch}`}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] deck-accent-sweep z-20"
+        style={{
+          background: `linear-gradient(90deg, transparent 0%, ${meta.dot} 48%, transparent 100%)`,
+        }}
+      />
+
+      {/* Unified Lower-Third Layout: Left Title/Summary + Middle Content + Right Stats/Visualizations */}
       <div className="relative min-w-0 h-full overflow-hidden">
-        <div className="grid grid-cols-[21.5rem_1fr] h-full px-[1.1rem] py-[0.36rem] gap-[1.1rem]">
-          {/* Context Column */}
-          <div className="border-r hud-divider pr-[1.05rem] py-[0.12rem] flex flex-col gap-[0.33rem] min-w-0">
+        <div className="grid grid-cols-[22rem_1fr] h-full px-[1.15rem] py-[0.38rem] gap-[1.15rem]">
+          {/* Left Context Column: Title, Queue Progress, Summary */}
+          <div className="border-r hud-divider pr-[1.05rem] py-[0.1rem] flex flex-col gap-[0.32rem] min-w-0">
             <div className="flex items-center justify-between gap-[0.5rem]">
-              {/* Title fades cleanly on slide swap while dots stay persistently visible */}
               <div
-                className="flex items-center gap-[0.48rem] min-w-0 transition-opacity duration-250"
-                style={{ opacity: contentFading ? 0 : 1 }}
+                key={`title-${displayedSlide}`}
+                className={`flex items-center gap-[0.48rem] min-w-0 ${stageAnimClass}`}
               >
                 <span
                   className="inline-block w-[0.48rem] h-[0.48rem] rounded-full shrink-0"
@@ -995,7 +969,7 @@ export function BroadcastDeck({
                 )}
               </div>
 
-              {/* Persistent Schedule & Progress Dots (morph old->dot, dot->pill, then shift left) */}
+              {/* Persistent Schedule & Progress Dots */}
               {visibleQueue.length > 1 && (
                 <div className="flex items-center shrink-0 h-[0.55rem]" aria-hidden="true">
                   {visibleQueue.map((item, idx) => {
@@ -1033,13 +1007,8 @@ export function BroadcastDeck({
                           : '0.2rem';
                     const scale = isExiting || isEnteringHidden ? 0.35 : 1;
 
-                    // Inner progress fill behavior:
-                    // - idle active pill: smooth left-to-right sweep over activeDurationMs
-                    // - old shrinking pill (idx 0 during morphing/shifting): solid full color
-                    // - new growing pill (idx 1 during morphing/shifting): empty tinted track ready to fill
-                    // - upcoming dots: solid full color
                     const isIdleFillingPill =
-                      phase === 'idle' && idx === 0 && !pinnedSlide && !manualMode;
+                      phase === 'idle' && idx === 0 && !effectivePinnedSlide && !manualMode && !autoCyclePaused;
                     const isGrowingEmptyPill =
                       (phase === 'morphing' || phase === 'shifting') && idx === 1;
 
@@ -1093,18 +1062,18 @@ export function BroadcastDeck({
 
             {trend ? (
               <div
-                className="min-h-0 flex-1 transition-opacity duration-250"
-                style={{ opacity: contentFading ? 0 : 1 }}
+                key={`trend-${displayedSlide}`}
+                className={`min-h-0 flex-1 ${stageAnimClass}`}
               >
                 <VulnerabilityTrend weeks={trend.weekly} cached={trend.refreshFailed} />
               </div>
             ) : (
               <p
-                className="text-deck-body leading-[1.22] text-[#c2d6ea] transition-opacity duration-250"
-                style={{ opacity: contentFading ? 0 : 1 }}
+                key={`summary-${displayedSlide}`}
+                className={`text-deck-body leading-[1.22] text-[#c2d6ea] ${stageAnimClass}`}
               >
                 {displayedSlide === 'flappiest' && flappingNetworkCount !== undefined && (
-                  <span className="block mb-[0.2rem] text-deck-body leading-tight font-semibold text-[#ffca7a]">
+                  <span className="block mb-[0.18rem] text-deck-body leading-tight font-semibold text-[#ffca7a]">
                     <span className="font-mono-num font-bold">
                       {flappingNetworkCount.toLocaleString('en-US')}
                     </span>
@@ -1112,7 +1081,7 @@ export function BroadcastDeck({
                   </span>
                 )}
                 {displayedSlide === 'ddos' && (
-                  <span className="block mb-[0.2rem] text-deck-body leading-tight font-bold text-[#e7c7ff]">
+                  <span className="block mb-[0.18rem] text-deck-body leading-tight font-bold text-[#e7c7ff]">
                     {mitigations.length.toLocaleString('en-US')} {mitigations.length === 1 ? 'ASN' : 'ASNs'}
                     {mitigationPrefixCount !== undefined &&
                       ` · ${mitigationPrefixCount.toLocaleString('en-US')} ${mitigationPrefixCount === 1 ? 'prefix' : 'prefixes'}`}
@@ -1120,7 +1089,7 @@ export function BroadcastDeck({
                   </span>
                 )}
                 {displayedSlide === 'flappiest'
-                  ? `At least ${flappingHalfHourMinCount} confirmed flaps in 30 minutes, including ${flappingMinCount} or more in the last 5 minutes.`
+                  ? `Routes withdrawing and returning force global routers to recompute paths. At least ${flappingHalfHourMinCount} confirmed flaps in 30 minutes, including ${flappingMinCount} or more in the last 5 minutes.`
                   : meta.explainer}
                 {displayedSlide === 'vulnerabilities' && catalog?.refreshFailed && catalog.updatedAt > 0n && (
                   <span className="text-[#ffca7a]"> · Cached</span>
@@ -1130,8 +1099,8 @@ export function BroadcastDeck({
 
             {activeLegend && (
               <div
-                className="mt-auto flex items-center gap-[0.45rem] font-mono-num text-deck-label uppercase tracking-[0.04em] text-[#8ea8c4] transition-opacity duration-250"
-                style={{ opacity: contentFading ? 0 : 1 }}
+                key={`legend-${displayedSlide}`}
+                className={`mt-auto flex items-center gap-[0.45rem] font-mono-num text-deck-label uppercase tracking-[0.04em] text-[#8ea8c4] ${stageAnimClass}`}
               >
                 <span className="shrink-0 text-[#a5bdd6]">{activeLegend.label}</span>
                 <span className="shrink-0">{activeLegend.lowLabel}</span>
@@ -1144,10 +1113,12 @@ export function BroadcastDeck({
             )}
           </div>
 
-          {/* Wide Data Column */}
+          {/* Wide Middle + Right Stage (Content + Stats/Visualizations) */}
           <div
-            className="min-w-0 flex flex-col justify-center overflow-hidden transition-opacity duration-250"
-            style={{ opacity: contentFading ? 0 : 1 }}
+            key={`stage-${displayedSlide}`}
+            className={`min-w-0 flex flex-col justify-center ${
+              displayedSlide === 'states' ? 'overflow-visible' : 'overflow-hidden'
+            } ${stageAnimClass}`}
           >
             {displayedSlide === 'disruptions' && (
               <ActiveDisruptionColumns
@@ -1164,9 +1135,10 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'states' && (
-              <div className="grid grid-cols-2 gap-x-[1.35rem] content-center items-start h-full">
-                <StateBreakdownColumn rows={leftStateRows} maxRate={maxRate} />
+              <div className="grid grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)_minmax(19.5rem,0.84fr)] gap-x-[0.85rem] items-stretch h-full">
+                <StateBreakdownColumn rows={leftStateRows} maxRate={maxRate} withDivider />
                 <StateBreakdownColumn rows={rightStateRows} maxRate={maxRate} />
+                <StreamStatsBlock telemetry={telemetry} />
               </div>
             )}
 
@@ -1174,6 +1146,10 @@ export function BroadcastDeck({
               <MitigationPanel
                 hasMitigations={hasMitigations}
                 breakdown={mitigationPrefixCount === undefined ? undefined : telemetry.mitigationBreakdown}
+                activeAsnCount={mitigations.length}
+                activePrefixCount={mitigationPrefixCount}
+                countries={mitigationCountries}
+                metricHistory={metricHistory}
               />
             )}
 
@@ -1192,205 +1168,381 @@ export function BroadcastDeck({
                   No networks currently meet both thresholds.
                 </p>
               ) : (
-                <table className="w-full table-fixed text-right leading-none" aria-label="Networks ranked by flaps in the last five minutes">
-                  <colgroup>
-                    <col className="w-[1.65rem]" />
-                    <col />
-                    <col className="w-[7.2rem]" />
-                    <col className="w-[7.2rem]" />
-                    <col className="w-[7.6rem]" />
-                  </colgroup>
-                  <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.03em]">
-                    <tr className="h-[1.14rem]">
-                      <th scope="col" className="text-left">#</th>
-                      <th scope="col" className="text-left">Network</th>
-                      <th scope="col" className="text-[#ffca7a]" aria-sort="descending">Flaps · 5 min</th>
-                      <th scope="col">Flaps · 24 h</th>
-                      <th scope="col">Flapping for</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {flappiestNetworks.slice(0, 3).map((net, idx) => {
-                      const asn = `AS${net.asn}`;
-                      const hasName = net.networkName && net.networkName !== asn;
-                      return (
-                        <tr key={net.asn} className="h-[2.1rem] border-t hud-divider">
-                          <td className={`text-left font-mono-num text-deck-value font-bold ${idx === 0 ? 'text-[#ffca7a]' : 'text-[#8ea8c4]'}`}>
-                            {idx === 0 && isFlappyAnimating ? (
-                              <img src="/assets/flappy.png" alt="New leader" className="w-[1.25rem] animate-flappy-hop" />
-                            ) : idx + 1}
-                          </td>
-                          <th scope="row" className="text-left">
-                            <div className="flex items-baseline gap-[0.45rem] text-deck-body text-[#f4f8fd]">
-                              <span className="truncate">{hasName ? net.networkName : asn}</span>
-                              {hasName && <span className="font-mono-num text-deck-detail text-[#9eb6cf] shrink-0">{asn}</span>}
-                            </div>
-                            {net.prefix && (
-                              <div className="mt-[0.08rem] font-mono-num text-deck-label font-medium text-[#a5bdd6] truncate">
-                                {net.prefix}
+                <div className="grid grid-cols-[1.55fr_1fr] gap-x-[1.15rem] items-center h-full">
+                  <table className="w-full table-fixed text-right leading-none" aria-label="Networks ranked by flaps in the last five minutes">
+                    <colgroup>
+                      <col className="w-[1.55rem]" />
+                      <col />
+                      <col className="w-[6.8rem]" />
+                      <col className="w-[6.4rem]" />
+                      <col className="w-[6.4rem]" />
+                    </colgroup>
+                    <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.03em]">
+                      <tr className="h-[1.14rem]">
+                        <th scope="col" className="text-left">#</th>
+                        <th scope="col" className="text-left">Network</th>
+                        <th scope="col" className="text-[#ffca7a]" aria-sort="descending">Flaps · 5 min</th>
+                        <th scope="col">Flaps · 24 h</th>
+                        <th scope="col">Flapping for</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {flappiestNetworks.slice(0, 3).map((net, idx) => {
+                        const asn = `AS${net.asn}`;
+                        const hasName = net.networkName && net.networkName !== asn;
+                        const flaps5m = Math.round(net.eventRate * 300);
+                        const barPct = Math.max(8, Math.min(100, (flaps5m / maxLeaderFlaps5m) * 100));
+                        return (
+                          <tr key={net.asn} className="h-[2.1rem] border-t hud-divider">
+                            <td className={`text-left font-mono-num text-deck-value font-bold ${idx === 0 ? 'text-[#ffca7a]' : 'text-[#8ea8c4]'}`}>
+                              {idx === 0 && isFlappyAnimating ? (
+                                <img src="/assets/flappy.png" alt="New leader" className="w-[1.25rem] animate-flappy-hop" />
+                              ) : idx + 1}
+                            </td>
+                            <th scope="row" className="text-left">
+                              <div className="flex items-baseline gap-[0.42rem] text-deck-body text-[#f4f8fd]">
+                                <span className="truncate">{hasName ? net.networkName : asn}</span>
+                                {hasName && <span className="font-mono-num text-deck-detail text-[#9eb6cf] shrink-0">{asn}</span>}
                               </div>
-                            )}
-                          </th>
-                          <td className="font-mono-num text-deck-emphasis font-bold text-[#ffca7a]">
-                            {Math.round(net.eventRate * 300).toLocaleString('en-US')}
-                          </td>
-                          <td className="font-mono-num text-deck-body text-[#e2eefb]">
-                            {net.flapCount.toLocaleString('en-US')}
-                          </td>
-                          <td className="font-mono-num text-deck-value text-[#bed1e5]">
-                            {formatDurationSinceUnix(net.flappingSince, nowMs) || '—'}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                              {net.prefix && (
+                                <div className="mt-[0.08rem] font-mono-num text-deck-label font-medium text-[#a5bdd6] truncate">
+                                  {net.prefix}
+                                </div>
+                              )}
+                            </th>
+                            <td className="font-mono-num text-deck-emphasis font-bold text-[#ffca7a]">
+                              <div className="relative py-[0.12rem] pr-[0.15rem]">
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute inset-y-0 right-0 rounded-[0.16rem] pointer-events-none"
+                                  style={{
+                                    width: `${barPct}%`,
+                                    background: 'linear-gradient(270deg, rgba(255,176,66,0.22) 0%, rgba(255,176,66,0.03) 100%)',
+                                  }}
+                                />
+                                <span className="relative z-10">{flaps5m.toLocaleString('en-US')}</span>
+                              </div>
+                            </td>
+                            <td className="font-mono-num text-deck-body text-[#e2eefb]">
+                              {net.flapCount.toLocaleString('en-US')}
+                            </td>
+                            <td className="font-mono-num text-deck-value text-[#bed1e5]">
+                              {formatDurationSinceUnix(net.flappingSince, nowMs) || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+
+                  <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
+                    <MetricTrendChart
+                      title="Global flap churn (24h)"
+                      subtitle={
+                        totalFlapCycles5m > 0
+                          ? `${totalFlapCycles5m.toLocaleString('en-US')} cycles / 5m`
+                          : `${Math.round(flappiestLeader.eventRate * 300).toLocaleString('en-US')} peak / 5m`
+                      }
+                      series={[{ label: 'Cycles', color: '#ffa033', values: flapCyclesHistory }]}
+                      decimals={0}
+                      minFloor={0}
+                      emptyLabel={
+                        flappingCountries.length > 0
+                          ? `${flappingCountries.length} active regions · ${totalFlapCycles5m.toLocaleString('en-US')} flaps / 5m`
+                          : 'Tracking 5-min flap churn…'
+                      }
+                      footerLeft={
+                        flappingCountries.length > 0
+                          ? `Top: ${flappingCountries
+                              .filter((c) => c.countryCode)
+                              .slice(0, 3)
+                              .map((c) => `${c.countryCode} (${c.networkCount})`)
+                              .join(' · ')}`
+                          : `Leader: AS${flappiestLeader.asn}`
+                      }
+                      footerRight={
+                        flappingNetworkCount !== undefined
+                          ? `${flappingNetworkCount.toLocaleString('en-US')} ASNs`
+                          : ''
+                      }
+                    />
+                  </div>
+                </div>
               ))}
 
             {displayedSlide === 'countries' && topCountries.length === 0 && (
-              <p className="text-center text-deck-emphasis text-[#c2d6ea]">
-                {hasCountries
-                  ? `Countries with anomalous prefixes in the last 10 minutes · ${volatileCountries.filter((c) => c.eventCount > 0).length} of ${volatileCountries.length}`
-                  : 'Waiting for regional routing data.'}
-              </p>
+              <div className={`grid ${volatilityHistoryPct.length >= 2 ? 'grid-cols-[1.2fr_1fr]' : 'grid-cols-1'} gap-x-[1.15rem] items-center h-full`}>
+                <p className="text-center text-deck-emphasis text-[#c2d6ea]">
+                  {hasCountries
+                    ? `Countries with anomalous prefixes in the last 10 minutes · ${volatileCountries.filter((c) => c.eventCount > 0).length} of ${volatileCountries.length}`
+                    : 'Waiting for regional routing data.'}
+                </p>
+                {volatilityHistoryPct.length >= 2 && (
+                  <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 py-[0.12rem]">
+                    <MetricTrendChart
+                      title="Global volatility (24h)"
+                      series={[{ label: 'Churn', color: '#ff6b4a', values: volatilityHistoryPct }]}
+                      unit="%"
+                      decimals={1}
+                      minFloor={0}
+                      footerLeft={
+                        volatility24hExtremes.worst
+                          ? `24h Worst: ${volatility24hExtremes.worst.code} ${volatility24hExtremes.worst.pct.toFixed(1)}%`
+                          : undefined
+                      }
+                      footerRight={
+                        volatility24hExtremes.best
+                          ? `24h Best: ${volatility24hExtremes.best.code} ${volatility24hExtremes.best.pct.toFixed(2)}%`
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
+              </div>
             )}
 
             {displayedSlide === 'countries' && topCountries.length > 0 && (
-              <div className="grid grid-cols-2 gap-x-[1.6rem] gap-y-[0.65rem] items-center h-full content-center">
-                {topCountries.map((c) => {
-                  const pct = Math.max(0, Math.min(100, c.percentage));
-                  const barWidth = Math.max(8, Math.min(100, (pct / maxCountryPct) * 100));
-                  const tone = volatilityTone(pct);
-                  const barGradient = tone === 'crimson'
-                    ? 'linear-gradient(90deg, #d91e3a 0%, #ff5c6c 100%)'
-                    : tone === 'amber'
-                      ? 'linear-gradient(90deg, #e05a14 0%, #ff9933 100%)'
-                      : 'linear-gradient(90deg, #149c5e 0%, #2ee8a5 100%)';
-                  const valueColor = tone === 'crimson' ? '#ff7a88' : tone === 'amber' ? '#ffad5c' : '#6bffc8';
-                  return (
-                    <div key={c.countryCode} className="space-y-[0.24rem] min-w-0">
-                      <div className="flex items-baseline justify-between gap-[0.5rem] text-deck-body">
-                        <span className="text-[#f4f8fd] font-semibold leading-[1.18] break-words min-w-0">
-                          {countryNameFromCode(c.countryCode)}
-                          <span className="font-mono-num text-deck-detail text-[#8ea8c4] ml-[0.35rem] whitespace-nowrap">
-                            {c.countryCode}
-                          </span>
-                        </span>
-                        <span
-                          className="font-mono-num text-deck-value font-semibold shrink-0"
-                          style={{ color: valueColor }}
-                        >
-                          {formatShortNumber(c.eventCount)} · {pct.toFixed(1)}%
-                        </span>
-                      </div>
-                      <div className="h-[0.36rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                        <div
-                          className="h-full rounded-full transition-[width] duration-700"
-                          style={{ width: `${barWidth}%`, background: barGradient }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {displayedSlide === 'rpki' && (
-              <div
-                className={`grid ${hasV4Rpki && hasV6Rpki ? 'grid-cols-2' : 'grid-cols-1'} gap-x-[1.6rem] items-center h-full`}
-              >
-                {hasV4Rpki && (
-                  <RpkiColumnMeter
-                    protocol="IPv4"
-                    valid={rpki.validIpv4}
-                    invalid={rpki.invalidIpv4}
-                    notFound={rpki.notFoundIpv4}
-                    withDivider={hasV6Rpki}
-                  />
-                )}
-                {hasV6Rpki && (
-                  <RpkiColumnMeter
-                    protocol="IPv6"
-                    valid={rpki.validIpv6}
-                    invalid={rpki.invalidIpv6}
-                    notFound={rpki.notFoundIpv6}
-                  />
-                )}
-              </div>
-            )}
-
-            {displayedSlide === 'ipv6' && (
-              <div className="grid grid-cols-[1fr_1.1fr] gap-x-[1.25rem] items-center h-full">
-                <div className="flex flex-col justify-center gap-[0.46rem] min-w-0 border-r border-[#93c5fd]/14 pr-[1rem]">
-                  <div className="flex items-baseline justify-between font-mono-num">
-                    <span className="text-deck-emphasis font-bold tracking-[0.04em] text-[#f4f8fd]">
-                      Global IPv6 Share
-                    </span>
-                    <span className="text-deck-title font-bold text-[#76e8ff]">
-                      {globalIpv6Pct.toFixed(1)}%
-                    </span>
-                  </div>
-                  <div className="h-[0.52rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-700"
-                      style={{
-                        width: `${Math.max(4, Math.min(100, globalIpv6Pct))}%`,
-                        background: 'linear-gradient(90deg, #6b52e8 0%, #76e8ff 100%)',
-                        boxShadow: '0 0 10px rgba(118, 232, 255, 0.35)',
-                      }}
-                    />
-                  </div>
-                  <div className="flex items-baseline justify-between font-mono-num text-deck-detail text-[#9eb6cf]">
-                    <span>
-                      <span className="text-[#c8b8ff] font-semibold">
-                        {formatShortNumber(ipv6PrefixCount)}
-                      </span>{' '}
-                      IPv6 prefixes
-                    </span>
-                    <span>
-                      <span className="text-[#d5e5f5] font-semibold">
-                        {formatShortNumber(ipv4PrefixCount)}
-                      </span>{' '}
-                      IPv4 prefixes
-                    </span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-x-[1.25rem] gap-y-[0.55rem] content-center min-w-0">
-                  {topIpv6Countries.map((c) => {
-                    const barW = Math.max(10, Math.min(100, (c.sharePct / maxIpv6CountryPct) * 100));
+              <div className="grid grid-cols-[1.35fr_1fr] gap-x-[1.15rem] items-center h-full">
+                <div className="grid grid-cols-2 gap-x-[1.35rem] gap-y-[0.58rem] items-center content-center">
+                  {topCountries.map((c) => {
+                    const pct = Math.max(0, Math.min(100, c.percentage));
+                    const barWidth = Math.max(8, Math.min(100, (pct / maxCountryPct) * 100));
+                    const tone = volatilityTone(pct);
+                    const barGradient = tone === 'crimson'
+                      ? 'linear-gradient(90deg, #d91e3a 0%, #ff5c6c 100%)'
+                      : tone === 'amber'
+                        ? 'linear-gradient(90deg, #e05a14 0%, #ff9933 100%)'
+                        : 'linear-gradient(90deg, #149c5e 0%, #2ee8a5 100%)';
+                    const valueColor = tone === 'crimson' ? '#ff7a88' : tone === 'amber' ? '#ffad5c' : '#6bffc8';
                     return (
-                      <div key={c.countryCode} className="space-y-[0.2rem] min-w-0">
+                      <div key={c.countryCode} className="space-y-[0.22rem] min-w-0">
                         <div className="flex items-baseline justify-between gap-[0.4rem] text-deck-body">
-                          <span className="text-[#f4f8fd] font-semibold leading-[1.18] break-words min-w-0">
+                          <span className="text-[#f4f8fd] font-semibold leading-[1.18] truncate min-w-0">
                             {countryNameFromCode(c.countryCode)}
                             <span className="font-mono-num text-deck-detail text-[#8ea8c4] ml-[0.3rem] whitespace-nowrap">
                               {c.countryCode}
                             </span>
                           </span>
-                          <span className="font-mono-num text-deck-value font-semibold text-[#76e8ff] shrink-0">
-                            {c.sharePct.toFixed(1)}%
+                          <span
+                            className="font-mono-num text-deck-detail font-semibold shrink-0"
+                            style={{ color: valueColor }}
+                          >
+                            {formatShortNumber(c.eventCount)} · {pct.toFixed(1)}%
                           </span>
                         </div>
-                        <div className="h-[0.3rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                        <div className="h-[0.34rem] w-full rounded-full bg-[#091322] overflow-hidden">
                           <div
                             className="h-full rounded-full transition-[width] duration-700"
-                            style={{
-                              width: `${barW}%`,
-                              background: 'linear-gradient(90deg, #7c5ceb 0%, #76e8ff 100%)',
-                            }}
+                            style={{ width: `${barWidth}%`, background: barGradient }}
                           />
                         </div>
                       </div>
                     );
                   })}
                 </div>
+
+                <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
+                  <MetricTrendChart
+                    title="Volatility over time (24h)"
+                    series={[{ label: 'Global', color: '#ff6b4a', values: volatilityHistoryPct }]}
+                    unit="%"
+                    decimals={1}
+                    minFloor={0}
+                    emptyLabel={`${volatileCountries.filter((c) => c.eventCount > 0).length} of ${volatileCountries.length} regions active`}
+                    footerLeft={
+                      volatility24hExtremes.worst
+                        ? `Worst 24h: ${volatility24hExtremes.worst.code} ${volatility24hExtremes.worst.pct.toFixed(1)}%`
+                        : `${volatileCountries.length} monitored`
+                    }
+                    footerRight={
+                      volatility24hExtremes.best
+                        ? `Best 24h: ${volatility24hExtremes.best.code} ${volatility24hExtremes.best.pct.toFixed(2)}%`
+                        : ''
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {displayedSlide === 'rpki' && (
+              <div className="grid grid-cols-[1.45fr_1fr] gap-x-[1.15rem] items-center h-full">
+                <div className="flex flex-col justify-center gap-[0.68rem] min-w-0">
+                  {hasV4Rpki && (
+                    <RpkiRowMeter
+                      protocol="IPv4"
+                      accent="#19f7a8"
+                      valid={rpki.validIpv4}
+                      invalid={rpki.invalidIpv4}
+                      notFound={rpki.notFoundIpv4}
+                    />
+                  )}
+                  {hasV6Rpki && (
+                    <RpkiRowMeter
+                      protocol="IPv6"
+                      accent="#5fd4ff"
+                      valid={rpki.validIpv6}
+                      invalid={rpki.invalidIpv6}
+                      notFound={rpki.notFoundIpv6}
+                    />
+                  )}
+                </div>
+
+                <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
+                  <MetricTrendChart
+                    title="RPKI Valid Share (24h)"
+                    series={[
+                      { label: 'v4', color: '#19f7a8', values: rpkiV4HistoryPct },
+                      { label: 'v6', color: '#5fd4ff', values: rpkiV6HistoryPct, fill: false },
+                    ]}
+                    unit="%"
+                    decimals={1}
+                    minFloor={0}
+                    maxCeil={100}
+                    footerLeft={`${formatShortNumber(rpki.invalidIpv4 + rpki.invalidIpv6)} invalid routes`}
+                    footerRight={`${formatShortNumber(rpki.validIpv4 + rpki.validIpv6)} valid`}
+                  />
+                </div>
+              </div>
+            )}
+
+            {displayedSlide === 'ipv6' && (
+              <div className="grid grid-cols-[1.45fr_1fr] gap-x-[1.15rem] items-center h-full">
+                <div className="grid grid-cols-[0.95fr_1.15fr] gap-x-[1.1rem] items-center min-w-0">
+                  <div className="flex flex-col justify-center gap-[0.42rem] min-w-0 border-r border-[#93c5fd]/14 pr-[0.95rem]">
+                    <div className="flex items-baseline justify-between font-mono-num">
+                      <span className="text-deck-value font-bold tracking-[0.04em] text-[#f4f8fd]">
+                        Global IPv6 Share
+                      </span>
+                      <span className="text-deck-title font-bold text-[#76e8ff]">
+                        {globalIpv6Pct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="h-[0.48rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-700"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, globalIpv6Pct))}%`,
+                          background: 'linear-gradient(90deg, #6b52e8 0%, #76e8ff 100%)',
+                          boxShadow: '0 0 10px rgba(118, 232, 255, 0.35)',
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-baseline justify-between font-mono-num text-deck-label text-[#9eb6cf]">
+                      <span>
+                        <span className="text-[#c8b8ff] font-semibold">
+                          {formatShortNumber(ipv6PrefixCount)}
+                        </span>{' '}
+                        IPv6
+                      </span>
+                      <span>
+                        <span className="text-[#d5e5f5] font-semibold">
+                          {formatShortNumber(ipv4PrefixCount)}
+                        </span>{' '}
+                        IPv4
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-x-[1rem] gap-y-[0.52rem] content-center min-w-0">
+                    {topIpv6Countries.map((c) => {
+                      const barW = Math.max(10, Math.min(100, (c.sharePct / maxIpv6CountryPct) * 100));
+                      return (
+                        <div key={c.countryCode} className="space-y-[0.18rem] min-w-0">
+                          <div className="flex items-baseline justify-between gap-[0.35rem] text-deck-detail">
+                            <span className="text-[#f4f8fd] font-semibold leading-[1.18] truncate min-w-0">
+                              {countryNameFromCode(c.countryCode)}
+                              <span className="font-mono-num text-deck-label text-[#8ea8c4] ml-[0.25rem] whitespace-nowrap">
+                                {c.countryCode}
+                              </span>
+                            </span>
+                            <span className="font-mono-num text-deck-detail font-semibold text-[#76e8ff] shrink-0">
+                              {c.sharePct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="h-[0.28rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-[width] duration-700"
+                              style={{
+                                width: `${barW}%`,
+                                background: 'linear-gradient(90deg, #7c5ceb 0%, #76e8ff 100%)',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
+                  <MetricTrendChart
+                    title="IPv6 Share Over Time (24h)"
+                    series={[{ label: 'IPv6', color: '#76e8ff', values: ipv6HistoryPct }]}
+                    unit="%"
+                    decimals={1}
+                    minFloor={0}
+                    maxCeil={50}
+                    footerLeft={`${formatShortNumber(ipv6PrefixCount)} IPv6 prefixes`}
+                    footerRight={`${countryNetworkStats.filter((c) => c.ipv6Prefixes > 0).length} countries`}
+                  />
+                </div>
               </div>
             )}
 
             {displayedSlide === 'backbone' && (
               regionalBackbone.length > 0 || !hasBackbone ? (
-                <BackboneDiagram />
+                <div className="grid grid-cols-[1.65fr_1fr] gap-x-[1.05rem] items-center h-full">
+                  <BackboneDiagram />
+
+                  <div className="border-l hud-divider pl-[1rem] h-full flex flex-col justify-between py-[0.08rem] min-w-0 font-mono-num">
+                    <div className="grid grid-cols-2 gap-x-[0.8rem] gap-y-[0.28rem]">
+                      <div className="min-w-0">
+                        <div className="text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">Subsea Cables</div>
+                        <div className="text-deck-emphasis font-bold text-[#6ce0ff] leading-tight">
+                          {backboneTotals.cables > 0 ? backboneTotals.cables.toLocaleString('en-US') : '609'}
+                          <span className="text-deck-label font-normal text-[#9eb6cf] ml-[0.28rem]">
+                            / {backboneTotals.landings > 0 ? backboneTotals.landings.toLocaleString('en-US') : '1,780'} pts
+                          </span>
+                        </div>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">IXP Peering</div>
+                        <div className="text-deck-emphasis font-bold text-[#c8a6ff] leading-tight">
+                          {backboneTotals.capacityTbps > 0 ? `${Math.round(backboneTotals.capacityTbps).toLocaleString('en-US')} Tbps` : '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {upstreamTransits.length > 0 && (
+                      <div className="pt-[0.24rem] border-t hud-divider flex items-baseline justify-between gap-[0.4rem] text-deck-detail">
+                        <span className="text-[#8ea8c4] text-deck-label uppercase shrink-0">Top Transit</span>
+                        <span className="text-[#eef5fd] font-semibold truncate">
+                          {upstreamTransits[0].asName || `AS${upstreamTransits[0].asn}`}
+                        </span>
+                        <span className="text-[#d4a6ff] font-bold shrink-0">
+                          {upstreamTransits[0].percentage.toFixed(1)}%
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="pt-[0.22rem] border-t hud-divider flex items-baseline justify-between gap-[0.45rem] text-deck-label text-[#9eb6cf]">
+                      {maxPrependedPath ? (
+                        <span className="truncate">
+                          Max prepend: <strong className="text-[#ffda85]">{maxPrependedPath.prependCount}x</strong> ({maxPrependedPath.pathLength} hops)
+                        </span>
+                      ) : (
+                        <span className="truncate">
+                          {backboneTotals.members.toLocaleString('en-US')} IXP members
+                        </span>
+                      )}
+                      {largestOrgName && largestOrgIpv4Count > 0n && (
+                        <span className="shrink-0 text-[#76e8ff] font-semibold">
+                          {formatShortNumber(largestOrgIpv4Count)} top org
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
               ) : (
                 <div className="grid grid-cols-[1.15fr_1fr] divide-x divide-[rgba(140,188,236,0.16)] items-center h-full">
                   <div className="pr-[1.2rem] flex flex-col justify-center gap-[0.3rem] min-w-0">

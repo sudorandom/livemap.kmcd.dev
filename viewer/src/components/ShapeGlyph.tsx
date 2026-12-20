@@ -4,19 +4,25 @@ interface ShapeGlyphProps {
   shape: PulseShape;
   color: string;
   active: boolean;
+  className?: string;
 }
 
 /**
- * Resolution-independent SVG glyphs matching the exact WebGL2 pulse SDF shapes:
- * 0 = Shockwave Ring, 1 = Diamond/Square, 2 = 4-Point Diffraction Flare, 3 = Triangle.
+ * Resolution-independent SVG glyphs matching the map signal shapes:
+ * 0 = Shockwave Ring, 1 = Diamond/Square, 2 = 4-Point Diffraction Flare, 3 = DDoS Mitigation Shield.
  */
-export function ShapeGlyph({ shape, color, active }: ShapeGlyphProps) {
+export function ShapeGlyph({
+  shape,
+  color,
+  active,
+  className = 'w-[1.08rem] h-[1.08rem] shrink-0',
+}: ShapeGlyphProps) {
   const opacity = active ? 1 : 0.28;
 
   return (
     <svg
       viewBox="0 0 18 18"
-      className="w-[1.08rem] h-[1.08rem] shrink-0"
+      className={className}
       style={{ opacity }}
       aria-hidden="true"
     >
@@ -49,14 +55,15 @@ export function ShapeGlyph({ shape, color, active }: ShapeGlyphProps) {
       )}
       {shape === 3 && (
         <>
-          <polygon
-            points="9,2.4 15.6,14.4 2.4,14.4"
-            fill="none"
+          <path
+            d="M9 1.35 L15.5 3.9 V8.25 C15.5 11.9 12.6 14.8 9 16.65 C5.4 14.8 2.5 11.9 2.5 8.25 V3.9 Z"
+            fill={color}
+            fillOpacity="0.16"
             stroke={color}
-            strokeWidth="1.8"
+            strokeWidth="1.65"
             strokeLinejoin="round"
           />
-          <circle cx="9" cy="10.8" r="1.8" fill={color} />
+          <circle cx="9" cy="8.9" r="1.75" fill={color} />
         </>
       )}
     </svg>

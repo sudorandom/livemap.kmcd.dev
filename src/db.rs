@@ -164,6 +164,26 @@ impl Db {
                  CREATE TABLE IF NOT EXISTS activity_history (
                      ts INTEGER PRIMARY KEY,
                      data BLOB NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS metrics_history (
+                     ts INTEGER PRIMARY KEY,
+                     ipv4_prefixes INTEGER NOT NULL,
+                     ipv6_prefixes INTEGER NOT NULL,
+                     rpki_valid_ipv4 INTEGER NOT NULL,
+                     rpki_invalid_ipv4 INTEGER NOT NULL,
+                     rpki_not_found_ipv4 INTEGER NOT NULL,
+                     rpki_valid_ipv6 INTEGER NOT NULL,
+                     rpki_invalid_ipv6 INTEGER NOT NULL,
+                     rpki_not_found_ipv6 INTEGER NOT NULL,
+                     global_volatility_pct REAL NOT NULL,
+                     worst_country_code TEXT NOT NULL,
+                     worst_country_pct REAL NOT NULL,
+                     best_country_code TEXT NOT NULL,
+                     best_country_pct REAL NOT NULL,
+                     mitigation_prefixes INTEGER NOT NULL,
+                     mitigation_asns INTEGER NOT NULL,
+                     flapping_asns INTEGER NOT NULL,
+                     flapping_cycles_5m INTEGER NOT NULL
                  );"
             );
 
@@ -1014,8 +1034,99 @@ impl Db {
                 "DELETE FROM activity_history WHERE ts < ?1",
                 [three_days_ago],
             );
+            let thirty_days_ago = now - 30 * 86400;
+            let _ = conn.execute(
+                "DELETE FROM metrics_history WHERE ts < ?1",
+                [thirty_days_ago],
+            );
         }
         self.checkpoint_truncate();
+    }
+
+    pub fn record_metric_history(&self, point: &crate::livemap_proto::MetricHistoryPoint) {
+        if let Ok(conn) = self.pool.get() {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO metrics_history (
+                    ts, ipv4_prefixes, ipv6_prefixes,
+                    rpki_valid_ipv4, rpki_invalid_ipv4, rpki_not_found_ipv4,
+                    rpki_valid_ipv6, rpki_invalid_ipv6, rpki_not_found_ipv6,
+                    global_volatility_pct, worst_country_code, worst_country_pct,
+                    best_country_code, best_country_pct,
+                    mitigation_prefixes, mitigation_asns,
+                    flapping_asns, flapping_cycles_5m
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    point.timestamp,
+                    point.ipv4_prefixes as i64,
+                    point.ipv6_prefixes as i64,
+                    point.rpki_valid_ipv4 as i64,
+                    point.rpki_invalid_ipv4 as i64,
+                    point.rpki_not_found_ipv4 as i64,
+                    point.rpki_valid_ipv6 as i64,
+                    point.rpki_invalid_ipv6 as i64,
+                    point.rpki_not_found_ipv6 as i64,
+                    point.global_volatility_pct as f64,
+                    point.worst_country_code,
+                    point.worst_country_pct as f64,
+                    point.best_country_code,
+                    point.best_country_pct as f64,
+                    point.mitigation_prefixes as i64,
+                    point.mitigation_asns as i64,
+                    point.flapping_asns as i64,
+                    point.flapping_cycles_5m as i64,
+                ],
+            );
+        }
+    }
+
+    pub fn get_metric_history(
+        &self,
+        since_ts: i64,
+        limit: usize,
+    ) -> Vec<crate::livemap_proto::MetricHistoryPoint> {
+        let mut points = Vec::new();
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare(
+                "SELECT ts, ipv4_prefixes, ipv6_prefixes,
+                        rpki_valid_ipv4, rpki_invalid_ipv4, rpki_not_found_ipv4,
+                        rpki_valid_ipv6, rpki_invalid_ipv6, rpki_not_found_ipv6,
+                        global_volatility_pct, worst_country_code, worst_country_pct,
+                        best_country_code, best_country_pct,
+                        mitigation_prefixes, mitigation_asns,
+                        flapping_asns, flapping_cycles_5m
+                 FROM metrics_history
+                 WHERE ts >= ?1
+                 ORDER BY ts DESC
+                 LIMIT ?2",
+            )
+            && let Ok(mut rows) = stmt.query(params![since_ts, limit as i64])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                points.push(crate::livemap_proto::MetricHistoryPoint {
+                    timestamp: row.get::<_, i64>(0).unwrap_or(0),
+                    ipv4_prefixes: row.get::<_, i64>(1).unwrap_or(0).max(0) as u32,
+                    ipv6_prefixes: row.get::<_, i64>(2).unwrap_or(0).max(0) as u32,
+                    rpki_valid_ipv4: row.get::<_, i64>(3).unwrap_or(0).max(0) as u64,
+                    rpki_invalid_ipv4: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                    rpki_not_found_ipv4: row.get::<_, i64>(5).unwrap_or(0).max(0) as u64,
+                    rpki_valid_ipv6: row.get::<_, i64>(6).unwrap_or(0).max(0) as u64,
+                    rpki_invalid_ipv6: row.get::<_, i64>(7).unwrap_or(0).max(0) as u64,
+                    rpki_not_found_ipv6: row.get::<_, i64>(8).unwrap_or(0).max(0) as u64,
+                    global_volatility_pct: row.get::<_, f64>(9).unwrap_or(0.0) as f32,
+                    worst_country_code: row.get::<_, String>(10).unwrap_or_default(),
+                    worst_country_pct: row.get::<_, f64>(11).unwrap_or(0.0) as f32,
+                    best_country_code: row.get::<_, String>(12).unwrap_or_default(),
+                    best_country_pct: row.get::<_, f64>(13).unwrap_or(0.0) as f32,
+                    mitigation_prefixes: row.get::<_, i64>(14).unwrap_or(0).max(0) as u32,
+                    mitigation_asns: row.get::<_, i64>(15).unwrap_or(0).max(0) as u32,
+                    flapping_asns: row.get::<_, i64>(16).unwrap_or(0).max(0) as u32,
+                    flapping_cycles_5m: row.get::<_, i64>(17).unwrap_or(0).max(0) as u32,
+                    ..Default::default()
+                });
+            }
+        }
+        points.reverse();
+        points
     }
 
     pub fn record_activity_frame(&self, frame: &ActivityFrame) {

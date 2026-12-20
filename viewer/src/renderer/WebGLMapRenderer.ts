@@ -1273,6 +1273,9 @@ export class WebGLMapRenderer {
       }
 
       this.mapDirty = false;
+      if (this.reliefLoaded && this.countryIdLoaded) {
+        (window as unknown as { __livemapMapReady?: boolean }).__livemapMapReady = true;
+      }
     }
 
     // Pass 2: Render BGP pulses (Live mode) or animated submarine cable pulses (Backbone mode) into pulseFbo

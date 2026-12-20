@@ -11,6 +11,7 @@ import {
   type FlappingCountry,
   type GetRecentVulnerabilitiesResponse,
   type GetSummaryResponse,
+  type MetricHistoryPoint,
   type MitigationBreakdown,
   type MitigationMarker,
   type MitigationCountry,
@@ -161,6 +162,27 @@ export interface CloudflareOutageItem {
 export const DEFAULT_FLAPPING_MIN_COUNT = 5;
 export const DEFAULT_FLAPPING_HALF_HOUR_MIN_COUNT = 30;
 
+export interface MetricHistoryItem {
+  timestamp: number;
+  ipv4Prefixes: number;
+  ipv6Prefixes: number;
+  rpkiValidIpv4: bigint;
+  rpkiInvalidIpv4: bigint;
+  rpkiNotFoundIpv4: bigint;
+  rpkiValidIpv6: bigint;
+  rpkiInvalidIpv6: bigint;
+  rpkiNotFoundIpv6: bigint;
+  globalVolatilityPct: number;
+  worstCountryCode: string;
+  worstCountryPct: number;
+  bestCountryCode: string;
+  bestCountryPct: number;
+  mitigationPrefixes: number;
+  mitigationAsns: number;
+  flappingAsns: number;
+  flappingCycles5m: number;
+}
+
 export interface TelemetrySnapshot {
   connectionState: ConnectionState;
   endpoint: string;
@@ -195,6 +217,7 @@ export interface TelemetrySnapshot {
   largestOrgName: string;
   largestOrgIpv4Count: bigint;
   rateHistory: RateHistoryPoint[];
+  metricHistory: MetricHistoryItem[];
   sourceStats: EventSourceStat[];
   vulnerabilityCatalog: Pick<GetRecentVulnerabilitiesResponse, 'vulnerabilities' | 'weekly' | 'updatedAt' | 'refreshFailed'> | null;
   cloudflareOutages: CloudflareOutageItem[];
@@ -260,6 +283,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     largestOrgName: '',
     largestOrgIpv4Count: 0n,
     rateHistory: [],
+    metricHistory: [],
     sourceStats: [],
     vulnerabilityCatalog: null,
     cloudflareOutages: [],
@@ -512,6 +536,29 @@ export function mapSummaryResponse(
       routeCount: u.routeCount,
       percentage: u.percentage,
     })),
+    metricHistory:
+      resp.metricHistory.length > 0
+        ? resp.metricHistory.map((p: MetricHistoryPoint) => ({
+            timestamp: Number(p.timestamp),
+            ipv4Prefixes: p.ipv4Prefixes,
+            ipv6Prefixes: p.ipv6Prefixes,
+            rpkiValidIpv4: p.rpkiValidIpv4,
+            rpkiInvalidIpv4: p.rpkiInvalidIpv4,
+            rpkiNotFoundIpv4: p.rpkiNotFoundIpv4,
+            rpkiValidIpv6: p.rpkiValidIpv6,
+            rpkiInvalidIpv6: p.rpkiInvalidIpv6,
+            rpkiNotFoundIpv6: p.rpkiNotFoundIpv6,
+            globalVolatilityPct: p.globalVolatilityPct,
+            worstCountryCode: p.worstCountryCode,
+            worstCountryPct: p.worstCountryPct,
+            bestCountryCode: p.bestCountryCode,
+            bestCountryPct: p.bestCountryPct,
+            mitigationPrefixes: p.mitigationPrefixes,
+            mitigationAsns: p.mitigationAsns,
+            flappingAsns: p.flappingAsns,
+            flappingCycles5m: p.flappingCycles5m,
+          }))
+        : prev.metricHistory,
   };
 }
 

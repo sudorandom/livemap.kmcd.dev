@@ -1,0 +1,3070 @@
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Redirect};
+use axum::routing::get;
+use buffa::{EnumValue, MessageField};
+use chrono::{Timelike, Utc};
+use clap::{Parser, Subcommand};
+use connectrpc::{
+    ConnectError, RequestContext, Response as ServiceResponse, ServiceRequest, ServiceResult,
+    ServiceStream,
+};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::ReceiverStream;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+pub mod audio;
+pub mod cdp_capture;
+pub mod chat;
+pub mod db;
+pub mod digest;
+pub mod oauth;
+pub mod pipeline;
+pub mod platform_api;
+pub mod sysmon;
+pub mod timelapse;
+
+pub mod coordinator {
+    pub use crate::{
+        audio, cdp_capture, chat, db, digest, oauth, pipeline, platform_api, sysmon, timelapse,
+    };
+}
+
+mod proto {
+    connectrpc::include_generated!();
+}
+include!(concat!(env!("OUT_DIR"), "/dashboard_assets.rs"));
+include!(concat!(env!("OUT_DIR"), "/viewer_assets.rs"));
+
+use crate::proto::coordinator::v1::{
+    Ack, AudioCommand, AudioState, BrowserSessionStatus, CaptureEngine, CaptureMode, ChatMessage,
+    CollectorHealth as ProtoCollectorHealth, ConfiguredOutput as ProtoConfiguredOutput,
+    CoordinatorService as CoordinatorTrait, CoordinatorServiceExt, CoordinatorStatus, DailyPost,
+    DailyScheduleConfig as ProtoDailyScheduleConfig, DiscoverChannelResponse,
+    DualPreviewMeta as ProtoDualPreviewMeta, Empty, EventLogEntry, GenerateDailyPostRequest,
+    GetChatHistoryRequest, GetChatHistoryResponse, GetEventLogRequest, GetEventLogResponse,
+    GetRecentDailyPostsResponse, NetworkConfig, OutputActionRequest, OutputIdRequest,
+    OutputPlatform, OutputState, OutputStatus, OverlayMessageConfig, OverlayPosition, PipConfig,
+    PipPosition, PlatformAccountRequest, PreviewMeta as ProtoPreviewMeta, SaveOutputRequest,
+    StreamKeysStatus, StreamMetadataConfig, SystemStatus,
+    TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
+    TimelapseStatus as ProtoTimelapseStatus, TitleScheduleRule, TrackInfo,
+    TriggerDailyUploadRequest, UpdateCaptureConfigRequest, UpdateNetworkConfigRequest,
+    UpdateOutputKeyRequest, UpdateOutputResponse, UpdateOutputVisibilityRequest,
+    UpdateOutputVisibilityResponse, UpdateStreamKeysRequest, ViewCommand, ViewState, ViewerCommand,
+    ViewerHello, ViewerSessionInfo as ProtoViewerSessionInfo, ViewerTelemetry,
+};
+
+const FILE_DESCRIPTOR_SET: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/livemap_descriptor.bin"));
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "livemap-coordinator",
+    about = "Broadcast coordinator, streaming pipeline controller, audio crossfade mixer, and web dashboard for livemap.kmcd.dev"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
+    /// Listen address for ConnectRPC command/control + embedded dashboard
+    #[arg(short, long, default_value = "0.0.0.0:50052")]
+    listen: String,
+
+    /// Collector ConnectRPC endpoint URL
+    #[arg(long, default_value = "http://127.0.0.1:50051")]
+    collector_url: String,
+
+    /// Optional custom Viewer URL override (defaults to the built-in viewer hosted at <public_url>/viewer/)
+    #[arg(long)]
+    viewer_url: Option<String>,
+
+    /// Public coordinator URL passed to the viewer for C2 connection
+    #[arg(long, default_value = "http://127.0.0.1:50052")]
+    public_url: String,
+
+    /// Optional external hostname or public origin URL for remote access and OAuth callbacks (or set LIVEMAP_HOSTNAME)
+    #[arg(long)]
+    hostname: Option<String>,
+
+    /// SQLite database path for coordinator persistence
+    #[arg(long, default_value = "db/coordinator.db")]
+    db_path: PathBuf,
+
+    /// Directory containing rendered soundtrack MP3s
+    #[arg(long, default_value = "music/out")]
+    music_dir: PathBuf,
+
+    /// Directory containing Csound .csd track sources for metadata
+    #[arg(long, default_value = "music/tracks")]
+    csd_dir: PathBuf,
+
+    /// Local MediaMTX RTMP relay base URL
+    #[arg(long, default_value = "rtmp://127.0.0.1:1935")]
+    mediamtx_url: String,
+
+    /// Capture engine: auto | gstreamer-wpe | cage-chromium | macos-sck-vt | chrome-ffmpeg | fake
+    #[arg(long, default_value = "auto")]
+    capture_engine: String,
+
+    /// Capture mode: browser | fake
+    #[arg(long, default_value = "browser")]
+    capture_mode: String,
+
+    /// Detached media worker (livemap-streamer) control URL, or "in-process" to disable
+    #[arg(long, default_value = "http://127.0.0.1:50053")]
+    streamer_url: String,
+
+    /// CORS allowed origin (default "*")
+    #[arg(long, default_value = "*")]
+    cors_origin: String,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Run the coordinator daemon and dashboard server (default)
+    Serve,
+    /// Generate (and optionally publish) a smart daily event digest for YouTube & Twitch
+    DailyPost {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        publish: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ViewSettings {
+    active_slide: String,
+    auto_cycle: bool,
+    map_lens: String,
+    clean_mode: bool,
+    vertical_mode: bool,
+    show_track_overlay: bool,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            active_slide: String::new(),
+            auto_cycle: true,
+            map_lens: "auto".to_string(),
+            clean_mode: false,
+            vertical_mode: false,
+            show_track_overlay: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OverlaySettings {
+    visible: bool,
+    title: String,
+    body: String,
+    position: String,
+    expires_at: i64,
+    accent_color: String,
+    #[serde(default = "default_overlay_x_pct")]
+    x_pct: f32,
+    #[serde(default = "default_overlay_y_pct")]
+    y_pct: f32,
+}
+
+fn default_overlay_x_pct() -> f32 {
+    50.0
+}
+
+fn default_overlay_y_pct() -> f32 {
+    75.0
+}
+
+impl Default for OverlaySettings {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            title: String::new(),
+            body: String::new(),
+            position: "above_deck".to_string(),
+            expires_at: 0,
+            accent_color: "#5fd4ff".to_string(),
+            x_pct: 50.0,
+            y_pct: 75.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CollectorHealth {
+    pub url: String,
+    pub reachable: bool,
+    pub loading_historical: bool,
+    pub latency_ms: u32,
+    pub messages_per_second: f64,
+    pub ipv4_prefix_count: u32,
+    pub ipv6_prefix_count: u32,
+    pub asn_count: u32,
+    pub max_lag_seconds: u32,
+    pub last_checked_at: i64,
+    pub last_ok_at: i64,
+    pub last_error: String,
+}
+
+struct CoordinatorState {
+    db: db::CoordinatorDb,
+    sysmon: sysmon::SystemMonitor,
+    audio: Arc<audio::AudioEngine>,
+    streams: Arc<pipeline::StreamManager>,
+    chat: Arc<chat::ChatHub>,
+    platform_sync: Arc<platform_api::PlatformSync>,
+    oauth: Arc<oauth::OAuthManager>,
+    collector_url: String,
+    collector_proxy: reqwest::Client,
+    public_url: String,
+    public_hostname: RwLock<String>,
+    collector_health: Arc<RwLock<CollectorHealth>>,
+    view: RwLock<ViewSettings>,
+    overlay: RwLock<OverlaySettings>,
+    vertical_overlay: RwLock<OverlaySettings>,
+    daily_schedule: RwLock<digest::DailyScheduleConfig>,
+    timelapse: Arc<timelapse::TimelapseManager>,
+    viewer_cmd_tx: broadcast::Sender<ViewerCommand>,
+}
+
+impl CoordinatorState {
+    fn build_viewer_command(&self, reload: bool) -> ViewerCommand {
+        let view = self.view.read().clone();
+        let overlay = self.overlay.read().clone();
+        let vertical_overlay = self.vertical_overlay.read().clone();
+        let audio = self.audio.snapshot();
+        let track = audio.current_track().map(track_to_proto);
+
+        ViewerCommand {
+            timestamp: Utc::now().timestamp(),
+            view: MessageField::some(view_to_proto(&view)),
+            overlay: MessageField::some(overlay_to_proto(&overlay, "normal")),
+            vertical_overlay: MessageField::some(overlay_to_proto(&vertical_overlay, "vertical")),
+            current_track: MessageField::from(track),
+            audio_playing: audio.playing,
+            reload,
+            ..Default::default()
+        }
+    }
+
+    fn broadcast_viewer_update(&self, reload: bool) {
+        let _ = self.viewer_cmd_tx.send(self.build_viewer_command(reload));
+    }
+
+    fn build_status(&self) -> CoordinatorStatus {
+        let sys = self.sysmon.sample();
+        let collector = self.collector_health.read().clone();
+        let audio = self.audio.snapshot();
+        let view = self.view.read().clone();
+        let overlay = self.overlay.read().clone();
+        let vertical_overlay = self.vertical_overlay.read().clone();
+        let pip = self.streams.pip_config();
+        let meta = self.platform_sync.get_metadata();
+        let browser = self.streams.browser_status();
+        let keys = self.db.get_keys_summary();
+        let daily_schedule = self.daily_schedule.read().clone();
+        let timelapse_schedule = self.timelapse.schedule();
+        let timelapse_status = self.timelapse.status();
+        let preview = self.streams.preview_meta();
+        let previews = self.streams.dual_preview_meta();
+        let public_hostname = self.public_hostname.read().clone();
+        let public_origin = normalize_public_origin(&public_hostname).unwrap_or_default();
+        let viewer_counts = self.platform_sync.get_viewer_counts();
+        let outputs = self
+            .streams
+            .list_outputs()
+            .into_iter()
+            .map(|mut o| {
+                o.viewer_count = if o.state == pipeline::RunState::Running {
+                    viewer_counts.get(&o.id).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                output_to_proto(o)
+            })
+            .collect();
+        let configured_outputs = self
+            .streams
+            .list_configured_outputs()
+            .into_iter()
+            .map(configured_output_to_proto)
+            .collect();
+
+        CoordinatorStatus {
+            timestamp: Utc::now().timestamp(),
+            system: MessageField::some(SystemStatus {
+                cpu_percent: sys.cpu_percent,
+                memory_used_bytes: sys.memory_used_bytes,
+                memory_total_bytes: sys.memory_total_bytes,
+                gpu_percent: sys.gpu_percent,
+                gpu_temp_c: sys.gpu_temp_c,
+                gpu_vram_used_bytes: sys.gpu_vram_used_bytes,
+                gpu_vram_total_bytes: sys.gpu_vram_total_bytes,
+                gpu_name: sys.gpu_name,
+                hostname: sys.hostname,
+                os: sys.os,
+                uptime_seconds: sys.uptime_seconds,
+                ..Default::default()
+            }),
+            outputs,
+            audio: MessageField::some(audio_to_proto(&audio)),
+            view: MessageField::some(view_to_proto(&view)),
+            overlay: MessageField::some(overlay_to_proto(&overlay, "normal")),
+            vertical_overlay: MessageField::some(overlay_to_proto(&vertical_overlay, "vertical")),
+            pip: MessageField::some(pip_to_proto(&pip)),
+            metadata: MessageField::some(metadata_to_proto(&meta)),
+            browser: MessageField::some(browser_to_proto(&browser)),
+            keys: MessageField::some(keys_to_proto(&keys)),
+            collector: MessageField::some(collector_to_proto(&collector)),
+            configured_outputs,
+            daily_schedule: MessageField::some(daily_schedule_to_proto(&daily_schedule)),
+            timelapse_schedule: MessageField::some(timelapse_schedule_to_proto(
+                &timelapse_schedule,
+            )),
+            timelapse_status: MessageField::some(timelapse_status_to_proto(&timelapse_status)),
+            preview: MessageField::some(preview_to_proto(&preview)),
+            previews: MessageField::some(dual_preview_to_proto(&previews)),
+            public_hostname,
+            public_origin,
+            ..Default::default()
+        }
+    }
+}
+
+struct CoordinatorRpcImpl {
+    state: Arc<CoordinatorState>,
+}
+
+#[allow(refining_impl_trait)]
+impl CoordinatorTrait for CoordinatorRpcImpl {
+    async fn get_status(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<CoordinatorStatus> {
+        Ok(ServiceResponse::new(self.state.build_status()))
+    }
+
+    async fn stream_status(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<ServiceStream<CoordinatorStatus>> {
+        let state = self.state.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                ticker.tick().await;
+                if tx.send(Ok(state.build_status())).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(ServiceResponse::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn subscribe_viewer_commands(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ViewerHello>,
+    ) -> ServiceResult<ServiceStream<ViewerCommand>> {
+        let hello = req.to_owned_message();
+        let is_preview = pipeline::is_preview_session(&hello.session_id, &hello.mode);
+        if !is_preview {
+            self.state
+                .streams
+                .register_viewer_hello(&hello.session_id, &hello.mode);
+            log::info!(
+                "[ViewerC2] Connected viewer session={} mode={}",
+                hello.session_id,
+                hello.mode
+            );
+        }
+        let initial = self.state.build_viewer_command(false);
+        let mut rx_bcast = self.state.viewer_cmd_tx.subscribe();
+        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        let streams_ref = self.state.streams.clone();
+        let sid = hello.session_id.clone();
+        tokio::spawn(async move {
+            if tx.send(Ok(initial)).await.is_err() {
+                if !is_preview {
+                    streams_ref.unregister_viewer_session(&sid);
+                }
+                return;
+            }
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => {
+                        break;
+                    }
+                    msg = rx_bcast.recv() => {
+                        match msg {
+                            Ok(cmd) => {
+                                if tx.send(Ok(cmd)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+            if !is_preview {
+                streams_ref.unregister_viewer_session(&sid);
+            }
+        });
+        Ok(ServiceResponse::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn report_viewer_telemetry(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ViewerTelemetry>,
+    ) -> ServiceResult<Ack> {
+        let t = req.to_owned_message();
+        self.state.streams.record_viewer_telemetry(
+            &t.session_id,
+            t.ready,
+            t.fps,
+            t.js_heap_used_bytes,
+            &t.last_error,
+        );
+        Ok(ServiceResponse::new(Ack {
+            ok: true,
+            message: "ok".to_string(),
+            ..Default::default()
+        }))
+    }
+
+    async fn start_output(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, OutputActionRequest>,
+    ) -> ServiceResult<Ack> {
+        let r = req.to_owned_message();
+        let id = if !r.id.trim().is_empty() {
+            r.id.trim().to_string()
+        } else {
+            let kind = proto_to_output_kind(r.platform);
+            let Some(found) = self.state.streams.find_first_id_by_kind(kind) else {
+                return Ok(ServiceResponse::new(Ack {
+                    ok: false,
+                    message: format!("No {} output configured", kind.as_str()),
+                    ..Default::default()
+                }));
+            };
+            found
+        };
+        ensure_output_oauth_prereqs(&self.state, &id).await;
+        match self.state.streams.start_output(&id, "dashboard").await {
+            Ok(msg) => {
+                if let Some(cfg) = self.state.streams.get_output_config(&id)
+                    && cfg.kind == pipeline::OutputKind::Youtube
+                {
+                    let ps = self.state.platform_sync.clone();
+                    let key = self.state.streams.resolve_output_stream_key(&id);
+                    tokio::spawn(async move {
+                        ps.sync_youtube_visibility(
+                            &cfg.visibility,
+                            &cfg.name,
+                            key.as_deref(),
+                            true,
+                        )
+                        .await;
+                    });
+                }
+                Ok(ServiceResponse::new(Ack {
+                    ok: true,
+                    message: msg,
+                    ..Default::default()
+                }))
+            }
+            Err(err) => Ok(ServiceResponse::new(Ack {
+                ok: false,
+                message: err,
+                ..Default::default()
+            })),
+        }
+    }
+
+    async fn stop_output(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, OutputActionRequest>,
+    ) -> ServiceResult<Ack> {
+        let r = req.to_owned_message();
+        if !r.id.trim().is_empty() {
+            self.state
+                .streams
+                .stop_output(r.id.trim(), "dashboard")
+                .await;
+            return Ok(ServiceResponse::new(Ack {
+                ok: true,
+                message: "Output stopped".to_string(),
+                ..Default::default()
+            }));
+        }
+        let kind = proto_to_output_kind(r.platform);
+        if let Some(id) = self.state.streams.find_first_id_by_kind(kind) {
+            self.state.streams.stop_output(&id, "dashboard").await;
+        }
+        Ok(ServiceResponse::new(Ack {
+            ok: true,
+            message: format!("Stopped {}", kind.as_str()),
+            ..Default::default()
+        }))
+    }
+
+    async fn restart_output(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, OutputActionRequest>,
+    ) -> ServiceResult<Ack> {
+        let r = req.to_owned_message();
+        let id = if !r.id.trim().is_empty() {
+            r.id.trim().to_string()
+        } else {
+            let kind = proto_to_output_kind(r.platform);
+            let Some(found) = self.state.streams.find_first_id_by_kind(kind) else {
+                return Ok(ServiceResponse::new(Ack {
+                    ok: false,
+                    message: format!("No {} output configured", kind.as_str()),
+                    ..Default::default()
+                }));
+            };
+            found
+        };
+        ensure_output_oauth_prereqs(&self.state, &id).await;
+        match self.state.streams.restart_output(&id, "dashboard").await {
+            Ok(msg) => Ok(ServiceResponse::new(Ack {
+                ok: true,
+                message: msg,
+                ..Default::default()
+            })),
+            Err(err) => Ok(ServiceResponse::new(Ack {
+                ok: false,
+                message: err,
+                ..Default::default()
+            })),
+        }
+    }
+
+    async fn end_output_broadcast(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, OutputIdRequest>,
+    ) -> ServiceResult<Ack> {
+        let id = req.to_owned_message().id;
+        let Some(cfg) = self.state.streams.get_output_config(&id) else {
+            return Ok(ServiceResponse::new(Ack {
+                ok: false,
+                message: "Output not found".to_string(),
+                ..Default::default()
+            }));
+        };
+        let _ = self.state.streams.stop_output(&id, "dashboard").await;
+        match cfg.kind {
+            pipeline::OutputKind::Youtube => {
+                let key = self.state.streams.resolve_output_stream_key(&id);
+                match self
+                    .state
+                    .platform_sync
+                    .end_youtube_broadcast_for_output(&cfg.id, &cfg.name, key.as_deref())
+                    .await
+                {
+                    Ok(msg) => Ok(ServiceResponse::new(Ack {
+                        ok: true,
+                        message: msg,
+                        ..Default::default()
+                    })),
+                    Err(err) => Ok(ServiceResponse::new(Ack {
+                        ok: false,
+                        message: err,
+                        ..Default::default()
+                    })),
+                }
+            }
+            _ => Ok(ServiceResponse::new(Ack {
+                ok: true,
+                message: format!("Stopped '{}'", cfg.name),
+                ..Default::default()
+            })),
+        }
+    }
+
+    async fn create_output(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, SaveOutputRequest>,
+    ) -> ServiceResult<OutputStatus> {
+        let body = req.to_owned_message();
+        let has_manual_key = body
+            .stream_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty());
+        let cfg = pipeline::ConfiguredOutput {
+            id: body.id,
+            name: body.name,
+            kind: parse_output_kind_str(&body.kind),
+            resolution: body.resolution,
+            fps: if body.fps == 0 { 30 } else { body.fps },
+            bitrate_kbps: body.bitrate_kbps,
+            variant: if body.variant.trim().is_empty() {
+                "standard".to_string()
+            } else {
+                body.variant
+            },
+            target_url: body.target_url,
+            visibility: if body.visibility.trim().is_empty() {
+                "public".to_string()
+            } else {
+                body.visibility
+            },
+        };
+        let mut created = self
+            .state
+            .streams
+            .add_output(cfg, body.stream_key, "dashboard");
+        if !has_manual_key {
+            match created.kind {
+                pipeline::OutputKind::Youtube => {
+                    if let Ok((_, key)) = self
+                        .state
+                        .platform_sync
+                        .provision_youtube_stream_key(&created.id, &created.name)
+                        .await
+                    {
+                        self.state
+                            .streams
+                            .update_output_key(&created.id, &key, "youtube-oauth");
+                        created.key_configured = true;
+                    }
+                }
+                pipeline::OutputKind::Twitch => {
+                    if let Ok(key) = self
+                        .state
+                        .platform_sync
+                        .fetch_twitch_stream_key(Some(&created.id), &created.name)
+                        .await
+                    {
+                        self.state
+                            .streams
+                            .update_output_key(&created.id, &key, "twitch-oauth");
+                        created.key_configured = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(ServiceResponse::new(output_to_proto(created)))
+    }
+
+    async fn update_output(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, SaveOutputRequest>,
+    ) -> ServiceResult<UpdateOutputResponse> {
+        let body = req.to_owned_message();
+        let id = body.id.clone();
+        let patch = pipeline::ConfiguredOutput {
+            id: id.clone(),
+            name: body.name,
+            kind: parse_output_kind_str(&body.kind),
+            resolution: body.resolution,
+            fps: if body.fps == 0 { 30 } else { body.fps },
+            bitrate_kbps: body.bitrate_kbps,
+            variant: if body.variant.trim().is_empty() {
+                "standard".to_string()
+            } else {
+                body.variant
+            },
+            target_url: body.target_url,
+            visibility: if body.visibility.trim().is_empty() {
+                "public".to_string()
+            } else {
+                body.visibility
+            },
+        };
+        match self
+            .state
+            .streams
+            .update_output(&id, patch, body.stream_key, "dashboard")
+        {
+            Some((cfg, was_running)) => {
+                if cfg.kind == pipeline::OutputKind::Youtube {
+                    let ps = self.state.platform_sync.clone();
+                    let vis = cfg.visibility.clone();
+                    let name = cfg.name.clone();
+                    let key = self.state.streams.resolve_output_stream_key(&id);
+                    tokio::spawn(async move {
+                        ps.sync_youtube_visibility(&vis, &name, key.as_deref(), false)
+                            .await;
+                    });
+                }
+                let message = if was_running {
+                    format!(
+                        "Saved '{}' (restart stream to apply layout/encoding changes)",
+                        cfg.name
+                    )
+                } else {
+                    format!("Saved '{}'", cfg.name)
+                };
+                Ok(ServiceResponse::new(UpdateOutputResponse {
+                    ok: true,
+                    message,
+                    was_running,
+                    output: MessageField::some(configured_output_to_proto(cfg)),
+                    ..Default::default()
+                }))
+            }
+            None => Ok(ServiceResponse::new(UpdateOutputResponse {
+                ok: false,
+                message: "Output not found".to_string(),
+                ..Default::default()
+            })),
+        }
+    }
+
+    async fn delete_output(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, OutputIdRequest>,
+    ) -> ServiceResult<Ack> {
+        let id = req.to_owned_message().id;
+        let ok = self.state.streams.delete_output(&id, "dashboard").await;
+        Ok(ServiceResponse::new(Ack {
+            ok,
+            message: if ok {
+                "Output removed".to_string()
+            } else {
+                "Output not found".to_string()
+            },
+            ..Default::default()
+        }))
+    }
+
+    async fn update_output_key(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, UpdateOutputKeyRequest>,
+    ) -> ServiceResult<Ack> {
+        let r = req.to_owned_message();
+        let ok = self
+            .state
+            .streams
+            .update_output_key(&r.id, &r.stream_key, "dashboard");
+        Ok(ServiceResponse::new(Ack {
+            ok,
+            message: if ok {
+                "Stream key updated".to_string()
+            } else {
+                "Output not found".to_string()
+            },
+            ..Default::default()
+        }))
+    }
+
+    async fn provision_output_key(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, OutputIdRequest>,
+    ) -> ServiceResult<Ack> {
+        let id = req.to_owned_message().id;
+        let Some(cfg) = self.state.streams.get_output_config(&id) else {
+            return Ok(ServiceResponse::new(Ack {
+                ok: false,
+                message: "Output not found".to_string(),
+                ..Default::default()
+            }));
+        };
+        let (ok, message) = match cfg.kind {
+            pipeline::OutputKind::Youtube => match self
+                .state
+                .platform_sync
+                .provision_youtube_stream_key(&cfg.id, &cfg.name)
+                .await
+            {
+                Ok((sid, key)) => {
+                    self.state
+                        .streams
+                        .update_output_key(&cfg.id, &key, "youtube-oauth");
+                    (
+                        true,
+                        format!(
+                            "Synced YouTube stream key for '{}' (stream {sid})",
+                            cfg.name
+                        ),
+                    )
+                }
+                Err(err) => (false, err),
+            },
+            pipeline::OutputKind::Twitch => match self
+                .state
+                .platform_sync
+                .fetch_twitch_stream_key(Some(&cfg.id), &cfg.name)
+                .await
+            {
+                Ok(key) => {
+                    self.state
+                        .streams
+                        .update_output_key(&cfg.id, &key, "twitch-oauth");
+                    (
+                        true,
+                        format!("Fetched Twitch stream key via OAuth for '{}'", cfg.name),
+                    )
+                }
+                Err(err) => (false, err),
+            },
+            _ => (
+                false,
+                "OAuth stream key management only applies to YouTube and Twitch outputs"
+                    .to_string(),
+            ),
+        };
+        Ok(ServiceResponse::new(Ack {
+            ok,
+            message,
+            ..Default::default()
+        }))
+    }
+
+    async fn update_output_visibility(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, UpdateOutputVisibilityRequest>,
+    ) -> ServiceResult<UpdateOutputVisibilityResponse> {
+        let r = req.to_owned_message();
+        match self
+            .state
+            .streams
+            .update_output_visibility(&r.id, &r.visibility, "dashboard")
+        {
+            Some((kind, name, vis)) => {
+                let mut msg = format!("Visibility set to {vis} for {name}");
+                if kind == pipeline::OutputKind::Youtube {
+                    let keys = self.state.db.get_keys_summary();
+                    if !keys.youtube_oauth_set && !keys.youtube_refresh_set {
+                        msg = format!(
+                            "Saved '{vis}' for {name} locally, but YouTube OAuth is not connected (RTMP cannot enforce privacy without OAuth)"
+                        );
+                    }
+                    let ps = self.state.platform_sync.clone();
+                    let vis_copy = vis.clone();
+                    let name_copy = name.clone();
+                    let key = self.state.streams.resolve_output_stream_key(&r.id);
+                    tokio::spawn(async move {
+                        ps.sync_youtube_visibility(&vis_copy, &name_copy, key.as_deref(), false)
+                            .await;
+                    });
+                }
+                Ok(ServiceResponse::new(UpdateOutputVisibilityResponse {
+                    ok: true,
+                    visibility: vis,
+                    message: msg,
+                    ..Default::default()
+                }))
+            }
+            None => Ok(ServiceResponse::new(UpdateOutputVisibilityResponse {
+                ok: false,
+                visibility: String::new(),
+                message: "Output not found".to_string(),
+                ..Default::default()
+            })),
+        }
+    }
+
+    async fn update_stream_keys(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, UpdateStreamKeysRequest>,
+    ) -> ServiceResult<StreamKeysStatus> {
+        let r = req.to_owned_message();
+        if let Some(k) = r.youtube_stream_key {
+            let _ = self.state.db.set_secret("youtube_stream_key", &k);
+        }
+        if let Some(k) = r.twitch_stream_key {
+            let _ = self.state.db.set_secret("twitch_stream_key", &k);
+        }
+        if let Some(k) = r.youtube_client_id {
+            let _ = self.state.db.set_secret("youtube_client_id", &k);
+        }
+        if let Some(k) = r.youtube_client_secret {
+            let _ = self.state.db.set_secret("youtube_client_secret", &k);
+        }
+        let yt_token_saved = if let Some(k) = r.youtube_oauth_token {
+            let _ = self.state.db.set_secret("youtube_oauth_token", &k);
+            let _ = self
+                .state
+                .db
+                .set_setting_json("youtube_token_expires_at", &0i64);
+            Some(k)
+        } else {
+            None
+        };
+        if let Some(k) = r.youtube_refresh_token {
+            let _ = self.state.db.set_secret("youtube_refresh_token", &k);
+        }
+        if let Some(k) = r.twitch_client_id {
+            let _ = self.state.db.set_secret("twitch_client_id", &k);
+        }
+        if let Some(k) = r.twitch_client_secret {
+            let _ = self.state.db.set_secret("twitch_client_secret", &k);
+        }
+        let tw_token_saved = if let Some(k) = r.twitch_oauth_token {
+            let _ = self.state.db.set_secret("twitch_oauth_token", &k);
+            let _ = self
+                .state
+                .db
+                .set_setting_json("twitch_token_expires_at", &0i64);
+            Some(k)
+        } else {
+            None
+        };
+        if let Some(k) = r.twitch_refresh_token {
+            let _ = self.state.db.set_secret("twitch_refresh_token", &k);
+        }
+        if let Some(v) = r.youtube_channel_id {
+            let _ = self.state.db.set_setting_json("youtube_channel_id", &v);
+        }
+        if let Some(v) = r.twitch_channel {
+            let _ = self.state.db.set_setting_json("twitch_channel", &v);
+        }
+        if let Some(v) = r.file_output_path {
+            let _ = self.state.db.set_setting_json("file_output_path", &v);
+        }
+        if let Some(tok) = yt_token_saved.filter(|s| !s.trim().is_empty()) {
+            let _ = oauth::discover_youtube_channel(
+                &self.state.db,
+                self.state.oauth.http(),
+                tok.trim(),
+            )
+            .await;
+        }
+        if let Some(tok) = tw_token_saved.filter(|s| !s.trim().is_empty()) {
+            let _ =
+                oauth::discover_twitch_channel(&self.state.db, self.state.oauth.http(), tok.trim())
+                    .await;
+        }
+        self.state.db.log_event(
+            "human",
+            "info",
+            "dashboard",
+            "Updated platform account credentials",
+            &serde_json::json!({}),
+        );
+        Ok(ServiceResponse::new(keys_to_proto(
+            &self.state.db.get_keys_summary(),
+        )))
+    }
+
+    async fn get_stream_keys_status(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<StreamKeysStatus> {
+        Ok(ServiceResponse::new(keys_to_proto(
+            &self.state.db.get_keys_summary(),
+        )))
+    }
+
+    async fn discover_platform_channel(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, PlatformAccountRequest>,
+    ) -> ServiceResult<DiscoverChannelResponse> {
+        let plat = req.to_owned_message().platform.to_ascii_lowercase();
+        match plat.as_str() {
+            "youtube" => {
+                let Some(token) =
+                    oauth::get_valid_youtube_token(&self.state.db, self.state.oauth.http()).await
+                else {
+                    return Ok(ServiceResponse::new(DiscoverChannelResponse {
+                        ok: false,
+                        message: "No YouTube OAuth token configured yet.".to_string(),
+                        ..Default::default()
+                    }));
+                };
+                match oauth::discover_youtube_channel(
+                    &self.state.db,
+                    self.state.oauth.http(),
+                    &token,
+                )
+                .await
+                {
+                    Ok(ch) => Ok(ServiceResponse::new(DiscoverChannelResponse {
+                        ok: true,
+                        message: format!("Discovered YouTube channel: {} ({})", ch.title, ch.id),
+                        channel_id: ch.id,
+                        channel_title: ch.title,
+                        channel_handle: ch.handle,
+                        ..Default::default()
+                    })),
+                    Err(err) => Ok(ServiceResponse::new(DiscoverChannelResponse {
+                        ok: false,
+                        message: err,
+                        ..Default::default()
+                    })),
+                }
+            }
+            "twitch" => {
+                let Some(token) =
+                    oauth::get_valid_twitch_token(&self.state.db, self.state.oauth.http()).await
+                else {
+                    return Ok(ServiceResponse::new(DiscoverChannelResponse {
+                        ok: false,
+                        message: "No Twitch OAuth token configured yet.".to_string(),
+                        ..Default::default()
+                    }));
+                };
+                match oauth::discover_twitch_channel(
+                    &self.state.db,
+                    self.state.oauth.http(),
+                    &token,
+                )
+                .await
+                {
+                    Ok(ch) => Ok(ServiceResponse::new(DiscoverChannelResponse {
+                        ok: true,
+                        message: format!("Discovered Twitch channel: {}", ch.handle),
+                        channel_id: ch.id,
+                        channel_title: ch.title,
+                        channel_handle: ch.handle,
+                        ..Default::default()
+                    })),
+                    Err(err) => Ok(ServiceResponse::new(DiscoverChannelResponse {
+                        ok: false,
+                        message: err,
+                        ..Default::default()
+                    })),
+                }
+            }
+            _ => Ok(ServiceResponse::new(DiscoverChannelResponse {
+                ok: false,
+                message: format!("Unsupported platform '{plat}'"),
+                ..Default::default()
+            })),
+        }
+    }
+
+    async fn disconnect_platform_account(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, PlatformAccountRequest>,
+    ) -> ServiceResult<StreamKeysStatus> {
+        match req
+            .to_owned_message()
+            .platform
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "youtube" => self.state.oauth.disconnect_youtube(),
+            "twitch" => self.state.oauth.disconnect_twitch(),
+            _ => {}
+        }
+        Ok(ServiceResponse::new(keys_to_proto(
+            &self.state.db.get_keys_summary(),
+        )))
+    }
+
+    async fn update_network_config(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, UpdateNetworkConfigRequest>,
+    ) -> ServiceResult<NetworkConfig> {
+        let cleaned = req.to_owned_message().public_hostname.trim().to_string();
+        let origin = normalize_public_origin(&cleaned).unwrap_or_default();
+        *self.state.public_hostname.write() = cleaned.clone();
+        let _ = self.state.db.set_setting_json("public_hostname", &cleaned);
+        self.state.db.log_event(
+            "human",
+            "info",
+            "dashboard",
+            &if cleaned.is_empty() {
+                "Cleared public hostname (using automatic request host detection)".to_string()
+            } else {
+                format!("Updated public hostname to '{cleaned}' (origin: {origin})")
+            },
+            &serde_json::json!({ "public_hostname": cleaned, "public_origin": origin }),
+        );
+        Ok(ServiceResponse::new(NetworkConfig {
+            ok: true,
+            public_hostname: cleaned,
+            public_origin: origin,
+            ..Default::default()
+        }))
+    }
+
+    async fn update_capture_config(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, UpdateCaptureConfigRequest>,
+    ) -> ServiceResult<BrowserSessionStatus> {
+        let r = req.to_owned_message();
+        let mode = parse_capture_mode(&r.capture_mode);
+        let engine = parse_capture_engine(&r.capture_engine);
+        let next =
+            self.state
+                .streams
+                .update_capture_config(mode, engine, r.viewer_url, "dashboard");
+        Ok(ServiceResponse::new(browser_to_proto(&next)))
+    }
+
+    async fn restart_streamer(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<Ack> {
+        match self.state.streams.restart_streamer("dashboard").await {
+            Ok(msg) => Ok(ServiceResponse::new(Ack {
+                ok: true,
+                message: msg,
+                ..Default::default()
+            })),
+            Err(err) => Ok(ServiceResponse::new(Ack {
+                ok: false,
+                message: err,
+                ..Default::default()
+            })),
+        }
+    }
+
+    async fn capture_preview(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<ProtoDualPreviewMeta> {
+        let previews = self.state.streams.capture_preview_now().await;
+        Ok(ServiceResponse::new(dual_preview_to_proto(&previews)))
+    }
+
+    async fn control_audio(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, AudioCommand>,
+    ) -> ServiceResult<AudioState> {
+        let cmd = req.to_owned_message();
+        apply_audio_action(
+            &self.state,
+            &cmd.action,
+            cmd.volume,
+            cmd.track_id,
+            cmd.crossfade_ms,
+        )
+        .await;
+        Ok(ServiceResponse::new(audio_to_proto(
+            &self.state.audio.snapshot(),
+        )))
+    }
+
+    async fn control_view(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ViewCommand>,
+    ) -> ServiceResult<ViewState> {
+        let cmd = req.to_owned_message();
+        let next = {
+            let mut v = self.state.view.write();
+            if let Some(s) = cmd.set_slide {
+                v.active_slide = s;
+            }
+            if let Some(ac) = cmd.auto_cycle {
+                v.auto_cycle = ac;
+            }
+            if let Some(l) = cmd.map_lens {
+                v.map_lens = l;
+            }
+            if let Some(cm) = cmd.clean_mode {
+                v.clean_mode = cm;
+            }
+            if let Some(vm) = cmd.vertical_mode {
+                v.vertical_mode = vm;
+            }
+            if let Some(st) = cmd.show_track_overlay {
+                v.show_track_overlay = st;
+            }
+            v.clone()
+        };
+        let _ = self.state.db.set_setting_json("view_state", &next);
+        self.state.db.log_event(
+            "human",
+            "info",
+            "dashboard",
+            &format!(
+                "Updated view (slide={}, auto_cycle={})",
+                next.active_slide, next.auto_cycle
+            ),
+            &serde_json::to_value(&next).unwrap_or_default(),
+        );
+        self.state.broadcast_viewer_update(false);
+        Ok(ServiceResponse::new(view_to_proto(&next)))
+    }
+
+    async fn set_overlay_message(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, OverlayMessageConfig>,
+    ) -> ServiceResult<OverlayMessageConfig> {
+        let r = req.to_owned_message();
+        let is_vertical = r.layout.eq_ignore_ascii_case("vertical");
+        let layout_label = if is_vertical { "vertical" } else { "normal" };
+        let next = OverlaySettings {
+            visible: r.visible,
+            title: r.title,
+            body: r.body,
+            position: proto_to_overlay_pos(r.position),
+            expires_at: r.expires_at,
+            accent_color: if r.accent_color.is_empty() {
+                "#5fd4ff".to_string()
+            } else {
+                r.accent_color
+            },
+            x_pct: r.x_pct.clamp(0.0, 100.0),
+            y_pct: r.y_pct.clamp(0.0, 100.0),
+        };
+        if is_vertical {
+            *self.state.vertical_overlay.write() = next.clone();
+            let _ = self
+                .state
+                .db
+                .set_setting_json("vertical_overlay_config", &next);
+        } else {
+            *self.state.overlay.write() = next.clone();
+            let _ = self.state.db.set_setting_json("overlay_config", &next);
+        }
+        self.state.db.log_event(
+            "human",
+            "info",
+            "dashboard",
+            &format!(
+                "Updated {layout_label} overlay message (visible={})",
+                next.visible
+            ),
+            &serde_json::to_value(&next).unwrap_or_default(),
+        );
+        self.state.broadcast_viewer_update(false);
+        Ok(ServiceResponse::new(overlay_to_proto(&next, layout_label)))
+    }
+
+    async fn set_pip_config(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, PipConfig>,
+    ) -> ServiceResult<PipConfig> {
+        let r = req.to_owned_message();
+        let next = self.state.streams.set_pip_config(pipeline::PipSettings {
+            enabled: r.enabled,
+            url: r.url,
+            position: proto_to_pip_pos(r.position),
+            x: r.x,
+            y: r.y,
+            width: if r.width == 0 { 960 } else { r.width },
+            height: if r.height == 0 { 540 } else { r.height },
+            opacity: if r.opacity <= 0.0 { 1.0 } else { r.opacity },
+        });
+        Ok(ServiceResponse::new(pip_to_proto(&next)))
+    }
+
+    async fn update_stream_metadata(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, StreamMetadataConfig>,
+    ) -> ServiceResult<StreamMetadataConfig> {
+        let r = req.to_owned_message();
+        let next = platform_api::StreamMetadataState {
+            youtube_title: r.youtube_title,
+            youtube_description: r.youtube_description,
+            youtube_tags: r.youtube_tags,
+            twitch_title: r.twitch_title,
+            twitch_category: r.twitch_category,
+            twitch_tags: r.twitch_tags,
+            auto_like_youtube: r.auto_like_youtube,
+            title_rotation_enabled: r.title_rotation_enabled,
+            title_rotation_minutes: if r.title_rotation_minutes == 0 {
+                60
+            } else {
+                r.title_rotation_minutes
+            },
+            rotating_titles: r.rotating_titles,
+            schedule_rules: r
+                .schedule_rules
+                .into_iter()
+                .map(|rule| platform_api::TitleRule {
+                    id: rule.id,
+                    name: rule.name,
+                    trigger_type: rule.trigger_type,
+                    trigger_expr: rule.trigger_expr,
+                    youtube_title: rule.youtube_title,
+                    twitch_title: rule.twitch_title,
+                    enabled: rule.enabled,
+                })
+                .collect(),
+        };
+        let saved = self
+            .state
+            .platform_sync
+            .update_metadata(next, "dashboard")
+            .await;
+        Ok(ServiceResponse::new(metadata_to_proto(&saved)))
+    }
+
+    async fn trigger_browser_switchover(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<Ack> {
+        self.state.broadcast_viewer_update(true);
+        let msg = self.state.streams.trigger_browser_switchover("human").await;
+        Ok(ServiceResponse::new(Ack {
+            ok: true,
+            message: msg,
+            ..Default::default()
+        }))
+    }
+
+    async fn get_chat_history(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, GetChatHistoryRequest>,
+    ) -> ServiceResult<GetChatHistoryResponse> {
+        let lim = req.to_owned_message().limit.max(50) as usize;
+        let messages = self
+            .state
+            .chat
+            .recent_messages(lim)
+            .into_iter()
+            .map(chat_to_proto)
+            .collect();
+        Ok(ServiceResponse::new(GetChatHistoryResponse {
+            messages,
+            ..Default::default()
+        }))
+    }
+
+    async fn stream_chat(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<ServiceStream<ChatMessage>> {
+        let mut rx_bcast = self.state.chat.subscribe();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            loop {
+                match rx_bcast.recv().await {
+                    Ok(msg) => {
+                        if tx.send(Ok(chat_to_proto(msg))).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        Ok(ServiceResponse::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn get_event_log(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, GetEventLogRequest>,
+    ) -> ServiceResult<GetEventLogResponse> {
+        let r = req.to_owned_message();
+        let entries = self
+            .state
+            .db
+            .get_events(r.limit.max(50) as usize, &r.category)
+            .into_iter()
+            .map(|e| EventLogEntry {
+                id: e.id,
+                timestamp: e.timestamp,
+                category: e.category,
+                level: e.level,
+                actor: e.actor,
+                message: e.message,
+                details_json: e.details_json,
+                ..Default::default()
+            })
+            .collect();
+        Ok(ServiceResponse::new(GetEventLogResponse {
+            entries,
+            ..Default::default()
+        }))
+    }
+
+    async fn generate_daily_post(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, GenerateDailyPostRequest>,
+    ) -> ServiceResult<DailyPost> {
+        let r = req.to_owned_message();
+        let mut post =
+            digest::generate_daily_digest(&self.state.collector_url, &self.state.db, r.dry_run)
+                .await
+                .map_err(|e| ConnectError::internal(e.to_string()))?;
+        let outcome_json = if r.publish && !r.dry_run {
+            let sched = self.state.daily_schedule.read().clone();
+            let outcome = digest::publish_daily_digest(&mut post, &self.state.db, &sched).await;
+            serde_json::to_string(&outcome).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(ServiceResponse::new(daily_post_to_proto(
+            post,
+            outcome_json,
+        )))
+    }
+
+    async fn get_recent_daily_posts(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<GetRecentDailyPostsResponse> {
+        let posts = self
+            .state
+            .db
+            .get_recent_daily_posts(10)
+            .into_iter()
+            .map(|p| daily_post_to_proto(p, String::new()))
+            .collect();
+        Ok(ServiceResponse::new(GetRecentDailyPostsResponse {
+            posts,
+            ..Default::default()
+        }))
+    }
+
+    async fn update_daily_schedule(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ProtoDailyScheduleConfig>,
+    ) -> ServiceResult<ProtoDailyScheduleConfig> {
+        let r = req.to_owned_message();
+        let cfg = digest::DailyScheduleConfig {
+            publishing_enabled: r.publishing_enabled,
+            auto_publish: r.auto_publish,
+            publish_hour_utc: (r.publish_hour_utc % 24) as u8,
+            publish_youtube: r.publish_youtube,
+            publish_twitch: r.publish_twitch,
+            webhook_url: r.webhook_url,
+        };
+        *self.state.daily_schedule.write() = cfg.clone();
+        let _ = self.state.db.set_setting_json("daily_schedule", &cfg);
+        self.state.db.log_event(
+            "human",
+            "info",
+            "dashboard",
+            &format!(
+                "Updated daily recap schedule (enabled={}, auto={}, {:02}:00 UTC)",
+                cfg.publishing_enabled, cfg.auto_publish, cfg.publish_hour_utc
+            ),
+            &serde_json::to_value(&cfg).unwrap_or_default(),
+        );
+        Ok(ServiceResponse::new(daily_schedule_to_proto(&cfg)))
+    }
+
+    async fn update_timelapse_schedule(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ProtoTimelapseScheduleConfig>,
+    ) -> ServiceResult<ProtoTimelapseScheduleConfig> {
+        let r = req.to_owned_message();
+        let updated = self
+            .state
+            .timelapse
+            .update_schedule(timelapse::TimelapseScheduleConfig {
+                enabled: r.enabled,
+                hour_utc: (r.hour_utc % 24) as u8,
+                auto_upload: r.auto_upload,
+                privacy: r.privacy,
+                hours: if r.hours == 0 { 24 } else { r.hours },
+                duration_sec: if r.duration_sec == 0 {
+                    45
+                } else {
+                    r.duration_sec
+                },
+            });
+        Ok(ServiceResponse::new(timelapse_schedule_to_proto(&updated)))
+    }
+
+    async fn trigger_daily_upload(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, TriggerDailyUploadRequest>,
+    ) -> ServiceResult<Ack> {
+        let r = req.to_owned_message();
+        let privacy = if r.privacy.trim().is_empty() {
+            None
+        } else {
+            Some(r.privacy)
+        };
+        match self
+            .state
+            .timelapse
+            .trigger(r.dry_run, r.hours, r.duration_sec, privacy, "dashboard")
+        {
+            Ok(msg) => Ok(ServiceResponse::new(Ack {
+                ok: true,
+                message: msg,
+                ..Default::default()
+            })),
+            Err(err) => Ok(ServiceResponse::new(Ack {
+                ok: false,
+                message: err,
+                ..Default::default()
+            })),
+        }
+    }
+}
+
+async fn apply_audio_action(
+    state: &CoordinatorState,
+    action: &str,
+    volume: Option<f32>,
+    track_id: Option<String>,
+    crossfade_ms: Option<u32>,
+) {
+    match action {
+        "play" => state.audio.send(audio::AudioCtrl::Play).await,
+        "pause" => state.audio.send(audio::AudioCtrl::Pause).await,
+        "toggle" => state.audio.send(audio::AudioCtrl::Toggle).await,
+        "next" => state.audio.send(audio::AudioCtrl::Next).await,
+        "prev" => state.audio.send(audio::AudioCtrl::Prev).await,
+        "toggle_shuffle" => state.audio.send(audio::AudioCtrl::ToggleShuffle).await,
+        "set_volume" => {
+            if let Some(v) = volume {
+                state.audio.send(audio::AudioCtrl::SetVolume(v)).await;
+            }
+        }
+        "select_track" => {
+            if let Some(id) = track_id {
+                state.audio.send(audio::AudioCtrl::SelectTrack(id)).await;
+            }
+        }
+        _ => {}
+    }
+    if let Some(ms) = crossfade_ms {
+        state.audio.send(audio::AudioCtrl::SetCrossfadeMs(ms)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    state.db.log_event(
+        "human",
+        "info",
+        "dashboard",
+        &format!("Audio command: {action}"),
+        &serde_json::json!({ "action": action, "volume": volume }),
+    );
+    state.broadcast_viewer_update(false);
+}
+
+// --- HTTP helpers (binary preview image & browser OAuth redirects; all API calls use ConnectRPC) ---
+
+async fn ensure_output_oauth_prereqs(st: &CoordinatorState, id: &str) {
+    let Some(cfg) = st.streams.get_output_config(id) else {
+        return;
+    };
+    let mut key = st.streams.resolve_output_stream_key(id);
+    match cfg.kind {
+        pipeline::OutputKind::Youtube => {
+            if key.is_none()
+                && let Ok((_, provisioned)) = st
+                    .platform_sync
+                    .provision_youtube_stream_key(&cfg.id, &cfg.name)
+                    .await
+            {
+                st.streams
+                    .update_output_key(&cfg.id, &provisioned, "youtube-oauth");
+                key = Some(provisioned);
+            }
+            let _ = st
+                .platform_sync
+                .ensure_youtube_broadcast_for_output(
+                    &cfg.id,
+                    &cfg.name,
+                    &cfg.visibility,
+                    key.as_deref(),
+                )
+                .await;
+        }
+        pipeline::OutputKind::Twitch => {
+            if key.is_none()
+                && let Ok(fetched) = st
+                    .platform_sync
+                    .fetch_twitch_stream_key(Some(&cfg.id), &cfg.name)
+                    .await
+            {
+                st.streams
+                    .update_output_key(&cfg.id, &fetched, "twitch-oauth");
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Deserialize)]
+struct TimelapseDownloadQuery {
+    inline: Option<u8>,
+}
+
+async fn api_get_timelapse(
+    State(st): State<Arc<CoordinatorState>>,
+    AxumPath(name): AxumPath<String>,
+    Query(q): Query<TimelapseDownloadQuery>,
+) -> impl IntoResponse {
+    let Some((path, safe_name)) = st.timelapse.resolve_download_path(&name) else {
+        return (StatusCode::NOT_FOUND, HeaderMap::new(), Vec::new()).into_response();
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mut headers = HeaderMap::new();
+            headers.insert("content-type", HeaderValue::from_static("video/mp4"));
+            headers.insert("cache-control", HeaderValue::from_static("no-store"));
+            let disp = if q.inline.unwrap_or(0) > 0 {
+                format!("inline; filename=\"{safe_name}\"")
+            } else {
+                format!("attachment; filename=\"{safe_name}\"")
+            };
+            if let Ok(hv) = HeaderValue::from_str(&disp) {
+                headers.insert("content-disposition", hv);
+            }
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, HeaderMap::new(), Vec::new()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    orientation: Option<String>,
+}
+
+async fn api_get_preview(
+    State(st): State<Arc<CoordinatorState>>,
+    Query(q): Query<PreviewQuery>,
+) -> impl IntoResponse {
+    let vertical = matches!(
+        q.orientation
+            .as_deref()
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("vertical") | Some("v") | Some("9:16")
+    );
+    if let Some(bytes) = st.streams.preview_jpeg(vertical) {
+        let content_type = if bytes.starts_with(b"\x89PNG") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        (
+            StatusCode::OK,
+            [
+                (http::header::CONTENT_TYPE, content_type),
+                (http::header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "No preview captured yet").into_response()
+    }
+}
+
+fn extract_host_and_port(authority: &str) -> (&str, Option<&str>) {
+    let trimmed = authority.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((host, after)) = rest.split_once(']') {
+            let port = after.strip_prefix(':').filter(|p| !p.is_empty());
+            return (host, port);
+        }
+        return (trimmed, None);
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':')
+        && !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+    {
+        return (host, Some(port));
+    }
+    (trimmed, None)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(|c| c == '[' || c == ']');
+    h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"
+}
+
+fn default_scheme_for_authority(authority: &str) -> &'static str {
+    let (hostname, port) = extract_host_and_port(authority);
+    let direct_http_port = port.is_some_and(|p| p != "443");
+    let is_ip = hostname.parse::<std::net::IpAddr>().is_ok();
+    let is_lan_name = !hostname.contains('.') || hostname.ends_with(".local");
+    if direct_http_port || is_loopback_host(hostname) || is_ip || is_lan_name {
+        "http"
+    } else {
+        "https"
+    }
+}
+
+/// Normalizes a configured hostname or public URL (e.g. `studio.kmcd.dev`, `ekans:50052`,
+/// or `https://studio.kmcd.dev/`) into a canonical `scheme://authority` origin.
+fn normalize_public_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let s = scheme.trim().to_ascii_lowercase();
+        let authority = rest.split('/').next().unwrap_or("").trim();
+        if (s == "http" || s == "https") && !authority.is_empty() {
+            return Some(format!("{s}://{authority}"));
+        }
+        return None;
+    }
+    let authority = trimmed.split('/').next().unwrap_or("").trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let scheme = default_scheme_for_authority(authority);
+    Some(format!("{scheme}://{authority}"))
+}
+
+fn infer_request_origin(headers: &HeaderMap, fallback_public_url: &str) -> String {
+    if let Some(host) = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(axum::http::header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let proto = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_scheme_for_authority(host));
+        return format!("{proto}://{host}");
+    }
+    fallback_public_url.trim_end_matches('/').to_string()
+}
+
+fn resolve_external_origin(st: &CoordinatorState, headers: &HeaderMap) -> String {
+    let configured = st.public_hostname.read().clone();
+    if let Some(origin) = normalize_public_origin(&configured) {
+        return origin;
+    }
+    infer_request_origin(headers, &st.public_url)
+}
+
+/// Rewrites a loopback collector URL (e.g. `http://127.0.0.1:50051`) to use the request's
+/// hostname when a remote LAN client opens `/viewer/` on a host like `http://192.168.91.51:50052`.
+fn browser_facing_collector_url(collector_url: &str, request_origin: &str) -> String {
+    let trimmed = collector_url.trim().trim_end_matches('/');
+    let req_origin = request_origin.trim().trim_end_matches('/');
+    let Some((req_scheme, req_rest)) = req_origin.split_once("://") else {
+        return trimmed.to_string();
+    };
+    let req_authority = req_rest.split('/').next().unwrap_or("");
+    let (req_host, _) = extract_host_and_port(req_authority);
+    if req_host.is_empty() || is_loopback_host(req_host) {
+        return trimmed.to_string();
+    }
+
+    let Some((_col_scheme, col_rest)) = trimmed.split_once("://") else {
+        return trimmed.to_string();
+    };
+    let col_authority = col_rest.split('/').next().unwrap_or("");
+    let (col_host, _) = extract_host_and_port(col_authority);
+    // When the collector is local to the coordinator (or the browser is on HTTPS where an HTTP
+    // collector would fail mixed-content checks), route through the coordinator's same-origin
+    // ConnectRPC proxy (`/livemap.v1.LiveMapService/*`).
+    if is_loopback_host(col_host)
+        || (req_scheme.eq_ignore_ascii_case("https") && trimmed.starts_with("http://"))
+    {
+        return req_origin.to_string();
+    }
+    trimmed.to_string()
+}
+
+fn is_hop_by_hop_header(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "host"
+            | "content-length"
+    )
+}
+
+async fn proxy_collector_rpc(
+    State(st): State<Arc<CoordinatorState>>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    let method = req.method().clone();
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or(req.uri().path());
+    let upstream_url = format!(
+        "{}{}",
+        st.collector_url.trim_end_matches('/'),
+        path_and_query
+    );
+
+    let mut upstream_req = st.collector_proxy.request(method, &upstream_url);
+    for (name, val) in req.headers() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if is_hop_by_hop_header(&lower) {
+            continue;
+        }
+        upstream_req = upstream_req.header(name, val);
+    }
+
+    let body_bytes = match axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("Failed reading RPC request body: {e}"),
+            )
+                .into_response();
+        }
+    };
+    if !body_bytes.is_empty() {
+        upstream_req = upstream_req.body(body_bytes);
+    }
+
+    let upstream_resp = match upstream_req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("Collector proxy error: {e}"),
+            )
+                .into_response();
+        }
+    };
+
+    let mut builder = axum::http::Response::builder().status(upstream_resp.status());
+    for (name, val) in upstream_resp.headers() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if is_hop_by_hop_header(&lower) || lower.starts_with("access-control-") {
+            continue;
+        }
+        builder = builder.header(name, val);
+    }
+
+    let stream = upstream_resp.bytes_stream();
+    builder
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[derive(Deserialize)]
+struct OAuthCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+async fn api_oauth_youtube_start(
+    State(st): State<Arc<CoordinatorState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let origin = resolve_external_origin(&st, &headers);
+    let redirect_uri = format!("{origin}/api/oauth/youtube/callback");
+    match st.oauth.start_youtube_auth(redirect_uri) {
+        Ok(auth_url) => Redirect::temporary(&auth_url).into_response(),
+        Err(msg) => Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth_err={}",
+            oauth::url_encode(&msg)
+        ))
+        .into_response(),
+    }
+}
+
+async fn api_oauth_youtube_callback(
+    State(st): State<Arc<CoordinatorState>>,
+    Query(q): Query<OAuthCallbackQuery>,
+) -> Redirect {
+    if let Some(err) = q.error {
+        let detail = q.error_description.unwrap_or(err);
+        return Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth_err={}",
+            oauth::url_encode(&detail)
+        ));
+    }
+    let (Some(code), Some(state)) = (q.code, q.state) else {
+        return Redirect::temporary(
+            "/streams?tab=accounts&oauth_err=Missing%20code%20or%20state%20from%20Google",
+        );
+    };
+    match st.oauth.finish_youtube_auth(&code, &state).await {
+        Ok(ch) => Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth=youtube_ok&channel={}",
+            oauth::url_encode(&ch.title)
+        )),
+        Err(msg) => Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth_err={}",
+            oauth::url_encode(&msg)
+        )),
+    }
+}
+
+async fn api_oauth_twitch_start(
+    State(st): State<Arc<CoordinatorState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let origin = resolve_external_origin(&st, &headers);
+    let redirect_uri = format!("{origin}/api/oauth/twitch/callback");
+    match st.oauth.start_twitch_auth(redirect_uri) {
+        Ok(auth_url) => Redirect::temporary(&auth_url).into_response(),
+        Err(msg) => Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth_err={}",
+            oauth::url_encode(&msg)
+        ))
+        .into_response(),
+    }
+}
+
+async fn api_oauth_twitch_callback(
+    State(st): State<Arc<CoordinatorState>>,
+    Query(q): Query<OAuthCallbackQuery>,
+) -> Redirect {
+    if let Some(err) = q.error {
+        let detail = q.error_description.unwrap_or(err);
+        return Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth_err={}",
+            oauth::url_encode(&detail)
+        ));
+    }
+    let (Some(code), Some(state)) = (q.code, q.state) else {
+        return Redirect::temporary(
+            "/streams?tab=accounts&oauth_err=Missing%20code%20or%20state%20from%20Twitch",
+        );
+    };
+    match st.oauth.finish_twitch_auth(&code, &state).await {
+        Ok(ch) => Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth=twitch_ok&channel={}",
+            oauth::url_encode(&ch.handle)
+        )),
+        Err(msg) => Redirect::temporary(&format!(
+            "/streams?tab=accounts&oauth_err={}",
+            oauth::url_encode(&msg)
+        )),
+    }
+}
+
+fn mime_for_path(asset_path: &str) -> &'static str {
+    match asset_path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "json" => "application/json",
+        "woff2" => "font/woff2",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_embedded_viewer_root(
+    State(st): State<Arc<CoordinatorState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> axum::response::Response {
+    let query = uri.query().unwrap_or("");
+    if !query.contains("endpoint=") && !query.contains("demo=") {
+        let origin = resolve_external_origin(&st, &headers);
+        let browser_collector = browser_facing_collector_url(&st.collector_url, &origin);
+        let sep = if query.is_empty() { "" } else { "&" };
+        let target = format!(
+            "/viewer/?{query}{sep}endpoint={}&coordinator={}",
+            oauth::url_encode(browser_collector.trim_end_matches('/')),
+            oauth::url_encode(origin.trim_end_matches('/')),
+        );
+        return axum::response::Redirect::temporary(&target).into_response();
+    }
+    if let Some(bytes) = get_viewer_asset("index.html") {
+        return (
+            StatusCode::OK,
+            [(http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            bytes,
+        )
+            .into_response();
+    }
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        b"<!doctype html><html><body style='background:#03060c;color:#f4f8fd;font-family:sans-serif;padding:2rem'><h1>Hosted Viewer Unavailable</h1><p>Viewer web assets are not embedded in this coordinator binary.</p></body></html>".as_slice(),
+    )
+        .into_response()
+}
+
+async fn serve_embedded_viewer_subpath(
+    AxumPath(path): AxumPath<String>,
+) -> axum::response::Response {
+    let trimmed = path.trim_start_matches('/');
+    if let Some(bytes) = get_viewer_asset(trimmed) {
+        return (
+            StatusCode::OK,
+            [(http::header::CONTENT_TYPE, mime_for_path(trimmed))],
+            bytes,
+        )
+            .into_response();
+    }
+    (StatusCode::NOT_FOUND, "viewer asset not found").into_response()
+}
+
+async fn serve_embedded_viewer_assets(
+    AxumPath(path): AxumPath<String>,
+) -> axum::response::Response {
+    let key = format!("assets/{}", path.trim_start_matches('/'));
+    if let Some(bytes) = get_viewer_asset(&key) {
+        return (
+            StatusCode::OK,
+            [(http::header::CONTENT_TYPE, mime_for_path(&key))],
+            bytes,
+        )
+            .into_response();
+    }
+    (StatusCode::NOT_FOUND, "asset not found").into_response()
+}
+
+async fn serve_embedded_dashboard(uri: Uri) -> impl IntoResponse {
+    let raw_path = uri.path().trim_start_matches('/');
+    let candidate = if raw_path.is_empty() {
+        "index.html"
+    } else {
+        raw_path
+    };
+    let (asset_path, bytes) = if let Some(b) = get_dashboard_asset(candidate) {
+        (candidate, b)
+    } else if let Some(b) = get_dashboard_asset("index.html") {
+        ("index.html", b)
+    } else {
+        return (
+            StatusCode::OK,
+            [(http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            b"<!doctype html><html><body style='background:#03060c;color:#f4f8fd;font-family:sans-serif;padding:2rem'><h1>livemap-coordinator</h1><p>Dashboard web assets are not embedded in this coordinator binary.</p></body></html>".as_slice(),
+        );
+    };
+
+    (
+        StatusCode::OK,
+        [(http::header::CONTENT_TYPE, mime_for_path(asset_path))],
+        bytes,
+    )
+}
+
+// --- Proto conversion helpers ---
+
+fn proto_to_output_kind(p: EnumValue<OutputPlatform>) -> pipeline::OutputKind {
+    match p.as_known() {
+        Some(OutputPlatform::Youtube)
+        | Some(OutputPlatform::YoutubeClean)
+        | Some(OutputPlatform::YoutubeVertical) => pipeline::OutputKind::Youtube,
+        Some(OutputPlatform::Twitch) => pipeline::OutputKind::Twitch,
+        Some(OutputPlatform::File) => pipeline::OutputKind::File,
+        _ => pipeline::OutputKind::Fake,
+    }
+}
+
+fn parse_output_kind_str(raw: &str) -> pipeline::OutputKind {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "youtube" => pipeline::OutputKind::Youtube,
+        "twitch" => pipeline::OutputKind::Twitch,
+        "file" => pipeline::OutputKind::File,
+        _ => pipeline::OutputKind::Fake,
+    }
+}
+
+fn collector_to_proto(c: &CollectorHealth) -> ProtoCollectorHealth {
+    ProtoCollectorHealth {
+        url: c.url.clone(),
+        reachable: c.reachable,
+        loading_historical: c.loading_historical,
+        latency_ms: c.latency_ms,
+        messages_per_second: c.messages_per_second,
+        ipv4_prefix_count: c.ipv4_prefix_count,
+        ipv6_prefix_count: c.ipv6_prefix_count,
+        asn_count: c.asn_count,
+        max_lag_seconds: c.max_lag_seconds,
+        last_checked_at: c.last_checked_at,
+        last_ok_at: c.last_ok_at,
+        last_error: c.last_error.clone(),
+        ..Default::default()
+    }
+}
+
+fn configured_output_to_proto(c: pipeline::ConfiguredOutput) -> ProtoConfiguredOutput {
+    ProtoConfiguredOutput {
+        id: c.id,
+        name: c.name,
+        kind: c.kind.as_str().to_string(),
+        resolution: c.resolution,
+        fps: c.fps,
+        bitrate_kbps: c.bitrate_kbps,
+        variant: c.variant,
+        target_url: c.target_url,
+        visibility: c.visibility,
+        ..Default::default()
+    }
+}
+
+fn preview_to_proto(p: &pipeline::PreviewMeta) -> ProtoPreviewMeta {
+    ProtoPreviewMeta {
+        available: p.available,
+        captured_at: p.captured_at,
+        source: p.source.clone(),
+        interval_sec: p.interval_sec,
+        last_error: p.last_error.clone(),
+        ..Default::default()
+    }
+}
+
+fn dual_preview_to_proto(d: &pipeline::DualPreviewMeta) -> ProtoDualPreviewMeta {
+    ProtoDualPreviewMeta {
+        horizontal: MessageField::some(preview_to_proto(&d.horizontal)),
+        vertical: MessageField::some(preview_to_proto(&d.vertical)),
+        ..Default::default()
+    }
+}
+
+fn daily_schedule_to_proto(s: &digest::DailyScheduleConfig) -> ProtoDailyScheduleConfig {
+    ProtoDailyScheduleConfig {
+        publishing_enabled: s.publishing_enabled,
+        auto_publish: s.auto_publish,
+        publish_hour_utc: s.publish_hour_utc as u32,
+        publish_youtube: s.publish_youtube,
+        publish_twitch: s.publish_twitch,
+        webhook_url: s.webhook_url.clone(),
+        ..Default::default()
+    }
+}
+
+fn timelapse_schedule_to_proto(
+    s: &timelapse::TimelapseScheduleConfig,
+) -> ProtoTimelapseScheduleConfig {
+    ProtoTimelapseScheduleConfig {
+        enabled: s.enabled,
+        hour_utc: s.hour_utc as u32,
+        auto_upload: s.auto_upload,
+        privacy: s.privacy.clone(),
+        hours: s.hours,
+        duration_sec: s.duration_sec,
+        ..Default::default()
+    }
+}
+
+fn timelapse_status_to_proto(s: &timelapse::TimelapseJobStatus) -> ProtoTimelapseStatus {
+    ProtoTimelapseStatus {
+        state: s.state.clone(),
+        progress_pct: s.progress_pct,
+        status_message: s.status_message.clone(),
+        last_file_name: s.last_file_name.clone(),
+        last_file_size_bytes: s.last_file_size_bytes,
+        last_rendered_at: s.last_rendered_at,
+        last_duration_sec: s.last_duration_sec,
+        last_hours: s.last_hours,
+        last_youtube_url: s.last_youtube_url.clone(),
+        last_error: s.last_error.clone(),
+        dry_run: s.dry_run,
+        ..Default::default()
+    }
+}
+
+fn daily_post_to_proto(p: db::StoredDailyPost, outcome_json: String) -> DailyPost {
+    DailyPost {
+        id: p.id,
+        date: p.date,
+        title: p.title,
+        youtube_post: p.youtube_post,
+        twitch_post: p.twitch_post,
+        highlighted_events: p.highlighted_events,
+        published: p.published,
+        created_at: p.created_at,
+        worth_publishing: p.worth_publishing,
+        skip_reason: p.skip_reason.unwrap_or_default(),
+        outcome_json,
+        ..Default::default()
+    }
+}
+
+fn output_to_proto(o: pipeline::OutputRuntimeStatus) -> OutputStatus {
+    let platform = match o.kind {
+        pipeline::OutputKind::Youtube => match o.variant.as_str() {
+            "clean" => OutputPlatform::YoutubeClean,
+            "vertical" => OutputPlatform::YoutubeVertical,
+            _ => OutputPlatform::Youtube,
+        },
+        pipeline::OutputKind::Twitch => OutputPlatform::Twitch,
+        pipeline::OutputKind::File => OutputPlatform::File,
+        pipeline::OutputKind::Fake => OutputPlatform::Fake,
+    };
+    let state = match o.state {
+        pipeline::RunState::Stopped => OutputState::Stopped,
+        pipeline::RunState::Starting => OutputState::Starting,
+        pipeline::RunState::Running => OutputState::Running,
+        pipeline::RunState::Reconnecting => OutputState::Reconnecting,
+        pipeline::RunState::Error => OutputState::Error,
+    };
+    OutputStatus {
+        platform: EnumValue::from(platform),
+        name: o.name,
+        state: EnumValue::from(state),
+        resolution: o.resolution,
+        fps: o.fps,
+        bitrate_kbps: o.bitrate_kbps,
+        dropped_frames: o.dropped_frames,
+        started_at: o.started_at,
+        last_error: o.last_error,
+        key_configured: o.key_configured,
+        target_summary: o.target_summary,
+        id: o.id,
+        kind: o.kind.as_str().to_string(),
+        variant: o.variant,
+        visibility: o.visibility,
+        target_fps: o.target_fps,
+        speed: o.speed,
+        recent_dropped_frames: o.recent_dropped_frames,
+        last_command: o.last_command,
+        last_exit_code: o.last_exit_code,
+        recent_logs: o.recent_logs,
+        in_standby_slate: o.in_standby_slate,
+        lagging: o.lagging,
+        lag_reason: o.lag_reason,
+        live_url: o.live_url,
+        viewer_count: o.viewer_count,
+        ..Default::default()
+    }
+}
+
+fn track_to_proto(t: audio::TrackMeta) -> TrackInfo {
+    TrackInfo {
+        id: t.id,
+        title: t.title,
+        genre: t.genre,
+        style: t.style,
+        bpm: t.bpm,
+        duration_sec: t.duration_sec,
+        file_path: t.file_path,
+        ..Default::default()
+    }
+}
+
+fn audio_to_proto(a: &audio::AudioSnapshot) -> AudioState {
+    AudioState {
+        playing: a.playing,
+        volume: a.volume,
+        shuffle: a.shuffle,
+        crossfade_ms: a.crossfade_ms,
+        current_track: MessageField::from(a.current_track().map(track_to_proto)),
+        next_track: MessageField::from(a.next_track().map(track_to_proto)),
+        position_sec: a.position_sec,
+        playlist: a.playlist.iter().cloned().map(track_to_proto).collect(),
+        ..Default::default()
+    }
+}
+
+fn view_to_proto(v: &ViewSettings) -> ViewState {
+    ViewState {
+        active_slide: v.active_slide.clone(),
+        auto_cycle: v.auto_cycle,
+        map_lens: v.map_lens.clone(),
+        clean_mode: v.clean_mode,
+        vertical_mode: v.vertical_mode,
+        show_track_overlay: v.show_track_overlay,
+        ..Default::default()
+    }
+}
+
+fn overlay_to_proto(o: &OverlaySettings, layout: &str) -> OverlayMessageConfig {
+    let pos = match o.position.as_str() {
+        "top_left" => OverlayPosition::TopLeft,
+        "top_right" => OverlayPosition::TopRight,
+        "bottom_right" => OverlayPosition::BottomRight,
+        "top_center" => OverlayPosition::TopCenter,
+        "custom" => OverlayPosition::Custom,
+        _ => OverlayPosition::AboveDeck,
+    };
+    OverlayMessageConfig {
+        visible: o.visible,
+        title: o.title.clone(),
+        body: o.body.clone(),
+        position: EnumValue::from(pos),
+        expires_at: o.expires_at,
+        accent_color: o.accent_color.clone(),
+        x_pct: o.x_pct,
+        y_pct: o.y_pct,
+        layout: layout.to_string(),
+        ..Default::default()
+    }
+}
+
+fn proto_to_overlay_pos(p: EnumValue<OverlayPosition>) -> String {
+    match p.as_known() {
+        Some(OverlayPosition::TopLeft) => "top_left",
+        Some(OverlayPosition::TopRight) => "top_right",
+        Some(OverlayPosition::BottomRight) => "bottom_right",
+        Some(OverlayPosition::TopCenter) => "top_center",
+        Some(OverlayPosition::Custom) => "custom",
+        _ => "above_deck",
+    }
+    .to_string()
+}
+
+fn pip_to_proto(p: &pipeline::PipSettings) -> PipConfig {
+    let pos = match p.position.as_str() {
+        "top_left" => PipPosition::TopLeft,
+        "bottom_right" => PipPosition::BottomRight,
+        "bottom_left" => PipPosition::BottomLeft,
+        "custom" => PipPosition::Custom,
+        _ => PipPosition::TopRight,
+    };
+    PipConfig {
+        enabled: p.enabled,
+        url: p.url.clone(),
+        position: EnumValue::from(pos),
+        x: p.x,
+        y: p.y,
+        width: p.width,
+        height: p.height,
+        opacity: p.opacity,
+        ..Default::default()
+    }
+}
+
+fn proto_to_pip_pos(p: EnumValue<PipPosition>) -> String {
+    match p.as_known() {
+        Some(PipPosition::TopLeft) => "top_left",
+        Some(PipPosition::BottomRight) => "bottom_right",
+        Some(PipPosition::BottomLeft) => "bottom_left",
+        Some(PipPosition::Custom) => "custom",
+        _ => "top_right",
+    }
+    .to_string()
+}
+
+fn metadata_to_proto(m: &platform_api::StreamMetadataState) -> StreamMetadataConfig {
+    StreamMetadataConfig {
+        youtube_title: m.youtube_title.clone(),
+        youtube_description: m.youtube_description.clone(),
+        youtube_tags: m.youtube_tags.clone(),
+        twitch_title: m.twitch_title.clone(),
+        twitch_category: m.twitch_category.clone(),
+        twitch_tags: m.twitch_tags.clone(),
+        auto_like_youtube: m.auto_like_youtube,
+        title_rotation_enabled: m.title_rotation_enabled,
+        title_rotation_minutes: m.title_rotation_minutes,
+        rotating_titles: m.rotating_titles.clone(),
+        schedule_rules: m
+            .schedule_rules
+            .iter()
+            .map(|r| TitleScheduleRule {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                trigger_type: r.trigger_type.clone(),
+                trigger_expr: r.trigger_expr.clone(),
+                youtube_title: r.youtube_title.clone(),
+                twitch_title: r.twitch_title.clone(),
+                enabled: r.enabled,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn browser_to_proto(b: &pipeline::BrowserSessionState) -> BrowserSessionStatus {
+    let engine = match b.capture_engine {
+        pipeline::CaptureEngineKind::GstreamerWpe => CaptureEngine::GstreamerWpe,
+        pipeline::CaptureEngineKind::CageChromium => CaptureEngine::CageChromium,
+        pipeline::CaptureEngineKind::MacosSckVt => CaptureEngine::MacosSckVt,
+        pipeline::CaptureEngineKind::ChromeFfmpeg => CaptureEngine::ChromeFfmpeg,
+        pipeline::CaptureEngineKind::Fake => CaptureEngine::Fake,
+    };
+    let mode = match b.capture_mode {
+        pipeline::CaptureModeKind::Browser => CaptureMode::Browser,
+        pipeline::CaptureModeKind::Fake => CaptureMode::Fake,
+    };
+    BrowserSessionStatus {
+        active_session_id: b.active_session_id.clone(),
+        standby_session_id: b.standby_session_id.clone(),
+        active_started_at: b.active_started_at,
+        switchover_interval_minutes: b.switchover_interval_minutes,
+        switchover_in_progress: b.switchover_in_progress,
+        viewer_fps: b.viewer_fps,
+        viewer_heap_bytes: b.viewer_heap_bytes,
+        last_viewer_error: b.last_viewer_error.clone(),
+        last_heartbeat_at: b.last_heartbeat_at,
+        capture_engine: EnumValue::from(engine),
+        capture_mode: EnumValue::from(mode),
+        viewer_url: b.viewer_url.clone(),
+        effective_viewer_url: b.effective_viewer_url.clone(),
+        hosted_viewer_ready: b.hosted_viewer_ready,
+        viewer_connected: b.viewer_connected,
+        viewer_count: b.viewer_count as u32,
+        stream_viewer_count: b.stream_viewer_count as u32,
+        browser_viewer_count: b.browser_viewer_count as u32,
+        sessions: b
+            .sessions
+            .iter()
+            .map(|s| ProtoViewerSessionInfo {
+                session_id: s.session_id.clone(),
+                mode: s.mode.clone(),
+                is_stream: s.is_stream,
+                variant: s.variant.clone(),
+                label: s.label.clone(),
+                fps: s.fps,
+                heap_bytes: s.heap_bytes,
+                last_heartbeat_at: s.last_heartbeat_at,
+                last_error: s.last_error.clone(),
+                ready: s.ready,
+                lagging: s.lagging,
+                lag_reason: s.lag_reason.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        streamer_connected: b.streamer_connected,
+        streamer_pid: b.streamer_pid,
+        streamer_outdated: b.streamer_outdated,
+        ..Default::default()
+    }
+}
+
+fn keys_to_proto(k: &db::SecretKeysSummary) -> StreamKeysStatus {
+    StreamKeysStatus {
+        youtube_key_set: k.youtube_key_set,
+        twitch_key_set: k.twitch_key_set,
+        youtube_oauth_set: k.youtube_oauth_set,
+        twitch_oauth_set: k.twitch_oauth_set,
+        youtube_channel_id: k.youtube_channel_id.clone(),
+        twitch_channel: k.twitch_channel.clone(),
+        file_output_path: k.file_output_path.clone(),
+        youtube_refresh_set: k.youtube_refresh_set,
+        youtube_client_configured: k.youtube_client_configured,
+        twitch_refresh_set: k.twitch_refresh_set,
+        twitch_client_configured: k.twitch_client_configured,
+        youtube_channel_title: k.youtube_channel_title.clone(),
+        ..Default::default()
+    }
+}
+
+fn chat_to_proto(m: db::StoredChatMessage) -> ChatMessage {
+    ChatMessage {
+        id: m.id,
+        platform: m.platform,
+        author: m.author,
+        author_badge: m.author_badge,
+        text: m.text,
+        timestamp: m.timestamp,
+        is_command: m.is_command,
+        ..Default::default()
+    }
+}
+
+fn parse_capture_engine(raw: &str) -> pipeline::CaptureEngineKind {
+    match raw {
+        "gstreamer-wpe" => pipeline::CaptureEngineKind::GstreamerWpe,
+        "cage-chromium" => pipeline::CaptureEngineKind::CageChromium,
+        "macos-sck-vt" => pipeline::CaptureEngineKind::MacosSckVt,
+        "chrome-ffmpeg" => pipeline::CaptureEngineKind::ChromeFfmpeg,
+        "fake" => pipeline::CaptureEngineKind::Fake,
+        _ => pipeline::CaptureEngineKind::default_for_os(),
+    }
+}
+
+fn parse_capture_mode(raw: &str) -> pipeline::CaptureModeKind {
+    match raw {
+        "fake" => pipeline::CaptureModeKind::Fake,
+        _ => pipeline::CaptureModeKind::Browser,
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let cli = Cli::parse();
+
+    let db = db::CoordinatorDb::open(&cli.db_path)?;
+
+    if let Some(Commands::DailyPost { dry_run, publish }) = cli.command {
+        let mut post = digest::generate_daily_digest(&cli.collector_url, &db, dry_run).await?;
+        if !post.worth_publishing {
+            println!(
+                "=== Daily Recap Skipped ===\n{}",
+                post.skip_reason
+                    .as_deref()
+                    .unwrap_or("No noteworthy events met publishing criteria.")
+            );
+            return Ok(());
+        }
+        println!("=== YouTube Community Post ===\n{}\n", post.youtube_post);
+        println!("=== Twitch / Social Update ===\n{}\n", post.twitch_post);
+        if publish && !dry_run {
+            let sched = db
+                .get_setting_json::<digest::DailyScheduleConfig>("daily_schedule")
+                .unwrap_or_default();
+            let outcome = digest::publish_daily_digest(&mut post, &db, &sched).await;
+            println!(
+                "=== Publish Outcome ===\n{}",
+                serde_json::to_string_pretty(&outcome)?
+            );
+        }
+        return Ok(());
+    }
+
+    let fifo_path = std::env::temp_dir().join("livemap-coordinator-audio.pcm");
+    let audio = Arc::new(audio::AudioEngine::new(
+        &cli.music_dir,
+        &cli.csd_dir,
+        fifo_path,
+    ));
+    let hosted_viewer_ready = get_viewer_asset("index.html").is_some();
+    let streams = Arc::new(
+        pipeline::StreamManager::new(
+            cli.viewer_url.clone(),
+            cli.collector_url.clone(),
+            cli.public_url.clone(),
+            hosted_viewer_ready,
+            audio.fifo_path().to_path_buf(),
+            cli.mediamtx_url.clone(),
+            parse_capture_engine(&cli.capture_engine),
+            parse_capture_mode(&cli.capture_mode),
+            db.clone(),
+        )
+        .with_streamer_url(Some(cli.streamer_url.clone())),
+    );
+
+    // Detached livemap-streamer sync + startup desired-state auto-reconcile
+    {
+        let streams_sync = streams.clone();
+        tokio::spawn(async move {
+            // Brief delay so our own HTTP listener is ready for /viewer/ before resuming streams
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            streams_sync.reconcile_desired_outputs().await;
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut ticks: u64 = 0;
+            loop {
+                ticker.tick().await;
+                ticks = ticks.wrapping_add(1);
+                streams_sync.sync_from_streamer().await;
+                // Periodically re-reconcile if any desired stream is not running (e.g. cold boot
+                // network delay or detached streamer restart/crash).
+                if ticks.is_multiple_of(15) && streams_sync.has_unstarted_desired_outputs() {
+                    streams_sync.reconcile_desired_outputs().await;
+                }
+            }
+        });
+    }
+    let chat = chat::ChatHub::new(db.clone(), audio.clone(), cli.collector_url.clone());
+    let platform_sync = platform_api::PlatformSync::new(db.clone(), cli.collector_url.clone());
+    let oauth = Arc::new(oauth::OAuthManager::new(db.clone()));
+
+    let initial_view = db
+        .get_setting_json::<ViewSettings>("view_state")
+        .unwrap_or_default();
+    let initial_overlay = db
+        .get_setting_json::<OverlaySettings>("overlay_config")
+        .unwrap_or_default();
+    let initial_vertical_overlay = db
+        .get_setting_json::<OverlaySettings>("vertical_overlay_config")
+        .unwrap_or_default();
+    let initial_schedule = db
+        .get_setting_json::<digest::DailyScheduleConfig>("daily_schedule")
+        .unwrap_or_default();
+    let (viewer_cmd_tx, _) = broadcast::channel(64);
+    let collector_health = Arc::new(RwLock::new(CollectorHealth {
+        url: cli.collector_url.clone(),
+        ..Default::default()
+    }));
+
+    let initial_public_hostname = db
+        .get_setting_json::<String>("public_hostname")
+        .unwrap_or_else(|| {
+            cli.hostname
+                .clone()
+                .or_else(|| std::env::var("LIVEMAP_HOSTNAME").ok())
+                .unwrap_or_default()
+        });
+
+    let collector_proxy = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let timelapse_dir = cli
+        .db_path
+        .parent()
+        .map(|p| p.join("timelapses"))
+        .unwrap_or_else(|| PathBuf::from("db/timelapses"));
+    let timelapse = timelapse::TimelapseManager::new(
+        db.clone(),
+        timelapse_dir,
+        cli.music_dir.clone(),
+        cli.public_url.clone(),
+        cli.collector_url.clone(),
+    );
+
+    let state = Arc::new(CoordinatorState {
+        db: db.clone(),
+        sysmon: sysmon::SystemMonitor::new(),
+        audio: audio.clone(),
+        streams: streams.clone(),
+        chat,
+        platform_sync,
+        oauth,
+        collector_url: cli.collector_url.clone(),
+        collector_proxy,
+        public_url: cli.public_url.clone(),
+        public_hostname: RwLock::new(initial_public_hostname),
+        collector_health: collector_health.clone(),
+        view: RwLock::new(initial_view),
+        overlay: RwLock::new(initial_overlay),
+        vertical_overlay: RwLock::new(initial_vertical_overlay),
+        daily_schedule: RwLock::new(initial_schedule),
+        timelapse,
+        viewer_cmd_tx,
+    });
+
+    // Live BGP Collector health poller (immediate check + every 5s)
+    {
+        let health_ref = collector_health.clone();
+        let collector_base = cli.collector_url.trim_end_matches('/').to_string();
+        tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+            let summary_url = format!("{collector_base}/livemap.v1.LiveMapService/GetSummary");
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let started = std::time::Instant::now();
+                let now = Utc::now().timestamp();
+                match client
+                    .post(&summary_url)
+                    .json(&serde_json::json!({}))
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => {
+                        let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        match resp.json::<serde_json::Value>().await {
+                            Ok(val) => {
+                                let mut h = health_ref.write();
+                                h.reachable = true;
+                                h.latency_ms = latency_ms;
+                                h.loading_historical = val
+                                    .get("loadingHistorical")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                h.messages_per_second = val
+                                    .get("messagesPerSecond")
+                                    .and_then(|v| v.as_f64())
+                                    .unwrap_or(0.0);
+                                h.ipv4_prefix_count =
+                                    val.get("ipv4PrefixCount")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0) as u32;
+                                h.ipv6_prefix_count =
+                                    val.get("ipv6PrefixCount")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0) as u32;
+                                h.asn_count =
+                                    val.get("asnCount").and_then(|v| v.as_u64()).unwrap_or(0)
+                                        as u32;
+                                h.max_lag_seconds =
+                                    val.get("maxLagSeconds")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0) as u32;
+                                h.last_checked_at = now;
+                                h.last_ok_at = now;
+                                h.last_error.clear();
+                            }
+                            Err(e) => {
+                                let mut h = health_ref.write();
+                                h.reachable = false;
+                                h.latency_ms = latency_ms;
+                                h.last_checked_at = now;
+                                h.last_error = format!("Invalid GetSummary JSON: {e}");
+                            }
+                        }
+                    }
+                    Ok(resp) => {
+                        let mut h = health_ref.write();
+                        h.reachable = false;
+                        h.latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        h.last_checked_at = now;
+                        h.last_error =
+                            format!("Collector returned HTTP {}", resp.status().as_u16());
+                    }
+                    Err(e) => {
+                        let mut h = health_ref.write();
+                        h.reachable = false;
+                        h.latency_ms = 0;
+                        h.last_checked_at = now;
+                        h.last_error = format!("Unreachable ({e})");
+                    }
+                }
+            }
+        });
+    }
+
+    // Forward track changes to connected viewers so the live stream title updates automatically
+    {
+        let st = state.clone();
+        let mut rx = audio.subscribe_track_changes();
+        tokio::spawn(async move {
+            while let Ok(track) = rx.recv().await {
+                st.db.log_event(
+                    "audio",
+                    "info",
+                    "mixer",
+                    &format!("Now playing: {} ({} BPM)", track.title, track.bpm),
+                    &serde_json::json!({ "track_id": track.id }),
+                );
+                st.broadcast_viewer_update(false);
+            }
+        });
+    }
+
+    // Periodic phased browser switchover & SQLite maintenance task
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                ticker.tick().await;
+                let browser = st.streams.browser_status();
+                let elapsed_mins = (Utc::now().timestamp() - browser.active_started_at) / 60;
+                let high_heap = browser.viewer_heap_bytes > 2_500_000_000;
+                if !browser.switchover_in_progress
+                    && (elapsed_mins >= browser.switchover_interval_minutes as i64 || high_heap)
+                {
+                    let reason = if high_heap {
+                        "memory-guard"
+                    } else {
+                        "scheduled-switchover"
+                    };
+                    st.broadcast_viewer_update(true);
+                    let _ = st.streams.trigger_browser_switchover(reason).await;
+                }
+                st.db.prune_old_records();
+
+                // Automated daily recap publisher at configured UTC hour (once per UTC day)
+                let sched = st.daily_schedule.read().clone();
+                if sched.publishing_enabled
+                    && sched.auto_publish
+                    && Utc::now().hour() as u8 == sched.publish_hour_utc
+                {
+                    let today = Utc::now().format("%Y-%m-%d").to_string();
+                    if !st
+                        .db
+                        .was_announced_recently("daily_post_run", &today, 86400)
+                        && let Ok(mut post) =
+                            digest::generate_daily_digest(&st.collector_url, &st.db, false).await
+                    {
+                        if post.worth_publishing {
+                            st.db.mark_announced(
+                                "daily_post_run",
+                                &today,
+                                "Scheduled daily recap published",
+                            );
+                            let _ = digest::publish_daily_digest(&mut post, &st.db, &sched).await;
+                        } else {
+                            let reason = post
+                                .skip_reason
+                                .clone()
+                                .unwrap_or_else(|| "No noteworthy events".to_string());
+                            let is_transient = reason.contains("unreachable")
+                                || reason.contains("loading historical")
+                                || reason.contains("zero live BGP telemetry");
+                            if !is_transient {
+                                // Quiet day with healthy collector: mark checked for today so we do not re-log every minute
+                                st.db.mark_announced("daily_post_run", &today, &reason);
+                                st.db.log_event(
+                                    "digest",
+                                    "info",
+                                    "scheduler",
+                                    &format!("Skipped scheduled daily recap ({today}): {reason}"),
+                                    &serde_json::json!({ "date": today, "skip_reason": reason }),
+                                );
+                            } else if !st.db.was_announced_recently(
+                                "daily_post_transient_skip",
+                                &today,
+                                1800,
+                            ) {
+                                st.db
+                                    .mark_announced("daily_post_transient_skip", &today, &reason);
+                                st.db.log_event(
+                                    "digest",
+                                    "warn",
+                                    "scheduler",
+                                    &format!("Deferred scheduled daily recap ({today}): {reason}"),
+                                    &serde_json::json!({ "date": today, "skip_reason": reason }),
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // Automated daily 24h heatmap timelapse render (and optional YouTube upload)
+                let tl_sched = st.timelapse.schedule();
+                if tl_sched.enabled && Utc::now().hour() as u8 == tl_sched.hour_utc {
+                    let today = Utc::now().format("%Y-%m-%d").to_string();
+                    if !st
+                        .db
+                        .was_announced_recently("daily_timelapse_run", &today, 86400)
+                    {
+                        st.db.mark_announced(
+                            "daily_timelapse_run",
+                            &today,
+                            "Scheduled daily heatmap timelapse triggered",
+                        );
+                        let dry_run = !tl_sched.auto_upload;
+                        let _ = st.timelapse.trigger(
+                            dry_run,
+                            tl_sched.hours,
+                            tl_sched.duration_sec,
+                            Some(tl_sched.privacy.clone()),
+                            "scheduler",
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    // Periodic idle preview screenshot worker (every 30s for idle orientations;
+    // active chrome-cdp streams push frames continuously every 1s with zero extra Chrome launches)
+    {
+        let streams_preview = streams.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let _ = streams_preview.capture_preview_now().await;
+            }
+        });
+    }
+
+    let rpc_impl = Arc::new(CoordinatorRpcImpl {
+        state: state.clone(),
+    });
+    let reflector =
+        connectrpc_reflection::Reflector::from_descriptor_set_bytes(FILE_DESCRIPTOR_SET)?;
+    let rpc_router = connectrpc_reflection::install(connectrpc::Router::new(), reflector);
+    let rpc_router = rpc_impl.register(rpc_router);
+
+    let allow_origin = if cli.cors_origin == "*" {
+        AllowOrigin::any()
+    } else {
+        AllowOrigin::exact(cli.cors_origin.parse::<HeaderValue>()?)
+    };
+    let cors = CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([
+            http::header::CONTENT_TYPE,
+            http::header::ACCEPT,
+            HeaderName::from_static("connect-protocol-version"),
+            HeaderName::from_static("connect-timeout-ms"),
+            HeaderName::from_static("connect-content-encoding"),
+            HeaderName::from_static("connect-accept-encoding"),
+            HeaderName::from_static("x-grpc-web"),
+            HeaderName::from_static("x-user-agent"),
+            HeaderName::from_static("grpc-timeout"),
+            HeaderName::from_static("grpc-encoding"),
+            HeaderName::from_static("grpc-accept-encoding"),
+        ])
+        .expose_headers([
+            HeaderName::from_static("connect-protocol-version"),
+            HeaderName::from_static("connect-content-encoding"),
+            HeaderName::from_static("grpc-status"),
+            HeaderName::from_static("grpc-message"),
+            HeaderName::from_static("grpc-status-details-bin"),
+            HeaderName::from_static("grpc-encoding"),
+            HeaderName::from_static("x-grpc-web"),
+        ]);
+
+    // Plain HTTP routes are strictly limited to binary preview images, OAuth browser redirects,
+    // and embedded viewer/dashboard assets. All control-plane API calls go through ConnectRPC.
+    let api_router = axum::Router::new()
+        .route("/api/preview.jpg", get(api_get_preview))
+        .route("/api/timelapse/{name}", get(api_get_timelapse))
+        .route("/api/oauth/youtube/start", get(api_oauth_youtube_start))
+        .route(
+            "/api/oauth/youtube/callback",
+            get(api_oauth_youtube_callback),
+        )
+        .route("/api/oauth/twitch/start", get(api_oauth_twitch_start))
+        .route("/api/oauth/twitch/callback", get(api_oauth_twitch_callback))
+        .route("/viewer", get(serve_embedded_viewer_root))
+        .route("/viewer/", get(serve_embedded_viewer_root))
+        .route("/viewer/{*path}", get(serve_embedded_viewer_subpath))
+        .route("/assets/{*path}", get(serve_embedded_viewer_assets))
+        .route(
+            "/livemap.v1.LiveMapService/{method}",
+            axum::routing::any(proxy_collector_rpc),
+        )
+        .route(
+            "/summary.v1.SummaryService/{method}",
+            axum::routing::any(proxy_collector_rpc),
+        )
+        .with_state(state.clone());
+
+    let rpc_service = rpc_router.into_axum_service();
+    let app = axum::Router::new()
+        .merge(api_router)
+        .route(
+            "/coordinator.v1.CoordinatorService/{method}",
+            axum::routing::any_service(rpc_service.clone()),
+        )
+        .route(
+            "/grpc.reflection.v1.ServerReflection/{method}",
+            axum::routing::any_service(rpc_service),
+        )
+        .fallback(serve_embedded_dashboard)
+        .layer(cors);
+
+    let addr: std::net::SocketAddr = cli.listen.parse()?;
+    let browser_info = streams.browser_status();
+    log::info!(
+        "livemap-coordinator listening on http://{addr} (collector={}, viewer={}, hosted_viewer={}, engine={:?})",
+        cli.collector_url,
+        browser_info.effective_viewer_url,
+        browser_info.hosted_viewer_ready,
+        browser_info.capture_engine
+    );
+    db.log_event(
+        "stream",
+        "info",
+        "system",
+        &format!("Coordinator started on {addr}"),
+        &serde_json::json!({ "collector_url": cli.collector_url }),
+    );
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    connectrpc::axum::serve(listener, app).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infers_http_for_lan_and_direct_ports_and_https_for_public_domains() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("192.168.91.51:50052"),
+        );
+        assert_eq!(
+            infer_request_origin(&h, "http://127.0.0.1:50052"),
+            "http://192.168.91.51:50052"
+        );
+
+        let mut h_ekans = HeaderMap::new();
+        h_ekans.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("ekans:50052"),
+        );
+        assert_eq!(
+            infer_request_origin(&h_ekans, "http://127.0.0.1:50052"),
+            "http://ekans:50052"
+        );
+
+        let mut h_pub = HeaderMap::new();
+        h_pub.insert(
+            axum::http::header::HOST,
+            HeaderValue::from_static("studio.kmcd.dev"),
+        );
+        assert_eq!(
+            infer_request_origin(&h_pub, "http://127.0.0.1:50052"),
+            "https://studio.kmcd.dev"
+        );
+
+        let mut h_proxied = HeaderMap::new();
+        h_proxied.insert("x-forwarded-host", HeaderValue::from_static("ekans.local"));
+        h_proxied.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(
+            infer_request_origin(&h_proxied, "http://127.0.0.1:50052"),
+            "https://ekans.local"
+        );
+    }
+
+    #[test]
+    fn rewrites_loopback_collector_url_for_remote_browser_clients() {
+        assert_eq!(
+            browser_facing_collector_url("http://127.0.0.1:50051", "http://192.168.91.51:50052"),
+            "http://192.168.91.51:50052"
+        );
+        assert_eq!(
+            browser_facing_collector_url(
+                "http://127.0.0.1:50051",
+                "https://livemap.local.squirrels.dk"
+            ),
+            "https://livemap.local.squirrels.dk"
+        );
+        assert_eq!(
+            browser_facing_collector_url("http://127.0.0.1:50051", "http://127.0.0.1:50052"),
+            "http://127.0.0.1:50051"
+        );
+        assert_eq!(
+            browser_facing_collector_url(
+                "https://collector.kmcd.dev",
+                "https://livemap.local.squirrels.dk"
+            ),
+            "https://collector.kmcd.dev"
+        );
+    }
+
+    #[test]
+    fn normalizes_configured_public_hostnames() {
+        assert_eq!(
+            normalize_public_origin("studio.kmcd.dev").as_deref(),
+            Some("https://studio.kmcd.dev")
+        );
+        assert_eq!(
+            normalize_public_origin("https://studio.kmcd.dev/streams").as_deref(),
+            Some("https://studio.kmcd.dev")
+        );
+        assert_eq!(
+            normalize_public_origin("ekans:50052").as_deref(),
+            Some("http://ekans:50052")
+        );
+        assert_eq!(
+            normalize_public_origin("192.168.91.51:50052").as_deref(),
+            Some("http://192.168.91.51:50052")
+        );
+        assert_eq!(normalize_public_origin("   "), None);
+    }
+}

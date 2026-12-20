@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { TelemetrySnapshot } from '../grpc/liveMapClient';
 
 interface BroadcastHeaderProps {
@@ -6,6 +7,16 @@ interface BroadcastHeaderProps {
 
 export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
   const { connectionState, loadingHistorical, cloudflareOutages } = telemetry;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const utcDate = new Date(nowMs);
+  const utcIso = utcDate.toISOString();
+  const utcTime = utcIso.slice(11, 19);
 
   const badge =
     connectionState === 'demo'
@@ -43,6 +54,20 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
           {badge.label}
         </span>
       </div>
+
+      <div className="h-[0.92rem] w-px bg-[rgba(140,188,236,0.22)]" />
+
+      <time
+        dateTime={utcIso}
+        className="inline-flex items-baseline gap-[0.3rem] font-mono-num leading-none"
+      >
+        <span className="text-[0.8rem] font-semibold tracking-[0.05em] text-[#eaf4ff]">
+          {utcTime}
+        </span>
+        <span className="text-[0.62rem] font-bold tracking-[0.08em] text-[#8aa9c8]">
+          UTC
+        </span>
+      </time>
 
       {activeAlertCount > 0 && (
         <>

@@ -204,6 +204,22 @@ button:focus-visible {
   background: rgba(95, 212, 255, 0.16);
 }
 
+.nav-link-twitch {
+  border: 1px solid rgba(194, 133, 255, 0.28);
+  background: rgba(169, 112, 255, 0.1);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.nav-link-twitch:hover {
+  border-color: rgba(194, 133, 255, 0.56);
+  background: rgba(169, 112, 255, 0.2);
+}
+
+.nav-link-twitch .icon {
+  color: #b98aff;
+}
+
 .nav-link-icon {
   padding: 0.42rem 0.5rem;
 }
@@ -472,6 +488,16 @@ button:focus-visible {
   text-underline-offset: 4px;
 }
 
+.bar-link-sep {
+  color: var(--text-muted);
+  opacity: 0.55;
+  user-select: none;
+}
+
+.bar-link-twitch {
+  color: #c285ff;
+}
+
 /* Sections */
 .content-section {
   display: flex;
@@ -707,16 +733,23 @@ html:has(.lightbox[open]) {
 /* Soundtrack Player & Tracklist */
 .soundtrack-panel {
   border-radius: var(--radius-md);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .audio-deck {
-  padding: 1.15rem 1.25rem 1.05rem;
-  background: linear-gradient(180deg, rgba(14, 28, 52, 0.72) 0%, rgba(7, 14, 27, 0.94) 100%);
+  position: sticky;
+  top: var(--topbar-height, 3.65rem);
+  z-index: 24;
+  padding: 1.05rem 1.25rem 0.98rem;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: linear-gradient(180deg, rgba(14, 28, 52, 0.94) 0%, rgba(6, 12, 24, 0.97) 100%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
   display: flex;
   flex-direction: column;
-  gap: 0.95rem;
+  gap: 0.85rem;
 }
 
 .deck-top {
@@ -1068,16 +1101,42 @@ html:has(.lightbox[open]) {
   background: rgba(255, 59, 78, 0.1);
 }
 
+.track-badge.is-ambient {
+  color: #79f2d8;
+  border-color: rgba(64, 232, 198, 0.32);
+  background: rgba(64, 232, 198, 0.1);
+}
+
+.track-badge.is-chill {
+  color: #9ed4ff;
+  border-color: rgba(120, 192, 255, 0.34);
+  background: rgba(120, 192, 255, 0.11);
+}
+
+.track-badge.is-jazz {
+  color: #ffd88a;
+  border-color: rgba(255, 199, 95, 0.34);
+  background: rgba(255, 199, 95, 0.1);
+}
+
+.track-badge.is-hacker {
+  color: #6dffb3;
+  border-color: rgba(0, 245, 160, 0.34);
+  background: rgba(0, 245, 160, 0.1);
+}
+
 /* Tracklist Queue */
 .tracklist {
   list-style: none;
   margin: 0;
   padding: 0;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  overflow: hidden;
 }
 
 .track-row {
   display: grid;
-  grid-template-columns: 2.6rem minmax(0, 1.8fr) auto 5.8rem 3.8rem auto;
+  grid-template-columns: 2.6rem minmax(0, 1.8fr) auto 4.6rem 3.8rem auto;
   align-items: center;
   gap: 0.85rem;
   padding: 0.72rem 1.25rem;

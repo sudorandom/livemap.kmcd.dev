@@ -542,6 +542,315 @@ instr EerieStrings
 endin
 
 ; ----------------------------------------------------------------------------
+; GatedSnare — 80s LinnDrum / DMX punchy snare with lush stereo gated tail
+;   p4 = vel, p5 = bodyHz, p6 = gateSec, p7 = brightHz, p8 = pan
+; ----------------------------------------------------------------------------
+instr GatedSnare
+    iVel    = p4
+    iBodyF  = (p5 > 0 ? p5 : 192)
+    iGate   = (p6 > 0 ? p6 : 0.24)
+    iBright = (p7 > 0 ? p7 : 6400)
+    iPan    = p8
+
+    ; Punchy low-mid drum shell
+    aBF     expseg iBodyF * 1.75, 0.018, iBodyF, 0.09, iBodyF * 0.86
+    aBody   oscili 1.0, aBF, giSine
+    aTri    vco2 0.32, iBodyF * 1.02, 12
+    aBEnv   expseg 1.0, 0.095, 0.0005
+
+    ; Crisp dry snare snap
+    aNL     noise 1.0, 0.0
+    aNR     noise 1.0, 0.0
+    aSnapL  butterbp aNL, 2150, 1800
+    aSnapR  butterbp aNR, 2220, 1800
+    aSnapE  expseg 1.0, 0.14, 0.0005
+
+    ; Classic 80s gated stereo plate burst (flat hold then crisp gate drop)
+    iHold   = max(0.05, iGate * 0.68)
+    iDrop   = max(0.03, iGate * 0.32)
+    kGateE  linseg 0, 0.004, 1.0, iHold, 0.82, iDrop, 0.0005, 0.5, 0.0001
+    aGateL  butterhp aNL, 420
+    aGateR  butterhp aNR, 440
+    aGateL  butterlp aGateL, iBright
+    aGateR  butterlp aGateR, iBright * 0.96
+    aGateL  = (aGateL * 0.72 + aSnapL * 0.28) * a(kGateE) * 0.56
+    aGateR  = (aGateR * 0.72 + aSnapR * 0.28) * a(kGateE) * 0.56
+
+    aAtk    linseg 0, 0.0012, 1, max(0.01, p3 - 0.0012), 1
+    aCore   = (aBody + aTri * 0.45) * aBEnv * 0.66
+    aOutL   = tanh((aCore + aSnapL * aSnapE * 0.58 + aGateL) * 1.38) * aAtk * iVel * 0.58
+    aOutR   = tanh((aCore + aSnapR * aSnapE * 0.58 + aGateR) * 1.38) * aAtk * iVel * 0.58
+    aOutL   butterlp aOutL, iBright + 1400
+    aOutR   butterlp aOutR, iBright + 1400
+
+    gaDryL  += aOutL * (0.95 - iPan * 0.25)
+    gaDryR  += aOutR * (0.95 + iPan * 0.25)
+    gaRevL  += aOutL * 0.34
+    gaRevR  += aOutR * 0.34
+endin
+
+; ----------------------------------------------------------------------------
+; LinnTom — iconic 80s Simmons / LinnDrum pitched electronic tom
+;   p4 = vel, p5 = startHz, p6 = endHz, p7 = pan
+; ----------------------------------------------------------------------------
+instr LinnTom
+    iVel   = p4
+    iStart = (p5 > 0 ? p5 : 195)
+    iEnd   = (p6 > 0 ? p6 : 96)
+    iPan   = p7
+
+    aF     expseg iStart, 0.045, iEnd, 0.28, iEnd * 0.90
+    aSin   oscili 1.0, aF, giSine
+    aTri   vco2 0.28, iEnd * 1.01, 12
+    aEnv   expseg 0.001, 0.0018, 1.0, 0.34, 0.0004
+
+    aN     noise 1.0, 0.0
+    aClk   butterbp aN, 2600, 1400
+    aClkE  expseg 1.0, 0.016, 0.0002
+
+    aSig   = tanh(((aSin * 0.82 + aTri * 0.24) * aEnv + aClk * aClkE * 0.28) * 1.32) * iVel * 0.54
+    aSig   butterlp aSig, 5200
+
+    aL, aR pan2 aSig, (iPan + 1.0) * 0.5
+    gaDryL += aL
+    gaDryR += aR
+    gaRevL += aL * 0.36
+    gaRevR += aR * 0.36
+endin
+
+; ----------------------------------------------------------------------------
+; Shaker — silky 16th-note synthwave / chillwave cabasa shaker
+;   p4 = vel, p5 = decaySec, p6 = pan
+; ----------------------------------------------------------------------------
+instr Shaker
+    iVel = p4
+    iDec = (p5 > 0 ? p5 : 0.045)
+    iPan = p6
+
+    aN   noise 1.0, 0.0
+    aHp  butterhp aN, 5200
+    aBp  butterbp aN, 8400, 3600
+    aEnv linseg 0, 0.009, 1.0, iDec, 0.0003
+    aSig = (aHp * 0.45 + aBp * 0.55) * aEnv * iVel * 0.22
+
+    aL, aR pan2 aSig, (iPan + 1.0) * 0.5
+    gaDryL += aL
+    gaDryR += aR
+    gaRevL += aL * 0.14
+    gaRevR += aR * 0.14
+endin
+
+; ----------------------------------------------------------------------------
+; Crash — lush 80s stereo cymbal wash for chorus and turnaround entries
+;   p4 = vel, p5 = decaySec, p6 = pan
+; ----------------------------------------------------------------------------
+instr Crash
+    iVel = p4
+    iDec = (p5 > 0 ? p5 : 1.7)
+    iPan = p6
+
+    a1   vco2 0.14, 211.7, 10
+    a2   vco2 0.14, 319.1, 10
+    a3   vco2 0.14, 412.4, 10
+    a4   vco2 0.14, 578.3, 10
+    aNL  noise 0.55, 0.0
+    aNR  noise 0.55, 0.0
+
+    aEnv expseg 0.001, 0.012, 1.0, iDec * 1.9, 0.0003
+    aL   butterhp (a1 + a2 + a3 + a4) * 0.42 + aNL * 0.58, 4200
+    aR   butterhp (a1 + a2 + a3 + a4) * 0.42 + aNR * 0.58, 4400
+    aL   butterlp aL, 12500
+    aR   butterlp aR, 12500
+    aL   = aL * aEnv * iVel * 0.20 * (0.9 - iPan * 0.2)
+    aR   = aR * aEnv * iVel * 0.20 * (0.9 + iPan * 0.2)
+
+    gaDryL += aL
+    gaDryR += aR
+    gaRevL += aL * 0.58
+    gaRevR += aR * 0.58
+endin
+
+; ----------------------------------------------------------------------------
+; SynthBrass — Juno-106 / OB-Xa warm analog poly-brass chord voice
+;   p4 = midi, p5 = vel, p6 = baseCut, p7 = envAmt, p8 = atkSec, p9 = pan
+; ----------------------------------------------------------------------------
+instr SynthBrass
+    iDrift = semitone(rnd(0.08) - 0.04)
+    iFreq  = cpsmidinn(p4) * iDrift
+    iVel   = p5
+    iCut   = (p6 > 100 ? p6 : 780)
+    iEnv   = (p7 > 0 ? p7 : 1850)
+    iAtk   = (p8 > 0.005 ? p8 : 0.09)
+    iPan   = p9
+
+    ; Subtle analog pitch settle on onset
+    kPSet  expseg 0.996, 0.045, 1.0, max(0.1, p3), 1.0
+    kPw    lfo 0.20, 0.38, 0
+    aS1    vco2 0.36, iFreq * kPSet * 0.9942, 0
+    aS2    vco2 0.36, iFreq * kPSet * 1.0058, 0
+    aPls   vco2 0.24, iFreq * kPSet * 1.0008, 2, 0.48 + kPw
+    aSub   vco2 0.16, iFreq * 0.5, 12
+
+    kAEnv  mxadsr iAtk, 0.55, 0.72, 0.85
+    kFEnv  mxadsr iAtk * 1.35, 0.72, 0.38, 0.75
+    kLfo   lfo 0.08, 0.23, 0
+    kFc    = limit((iCut + iEnv * kFEnv * (0.65 + 0.35 * iVel)) * gkCutoffMacro * (1.0 + kLfo), 180, 9800)
+
+    aL     moogladder2 (aS1 + aPls * 0.75 + aSub), kFc, 0.20
+    aR     moogladder2 (aS2 + aPls * 0.75 + aSub), kFc * 1.025, 0.20
+
+    aL     = tanh(aL * 1.12) * kAEnv * iVel * 0.23 * (0.78 - iPan * 0.24)
+    aR     = tanh(aR * 1.12) * kAEnv * iVel * 0.23 * (0.78 + iPan * 0.24)
+
+    gaPadL += aL
+    gaPadR += aR
+    gaRevL += aL * 0.48
+    gaRevR += aR * 0.48
+endin
+
+; ----------------------------------------------------------------------------
+; PulseBass — rolling 80s Juno / Prophet synthwave bass with optional glide
+;   p4 = midi, p5 = vel, p6 = baseCut, p7 = envAmt, p8 = res, p9 = accent, p10 = fromMidi
+; ----------------------------------------------------------------------------
+instr PulseBass
+    iTgt    = cpsmidinn(p4)
+    iSrc    = (p10 > 12 ? cpsmidinn(p10) : iTgt)
+    iVel    = p5
+    iCut    = (p6 > 60 ? p6 : 210)
+    iEnvAmt = (p7 > 0 ? p7 : 1350)
+    iRes    = (p8 > 0 ? p8 : 0.26)
+    iAcc    = p9
+
+    kFreq   expseg iSrc, 0.048, iTgt, max(0.05, p3), iTgt
+    aSub    oscili 0.56, kFreq, giSine
+    aS1     vco2 0.36, kFreq * 0.9978, 0
+    aS2     vco2 0.36, kFreq * 1.0022, 0
+    aSqr    vco2 0.22, kFreq * 0.5, 2, 0.48
+
+    kFEnv   expseg 1.0, 0.115 * (1.0 + 0.40 * iAcc), 0.10, 0.20, 0.03
+    kAEnv   mxadsr 0.003, 0.16, 0.62, 0.12
+    kFc     = limit(iCut * gkCutoffMacro + iEnvAmt * gkCutoffMacro * kFEnv * (0.58 + 0.42 * iVel + 0.65 * iAcc), 85, 5200)
+    kRes    = limit(iRes + 0.14 * iAcc, 0.05, 0.68)
+
+    aUp     moogladder2 (aS1 + aS2 + aSqr), kFc, kRes
+    aSig    = tanh((aSub + aUp * 0.92) * 1.34) * kAEnv * iVel * 0.45
+
+    ; Keep sub mono on bass bus; send high-passed sheen to Juno chorus bus
+    gaBassL += aSig
+    gaBassR += aSig
+    aSheen  butterhp aUp * kAEnv * iVel * 0.11, 260
+    gaPadL  += aSheen
+    gaPadR  += aSheen
+endin
+
+; ----------------------------------------------------------------------------
+; DreamPluck — warm chillwave analog + soft FM nostalgic pluck
+;   p4 = midi, p5 = vel, p6 = cutHz, p7 = pan
+; ----------------------------------------------------------------------------
+instr DreamPluck
+    iDrift = semitone(rnd(0.06) - 0.03)
+    iFreq  = cpsmidinn(p4) * iDrift
+    iVel   = p5
+    iCut   = (p6 > 150 ? p6 : 2400)
+    iPan   = p7
+
+    aTri   vco2 0.46, iFreq, 12
+    aPls   vco2 0.34, iFreq * 1.0035, 2, 0.36
+    kFmE   expseg 1.0, 0.085, 0.005
+    aFm    foscili 0.28, iFreq, 1.0, 2.0, (0.45 + 0.75 * iVel) * kFmE, giSine
+
+    kAEnv  expseg 0.001, 0.004, 1.0, 0.46, 0.0006
+    kFEnv  expseg 1.0, 0.18, 0.14, 0.35, 0.06
+    kFc    = limit(iCut * gkCutoffMacro * (0.28 + 0.72 * kFEnv * (0.65 + 0.35 * iVel)), 180, 9200)
+
+    aSig   moogladder2 (aTri + aPls + aFm), kFc, 0.18
+    aSig   = tanh(aSig * 1.18) * kAEnv * iVel * 0.30
+    aSig   butterhp aSig, 175
+
+    aL, aR pan2 aSig, (iPan + 1.0) * 0.5
+    gaDryL += aL * 0.78
+    gaDryR += aR * 0.78
+    gaPadL += aL * 0.28
+    gaPadR += aR * 0.28
+    gaDelL += aL * 0.76
+    gaDelR += aR * 0.76
+    gaRevL += aL * 0.52
+    gaRevR += aR * 0.52
+endin
+
+; ----------------------------------------------------------------------------
+; FmBell — glassy 1984 DX7 electric bell / nostalgic synthwave sparkle
+;   p4 = midi, p5 = vel, p6 = pan
+; ----------------------------------------------------------------------------
+instr FmBell
+    iFreq = cpsmidinn(p4) * semitone(rnd(0.04) - 0.02)
+    iVel  = p5
+    iPan  = p6
+
+    kEnv1 expseg 0.001, 0.003, 1.0, 1.35, 0.0005
+    kEnv2 expseg 1.0, 0.14, 0.004
+    aWarm foscili 0.72, iFreq, 1.0, 1.0, (0.35 + 0.55 * iVel) * kEnv2, giSine
+    aTing foscili 0.34, iFreq, 1.0, 3.5, (0.80 + 1.10 * iVel) * kEnv2, giSine
+    aSig  = (aWarm * kEnv1 + aTing * kEnv2 * 0.55) * iVel * 0.24
+    aSig  butterlp aSig, 6200
+    aSig  butterhp aSig, 240
+
+    aL, aR pan2 aSig, (iPan + 1.0) * 0.5
+    gaDryL += aL * 0.75
+    gaDryR += aR * 0.75
+    gaPadL += aL * 0.25
+    gaPadR += aR * 0.25
+    gaDelL += aL * 0.72
+    gaDelR += aR * 0.72
+    gaRevL += aL * 0.64
+    gaRevR += aR * 0.64
+endin
+
+; ----------------------------------------------------------------------------
+; WaveLead — soaring nostalgic synthwave mono/unison lead with portamento glide
+;   p4 = midi, p5 = vel, p6 = cutoffHz, p7 = pan, p8 = prevMidi (0 = subtle scoop)
+; ----------------------------------------------------------------------------
+instr WaveLead
+    iTgt   = cpsmidinn(p4)
+    iSrc   = (p8 > 12 ? cpsmidinn(p8) : iTgt * semitone(-0.18))
+    iGlSec = (p8 > 12 ? 0.085 : 0.042)
+    iVel   = p5
+    iCut   = (p6 > 200 ? p6 : 2300)
+    iPan   = p7
+
+    kGlide expseg iSrc, iGlSec, iTgt, max(0.1, p3), iTgt
+    kVibD  linseg 0, 0.18, 0, 0.34, 0.0062, 10, 0.0062
+    kVib   lfo kVibD, 4.7, 0
+    kF     = kGlide * (1.0 + kVib)
+
+    aS1    vco2 0.34, kF * 0.9955, 0
+    aS2    vco2 0.34, kF * 1.0045, 0
+    aTri   vco2 0.32, kF, 12
+    aAir   oscili 0.14, kF * 2.0, giSine
+    kAirE  expseg 1.0, 0.28, 0.04
+
+    kEnv   mxadsr 0.036, 0.52, 0.64, 0.76
+    kFEnv  mxadsr 0.045, 0.65, 0.45, 0.60
+    kFc    = limit(iCut * gkCutoffMacro * (0.42 + 0.68 * kFEnv * (0.65 + 0.35 * iVel)), 260, 9800)
+
+    aL     moogladder2 (aS1 + aTri + aAir * kAirE), kFc, 0.22
+    aR     moogladder2 (aS2 + aTri + aAir * kAirE), kFc * 1.02, 0.22
+    aL     = tanh(aL * 1.18) * kEnv * iVel * 0.26 * (0.82 - iPan * 0.24)
+    aR     = tanh(aR * 1.18) * kEnv * iVel * 0.26 * (0.82 + iPan * 0.24)
+    aL     butterhp aL, 190
+    aR     butterhp aR, 190
+
+    gaDryL += aL * 0.76
+    gaDryR += aR * 0.76
+    gaPadL += aL * 0.32
+    gaPadR += aR * 0.32
+    gaDelL += aL * 0.74
+    gaDelR += aR * 0.74
+    gaRevL += aL * 0.64
+    gaRevR += aR * 0.64
+endin
+
+; ----------------------------------------------------------------------------
 ; MasterFX — Juno BBD chorus, sidechain ducking, stereo ping-pong tape delay,
 ;            Sean Costello reverbsc hall, optional lo-fi tape & bus mastering
 ; ----------------------------------------------------------------------------

@@ -1,0 +1,15 @@
+[Unit]
+Description=Livemap BGP Collector (ConnectRPC Data Server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/livemap
+ExecStart=%h/.local/bin/bgp-collector --listen 0.0.0.0:50051 --mmdb %h/livemap/assets/dbip-city-lite.mmdb --db-dir %h/livemap/db
+Restart=always
+RestartSec=3
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target

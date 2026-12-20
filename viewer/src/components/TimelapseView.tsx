@@ -26,6 +26,7 @@ export interface TimelapseConfig {
   hours: number;
   bucketSeconds: number;
   framesPerSecond: number;
+  durationSec?: number;
   loop: boolean;
   autoplay: boolean;
   solar: boolean;
@@ -150,6 +151,11 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
         if (ac.signal.aborted) return;
         splatCacheRef.current = buildSmoothedTimelapseFrames(list);
         playheadRef.current = 0;
+        if (config.durationSec && list.length > 1) {
+          const autoSpeed = Math.max(0.5, (list.length - 1) / config.durationSec);
+          speedRef.current = autoSpeed;
+          setSpeedFps(autoSpeed);
+        }
         setFrames(list);
         setActiveIndex(0);
         setLoading(false);
@@ -233,6 +239,33 @@ export function TimelapseView({ config }: { config: TimelapseConfig }) {
   }, [assetsReady, config.loop, frames]);
 
   const activeFrame = frames[activeIndex] ?? null;
+
+  useEffect(() => {
+    const ready = assetsReady && !loading && frames.length > 0;
+    const done =
+      !config.loop &&
+      ready &&
+      (frames.length <= 1 || (activeIndex >= frames.length - 1 && !playing));
+    (
+      window as unknown as {
+        __livemapTimelapse?: {
+          ready: boolean;
+          done: boolean;
+          loading: boolean;
+          frames: number;
+          index: number;
+          error: string | null;
+        };
+      }
+    ).__livemapTimelapse = {
+      ready,
+      done,
+      loading,
+      frames: frames.length,
+      index: activeIndex,
+      error,
+    };
+  }, [activeIndex, assetsReady, config.loop, error, frames.length, loading, playing]);
 
   const insights = useMemo(
     () => analyzeTimelapseHistory(frames, config.bucketSeconds),

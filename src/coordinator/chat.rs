@@ -1,0 +1,1148 @@
+use crate::coordinator::audio::AudioEngine;
+use crate::coordinator::db::{CoordinatorDb, StoredChatMessage};
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+pub struct ChatHub {
+    db: CoordinatorDb,
+    audio: Arc<AudioEngine>,
+    tx: broadcast::Sender<StoredChatMessage>,
+    collector_url: String,
+    http: reqwest::Client,
+}
+
+impl ChatHub {
+    pub fn new(db: CoordinatorDb, audio: Arc<AudioEngine>, collector_url: String) -> Arc<Self> {
+        let (tx, _) = broadcast::channel(256);
+        let hub = Arc::new(Self {
+            db,
+            audio,
+            tx,
+            collector_url,
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(12))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
+        });
+
+        let h_twitch = hub.clone();
+        tokio::spawn(async move { h_twitch.run_twitch_irc_loop().await });
+
+        let h_yt = hub.clone();
+        tokio::spawn(async move { h_yt.run_youtube_chat_loop().await });
+
+        let h_announce = hub.clone();
+        tokio::spawn(async move { h_announce.run_event_announcer_loop().await });
+
+        hub
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<StoredChatMessage> {
+        self.tx.subscribe()
+    }
+
+    pub fn recent_messages(&self, limit: usize) -> Vec<StoredChatMessage> {
+        self.db.get_chat_messages(limit)
+    }
+
+    pub fn push_message(&self, msg: StoredChatMessage) -> bool {
+        let inserted = self.db.save_chat_message(&msg);
+        if inserted {
+            let _ = self.tx.send(msg);
+        }
+        inserted
+    }
+
+    pub fn format_command_reply(&self, text: &str) -> Option<String> {
+        let cmd = text.split_whitespace().next()?.to_ascii_lowercase();
+        match cmd.as_str() {
+            "!sources" | "!data" => Some(
+                "Live feeds: RIPE NCC RIS Live, RouteViews Kafka BMP, Cloudflare Radar outages, CISA KEV + NVD CVSS, and map.kmcd.dev subsea cables.".to_string(),
+            ),
+            "!map" | "!site" => Some(
+                "Watch & download soundtracks at https://livemap.kmcd.dev | Explore interactive cables & IXPs at https://map.kmcd.dev".to_string(),
+            ),
+            "!github" | "!source" | "!code" => Some(
+                "Open source (Rust + WebGL2 + ConnectRPC + Csound 7): https://github.com/sudorandom/livemap.kmcd.dev".to_string(),
+            ),
+            "!music" | "!song" | "!track" => {
+                let snap = self.audio.snapshot();
+                if let Some(t) = snap.current_track() {
+                    Some(format!(
+                        "Now playing: {} ({}, {} BPM) - Procedural Csound 7 soundtrack: https://livemap.kmcd.dev/#soundtracks",
+                        t.title, t.genre, t.bpm
+                    ))
+                } else {
+                    Some("Original Csound 7 soundtracks: https://livemap.kmcd.dev/#soundtracks".to_string())
+                }
+            }
+            "!bgp" => Some(
+                "BGP (Border Gateway Protocol) is how 80,000+ networks exchange reachability across the internet. Red = critical anomaly, Orange = flaps, Purple = path hunting/DDoS blackholing, Blue = routine updates.".to_string(),
+            ),
+            "!rpki" => Some(
+                "RPKI cryptographically validates whether an ASN is authorized to announce an IP prefix (Green = Valid, Red = Invalid, Grey = Unsigned).".to_string(),
+            ),
+            "!help" | "!commands" => Some(
+                "Commands: !sources, !map, !music, !github, !bgp, !rpki".to_string(),
+            ),
+            _ => None,
+        }
+    }
+
+    async fn run_twitch_irc_loop(self: Arc<Self>) {
+        loop {
+            let summary = self.db.get_keys_summary();
+            let channel = summary
+                .twitch_channel
+                .trim()
+                .trim_start_matches('#')
+                .to_ascii_lowercase();
+            if channel.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                continue;
+            }
+
+            let oauth =
+                crate::coordinator::oauth::get_valid_twitch_token(&self.db, &self.http).await;
+            let ws_url = "wss://irc-ws.chat.twitch.tv:443";
+            match tokio_tungstenite::connect_async(ws_url).await {
+                Ok((mut ws, _)) => {
+                    let _ = ws
+                        .send(Message::Text(
+                            "CAP REQ :twitch.tv/tags twitch.tv/commands".into(),
+                        ))
+                        .await;
+                    if let Some(ref tok) = oauth {
+                        let pass = if tok.starts_with("oauth:") {
+                            tok.clone()
+                        } else {
+                            format!("oauth:{tok}")
+                        };
+                        let _ = ws.send(Message::Text(format!("PASS {pass}").into())).await;
+                        let _ = ws
+                            .send(Message::Text(format!("NICK {channel}").into()))
+                            .await;
+                    } else {
+                        let _ = ws.send(Message::Text("PASS SCHMOOPIIE".into())).await;
+                        let _ = ws.send(Message::Text("NICK justinfan42424".into())).await;
+                    }
+                    let _ = ws
+                        .send(Message::Text(format!("JOIN #{channel}").into()))
+                        .await;
+                    log::info!("[Chat] Connected to Twitch IRC #{channel}");
+
+                    while let Some(frame) = ws.next().await {
+                        let Ok(Message::Text(raw)) = frame else {
+                            if frame.is_err() {
+                                break;
+                            }
+                            continue;
+                        };
+                        for line in raw.lines() {
+                            if let Some(rest) = line.strip_prefix("PING ") {
+                                let _ = ws.send(Message::Text(format!("PONG {rest}").into())).await;
+                                continue;
+                            }
+                            if let Some(msg) = parse_twitch_privmsg(line) {
+                                let reply = if msg.is_command {
+                                    self.format_command_reply(&msg.text)
+                                } else {
+                                    None
+                                };
+                                self.push_message(msg);
+                                if let Some(reply_text) = reply {
+                                    if oauth.is_some() {
+                                        let _ = ws
+                                            .send(Message::Text(
+                                                format!("PRIVMSG #{channel} :{reply_text}").into(),
+                                            ))
+                                            .await;
+                                    }
+                                    self.push_message(StoredChatMessage {
+                                        id: Uuid::new_v4().to_string(),
+                                        platform: "system".to_string(),
+                                        author: "livemap-bot".to_string(),
+                                        author_badge: "BOT".to_string(),
+                                        text: reply_text,
+                                        timestamp: Utc::now().timestamp(),
+                                        is_command: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    log::debug!("[Chat] Twitch IRC reconnect pending: {err}");
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    }
+
+    async fn run_youtube_chat_loop(self: Arc<Self>) {
+        let mut page_token = String::new();
+        // (video_id, live_chat_id, fetched_at)
+        let mut cached_chat_id: Option<(String, String, std::time::Instant)> = None;
+        let mut quota_blocked_until: Option<std::time::Instant> = None;
+        let mut innertube_session: Option<InnerTubeSession> = None;
+        let mut last_video_check = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(600))
+            .unwrap_or_else(std::time::Instant::now);
+
+        loop {
+            let token =
+                crate::coordinator::oauth::get_valid_youtube_token(&self.db, &self.http).await;
+
+            // Periodically verify whether our active YouTube video changed (every 3 minutes)
+            // when running an active InnerTube session, or resolve immediately when detached.
+            if innertube_session.is_none()
+                || last_video_check.elapsed() >= std::time::Duration::from_secs(180)
+            {
+                last_video_check = std::time::Instant::now();
+                let resolved_vid = self
+                    .resolve_active_youtube_video_id(
+                        token.as_deref(),
+                        &mut cached_chat_id,
+                        &mut quota_blocked_until,
+                    )
+                    .await;
+
+                if let Some(vid) = resolved_vid {
+                    let needs_attach = innertube_session
+                        .as_ref()
+                        .map(|s| s.video_id != vid)
+                        .unwrap_or(true);
+                    if needs_attach {
+                        match self.bootstrap_innertube_chat(&vid).await {
+                            Ok(sess) => {
+                                log::info!(
+                                    "[Chat] Connected zero-quota YouTube InnerTube live chat for video={vid}"
+                                );
+                                let _ = self.db.set_setting_json("active_youtube_video_id", &vid);
+                                innertube_session = Some(sess);
+                            }
+                            Err(err) => {
+                                log::warn!(
+                                    "[Chat] YouTube InnerTube attach failed for video={vid}: {err}"
+                                );
+                                innertube_session = None;
+                            }
+                        }
+                    }
+                } else {
+                    innertube_session = None;
+                }
+            }
+
+            // Primary path: zero-quota YouTube InnerTube live chat (~3s latency)
+            if let Some(ref mut sess) = innertube_session {
+                let was_bootstrap = sess.is_bootstrap;
+                match self.poll_innertube_chat(sess).await {
+                    Ok((messages, delay_ms)) => {
+                        let now_ts = Utc::now().timestamp();
+                        for msg in messages {
+                            let is_cmd = msg.is_command;
+                            let msg_text = msg.text.clone();
+                            let msg_ts = msg.timestamp;
+                            let inserted = self.push_message(msg);
+                            // Only reply to fresh live commands (never backlog from initial attach)
+                            if inserted
+                                && !was_bootstrap
+                                && is_cmd
+                                && (now_ts - msg_ts).abs() <= 90
+                                && let Some(reply_text) = self.format_command_reply(&msg_text)
+                            {
+                                if let Some(ref tok) = token
+                                    && let Some(chat_id) = self
+                                        .resolve_live_chat_id_for_reply(
+                                            tok,
+                                            &sess.video_id,
+                                            &mut cached_chat_id,
+                                            &mut quota_blocked_until,
+                                        )
+                                        .await
+                                {
+                                    let _ =
+                                        self.post_youtube_chat(tok, &chat_id, &reply_text).await;
+                                }
+                                self.push_message(StoredChatMessage {
+                                    id: Uuid::new_v4().to_string(),
+                                    platform: "system".to_string(),
+                                    author: "livemap-bot".to_string(),
+                                    author_badge: "BOT".to_string(),
+                                    text: reply_text,
+                                    timestamp: Utc::now().timestamp(),
+                                    is_command: false,
+                                });
+                            }
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    Err(err) => {
+                        log::info!(
+                            "[Chat] YouTube InnerTube session ended for video={}: {err}",
+                            sess.video_id
+                        );
+                        innertube_session = None;
+                        // Force re-discovery on next tick after a brief pause
+                        last_video_check = std::time::Instant::now()
+                            .checked_sub(std::time::Duration::from_secs(600))
+                            .unwrap_or_else(std::time::Instant::now);
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        continue;
+                    }
+                }
+            }
+
+            // Fallback path: quota-safe YouTube Data API polling (75s floor) when InnerTube
+            // cannot attach (for example, private/members-only broadcasts).
+            let Some(token) = token else {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            };
+            if quota_blocked_until.is_some_and(|until| std::time::Instant::now() < until) {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                continue;
+            }
+
+            let chat_id = if let Some((_, ref id, fetched_at)) = cached_chat_id
+                && !id.is_empty()
+                && fetched_at.elapsed() < std::time::Duration::from_secs(600)
+            {
+                id.clone()
+            } else {
+                match self.fetch_active_youtube_broadcast(&token).await {
+                    Ok(Some((vid, id))) if !id.is_empty() => {
+                        cached_chat_id = Some((vid, id.clone(), std::time::Instant::now()));
+                        id
+                    }
+                    Ok(_) => {
+                        cached_chat_id = None;
+                        page_token.clear();
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        continue;
+                    }
+                    Err(is_quota) => {
+                        cached_chat_id = None;
+                        if is_quota {
+                            quota_blocked_until = Some(
+                                std::time::Instant::now() + std::time::Duration::from_secs(1800),
+                            );
+                            log::warn!(
+                                "[Chat] YouTube Data API quota exceeded; pausing Data API fallback for 30m"
+                            );
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        continue;
+                    }
+                }
+            };
+
+            let mut url = format!(
+                "https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId={chat_id}&part=snippet,authorDetails&maxResults=50"
+            );
+            if !page_token.is_empty() {
+                url.push_str(&format!("&pageToken={page_token}"));
+            }
+
+            match self.http.get(&url).bearer_auth(&token).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(json) = resp.json::<Value>().await {
+                        if let Some(next_tok) = json.get("nextPageToken").and_then(|v| v.as_str()) {
+                            page_token = next_tok.to_string();
+                        }
+                        if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                            for item in items {
+                                let id = item
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let text = item
+                                    .pointer("/snippet/displayMessage")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let author = item
+                                    .pointer("/authorDetails/displayName")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("YouTube Viewer")
+                                    .to_string();
+                                if id.is_empty() || text.is_empty() {
+                                    continue;
+                                }
+                                let is_cmd = text.trim_start().starts_with('!');
+                                let badge = if item
+                                    .pointer("/authorDetails/isChatOwner")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                                {
+                                    "OWNER"
+                                } else if item
+                                    .pointer("/authorDetails/isChatModerator")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                                {
+                                    "MOD"
+                                } else {
+                                    ""
+                                };
+                                let inserted = self.push_message(StoredChatMessage {
+                                    id,
+                                    platform: "youtube".to_string(),
+                                    author,
+                                    author_badge: badge.to_string(),
+                                    text: text.clone(),
+                                    timestamp: Utc::now().timestamp(),
+                                    is_command: is_cmd,
+                                });
+                                if inserted
+                                    && is_cmd
+                                    && let Some(reply_text) = self.format_command_reply(&text)
+                                {
+                                    let _ =
+                                        self.post_youtube_chat(&token, &chat_id, &reply_text).await;
+                                }
+                            }
+                        }
+                        // Quota-safe minimum 75s poll (<= 5,760 units/day at 5 units/call)
+                        let poll_ms = json
+                            .get("pollingIntervalMillis")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(75_000)
+                            .max(75_000);
+                        tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+                        continue;
+                    }
+                }
+                Ok(resp) if resp.status().as_u16() == 403 => {
+                    let body = resp.text().await.unwrap_or_default();
+                    let is_quota = body.contains("quotaExceeded");
+                    cached_chat_id = None;
+                    if is_quota {
+                        quota_blocked_until =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(1800));
+                        log::warn!(
+                            "[Chat] YouTube Data API quota exceeded; pausing Data API fallback for 30m"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        continue;
+                    }
+                }
+                Ok(resp) if resp.status().as_u16() == 404 => {
+                    cached_chat_id = None;
+                    page_token.clear();
+                }
+                _ => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(75)).await;
+        }
+    }
+
+    async fn resolve_active_youtube_video_id(
+        &self,
+        token: Option<&str>,
+        cached_chat_id: &mut Option<(String, String, std::time::Instant)>,
+        quota_blocked_until: &mut Option<std::time::Instant>,
+    ) -> Option<String> {
+        // 1. Zero-quota: check broadcast IDs already managed/bound by the coordinator
+        if let Some(outputs) = self.db.get_setting_json::<Vec<Value>>("configured_outputs") {
+            for o in outputs {
+                if o.get("kind").and_then(|v| v.as_str()) != Some("youtube") {
+                    continue;
+                }
+                if let Some(oid) = o.get("id").and_then(|v| v.as_str())
+                    && let Some(bid) = self
+                        .db
+                        .get_setting_json::<String>(&format!("output_broadcast_id:{oid}"))
+                    && !bid.trim().is_empty()
+                {
+                    return Some(bid.trim().to_string());
+                }
+            }
+        }
+
+        // 2. Zero-quota: resolve public live stream via channel /live redirect
+        let channel_id = self.db.get_keys_summary().youtube_channel_id;
+        if !channel_id.trim().is_empty() {
+            let live_url = format!("https://www.youtube.com/channel/{}/live", channel_id.trim());
+            if let Ok(resp) = self
+                .http
+                .get(&live_url)
+                .header(reqwest::header::USER_AGENT, YOUTUBE_WEB_UA)
+                .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(html) = resp.text().await
+                && let Some(vid) = extract_canonical_video_id(&html)
+            {
+                return Some(vid);
+            }
+        }
+
+        // 3. Cached Data API broadcast lookup (covers unlisted broadcasts started outside coordinator)
+        if let Some((vid, _, fetched_at)) = cached_chat_id.as_ref()
+            && !vid.is_empty()
+            && fetched_at.elapsed() < std::time::Duration::from_secs(900)
+        {
+            return Some(vid.clone());
+        }
+
+        // 4. Rare 1-unit Data API lookup when not quota-blocked
+        if quota_blocked_until.is_some_and(|until| std::time::Instant::now() < until) {
+            return None;
+        }
+        let token = token?;
+        match self.fetch_active_youtube_broadcast(token).await {
+            Ok(Some((vid, chat_id))) if !vid.is_empty() => {
+                *cached_chat_id = Some((vid.clone(), chat_id, std::time::Instant::now()));
+                Some(vid)
+            }
+            Ok(_) => None,
+            Err(is_quota) => {
+                if is_quota {
+                    *quota_blocked_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(1800));
+                    log::warn!(
+                        "[Chat] YouTube Data API quota exceeded during broadcast discovery; backing off 30m"
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    async fn resolve_live_chat_id_for_reply(
+        &self,
+        token: &str,
+        video_id: &str,
+        cached_chat_id: &mut Option<(String, String, std::time::Instant)>,
+        quota_blocked_until: &mut Option<std::time::Instant>,
+    ) -> Option<String> {
+        if let Some((cached_vid, id, fetched_at)) = cached_chat_id.as_ref()
+            && cached_vid == video_id
+            && !id.is_empty()
+            && fetched_at.elapsed() < std::time::Duration::from_secs(1800)
+        {
+            return Some(id.clone());
+        }
+        if quota_blocked_until.is_some_and(|until| std::time::Instant::now() < until) {
+            return None;
+        }
+        let url = format!(
+            "https://www.googleapis.com/youtube/v3/videos?id={video_id}&part=liveStreamingDetails"
+        );
+        let resp = self.http.get(&url).bearer_auth(token).send().await.ok()?;
+        if resp.status().as_u16() == 403 {
+            let body = resp.text().await.unwrap_or_default();
+            if body.contains("quotaExceeded") {
+                *quota_blocked_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(1800));
+            }
+            return None;
+        }
+        let json: Value = resp.json().await.ok()?;
+        let chat_id = json
+            .pointer("/items/0/liveStreamingDetails/activeLiveChatId")
+            .and_then(|v| v.as_str())?
+            .to_string();
+        *cached_chat_id = Some((
+            video_id.to_string(),
+            chat_id.clone(),
+            std::time::Instant::now(),
+        ));
+        Some(chat_id)
+    }
+
+    async fn bootstrap_innertube_chat(&self, video_id: &str) -> Result<InnerTubeSession, String> {
+        let url = format!("https://www.youtube.com/live_chat?is_popout=1&v={video_id}");
+        let resp = self
+            .http
+            .get(&url)
+            .header(reqwest::header::USER_AGENT, YOUTUBE_WEB_UA)
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .send()
+            .await
+            .map_err(|e| format!("HTTP error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let html = resp
+            .text()
+            .await
+            .map_err(|e| format!("body read error: {e}"))?;
+        let api_key = extract_json_string_value(&html, "INNERTUBE_API_KEY")
+            .ok_or_else(|| "missing INNERTUBE_API_KEY in live_chat HTML".to_string())?;
+        let client_version = extract_json_string_value(&html, "INNERTUBE_CLIENT_VERSION")
+            .unwrap_or_else(|| "2.20260101.00.00".to_string());
+        let continuation = extract_innertube_initial_continuation(&html).ok_or_else(|| {
+            "no live chat continuation token found (chat may be disabled)".to_string()
+        })?;
+
+        Ok(InnerTubeSession {
+            video_id: video_id.to_string(),
+            api_key,
+            client_version,
+            continuation,
+            is_bootstrap: true,
+        })
+    }
+
+    async fn poll_innertube_chat(
+        &self,
+        session: &mut InnerTubeSession,
+    ) -> Result<(Vec<StoredChatMessage>, u64), String> {
+        let url = format!(
+            "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key={}",
+            session.api_key
+        );
+        let payload = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": session.client_version,
+                }
+            },
+            "continuation": session.continuation,
+        });
+        let resp = self
+            .http
+            .post(&url)
+            .header(reqwest::header::USER_AGENT, YOUTUBE_WEB_UA)
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("JSON decode error: {e}"))?;
+        let lcc = json
+            .pointer("/continuationContents/liveChatContinuation")
+            .ok_or_else(|| "missing liveChatContinuation".to_string())?;
+
+        let mut messages = Vec::new();
+        if let Some(actions) = lcc.get("actions").and_then(|v| v.as_array()) {
+            for action in actions {
+                if let Some(msg) = parse_innertube_action(action) {
+                    messages.push(msg);
+                }
+            }
+        }
+
+        let (next_cont, timeout_ms) = extract_innertube_next_continuation(lcc)
+            .ok_or_else(|| "no next continuation (broadcast or chat ended)".to_string())?;
+        session.continuation = next_cont;
+        session.is_bootstrap = false;
+
+        // Clamp poll interval to 2.5s - 4.0s for responsive live chat at zero Data API quota.
+        let delay_ms = timeout_ms.clamp(2_500, 4_000);
+        Ok((messages, delay_ms))
+    }
+
+    async fn fetch_active_youtube_broadcast(
+        &self,
+        token: &str,
+    ) -> Result<Option<(String, String)>, bool> {
+        let resp = self
+            .http
+            .get("https://www.googleapis.com/youtube/v3/liveBroadcasts?broadcastStatus=active&part=id,snippet")
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| false)?;
+        if resp.status().as_u16() == 403 {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(body.contains("quotaExceeded"));
+        }
+        if !resp.status().is_success() {
+            return Err(false);
+        }
+        let json: Value = resp.json().await.map_err(|_| false)?;
+        let Some(item) = json.pointer("/items/0") else {
+            return Ok(None);
+        };
+        let vid = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let chat_id = item
+            .pointer("/snippet/liveChatId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if vid.is_empty() && chat_id.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some((vid, chat_id)))
+        }
+    }
+
+    async fn post_youtube_chat(
+        &self,
+        token: &str,
+        chat_id: &str,
+        text: &str,
+    ) -> Result<(), reqwest::Error> {
+        let body = serde_json::json!({
+            "snippet": {
+                "liveChatId": chat_id,
+                "type": "textMessageEvent",
+                "textMessageDetails": { "messageText": text }
+            }
+        });
+        let _ = self
+            .http
+            .post("https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet")
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await?;
+        Ok(())
+    }
+
+    /// Watches collector outages & CVEs and announces newly detected incidents into unified chat
+    /// (deduped persistently via SQLite `announced_items`) plus periodic helpful reminders.
+    async fn run_event_announcer_loop(self: Arc<Self>) {
+        let periodic_tips = [
+            "Interactive submarine cable & IXP explorer: https://map.kmcd.dev | Stream soundtracks: https://livemap.kmcd.dev/#soundtracks",
+            "Type !sources to see our live BGP/outage data feeds, or !music to see the current procedural Csound track.",
+            "Every pulse on the map is a real-time BGP update from RIPE RIS Live and RouteViews. Source code: https://github.com/sudorandom/livemap.kmcd.dev",
+        ];
+        let mut tip_idx = 0usize;
+        let mut ticks = 0u64;
+
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(120));
+        loop {
+            interval.tick().await;
+            ticks += 1;
+
+            // Check newly added CISA KEVs
+            let vuln_url = format!(
+                "{}/livemap.v1.LiveMapService/GetRecentVulnerabilities",
+                self.collector_url.trim_end_matches('/')
+            );
+            if let Ok(resp) = self
+                .http
+                .post(&vuln_url)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                && let Ok(json) = resp.json::<Value>().await
+                && let Some(vulns) = json.get("vulnerabilities").and_then(|v| v.as_array())
+            {
+                for v in vulns.iter().take(6) {
+                    let cve = v.get("cveId").and_then(|s| s.as_str()).unwrap_or_default();
+                    let name = v.get("name").and_then(|s| s.as_str()).unwrap_or_default();
+                    if cve.is_empty() || self.db.was_announced_recently("chat_cve", cve, 7 * 86400)
+                    {
+                        continue;
+                    }
+                    let score = v
+                        .get("cvssScore")
+                        .and_then(|s| s.as_f64())
+                        .map(|n| format!(" (CVSS {n:.1})"))
+                        .unwrap_or_default();
+                    let text = format!(
+                        "[CVE Alert] {cve}{score}: {name} | https://nvd.nist.gov/vuln/detail/{cve}"
+                    );
+                    self.db.mark_announced("chat_cve", cve, &text);
+                    self.push_message(StoredChatMessage {
+                        id: Uuid::new_v4().to_string(),
+                        platform: "system".to_string(),
+                        author: "alert-feed".to_string(),
+                        author_badge: "CVE".to_string(),
+                        text,
+                        timestamp: Utc::now().timestamp(),
+                        is_command: false,
+                    });
+                }
+            }
+
+            // Check newly detected Cloudflare Radar outages
+            let cf_url = format!(
+                "{}/livemap.v1.LiveMapService/GetCloudflareOutages",
+                self.collector_url.trim_end_matches('/')
+            );
+            if let Ok(resp) = self
+                .http
+                .post(&cf_url)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                && let Ok(json) = resp.json::<Value>().await
+                && let Some(outages) = json.get("outages").and_then(|v| v.as_array())
+            {
+                for o in outages.iter().take(10) {
+                    let ongoing = o.get("ongoing").and_then(|b| b.as_bool()).unwrap_or(false);
+                    let id = o.get("id").and_then(|s| s.as_str()).unwrap_or_default();
+                    if !ongoing
+                        || id.is_empty()
+                        || self.db.was_announced_recently("chat_outage", id, 3 * 86400)
+                    {
+                        continue;
+                    }
+                    let scope = o
+                        .get("scope")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("Regional outage");
+                    let cause = o
+                        .get("outageCause")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("DISRUPTION");
+                    let link = o
+                        .get("linkedUrl")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("https://radar.cloudflare.com/outage-center");
+                    let text = format!("[Outage] {scope} ({cause}) | Follow-up: {link}");
+                    self.db.mark_announced("chat_outage", id, &text);
+                    self.push_message(StoredChatMessage {
+                        id: Uuid::new_v4().to_string(),
+                        platform: "system".to_string(),
+                        author: "alert-feed".to_string(),
+                        author_badge: "OUTAGE".to_string(),
+                        text,
+                        timestamp: Utc::now().timestamp(),
+                        is_command: false,
+                    });
+                }
+            }
+
+            // Periodic chat reminder every 30 minutes (15 ticks * 120s)
+            if ticks.is_multiple_of(15) {
+                let tip = periodic_tips[tip_idx % periodic_tips.len()];
+                tip_idx += 1;
+                self.push_message(StoredChatMessage {
+                    id: Uuid::new_v4().to_string(),
+                    platform: "system".to_string(),
+                    author: "livemap-bot".to_string(),
+                    author_badge: "INFO".to_string(),
+                    text: tip.to_string(),
+                    timestamp: Utc::now().timestamp(),
+                    is_command: false,
+                });
+            }
+        }
+    }
+}
+
+fn parse_twitch_privmsg(line: &str) -> Option<StoredChatMessage> {
+    if !line.contains(" PRIVMSG ") {
+        return None;
+    }
+    let mut display_name = String::new();
+    let mut badge = String::new();
+    let mut msg_id = Uuid::new_v4().to_string();
+
+    let rest = if let Some(stripped) = line.strip_prefix('@') {
+        let (tags, after) = stripped.split_once(' ')?;
+        for tag in tags.split(';') {
+            if let Some((k, v)) = tag.split_once('=') {
+                match k {
+                    "display-name" if !v.is_empty() => display_name = v.to_string(),
+                    "id" if !v.is_empty() => msg_id = v.to_string(),
+                    "badges" => {
+                        if v.contains("broadcaster") {
+                            badge = "OWNER".to_string();
+                        } else if v.contains("moderator") {
+                            badge = "MOD".to_string();
+                        } else if v.contains("vip") {
+                            badge = "VIP".to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        after
+    } else {
+        line
+    };
+
+    if display_name.is_empty()
+        && let Some(stripped) = rest.strip_prefix(':')
+        && let Some((nick, _)) = stripped.split_once('!')
+    {
+        display_name = nick.to_string();
+    }
+
+    let (_, text_part) = rest.split_once(" PRIVMSG ")?;
+    let (_, message_text) = text_part.split_once(" :")?;
+    let trimmed = message_text.trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_command = trimmed.starts_with('!');
+
+    Some(StoredChatMessage {
+        id: msg_id,
+        platform: "twitch".to_string(),
+        author: if display_name.is_empty() {
+            "Twitch Viewer".to_string()
+        } else {
+            display_name
+        },
+        author_badge: badge,
+        text: trimmed,
+        timestamp: Utc::now().timestamp(),
+        is_command,
+    })
+}
+
+const YOUTUBE_WEB_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+struct InnerTubeSession {
+    video_id: String,
+    api_key: String,
+    client_version: String,
+    continuation: String,
+    is_bootstrap: bool,
+}
+
+fn extract_canonical_video_id(html: &str) -> Option<String> {
+    let marker = "<link rel=\"canonical\" href=\"https://www.youtube.com/watch?v=";
+    let rest = html.split_once(marker)?.1;
+    let vid = rest.split('"').next()?.trim();
+    if vid.len() >= 6
+        && vid.len() <= 32
+        && vid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(vid.to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_json_string_value(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let rest = text.split_once(&needle)?.1;
+    let val = rest.split('"').next()?;
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+fn extract_innertube_initial_continuation(html: &str) -> Option<String> {
+    for kind in [
+        "\"invalidationContinuationData\":{",
+        "\"timedContinuationData\":{",
+        "\"reloadContinuationData\":{",
+    ] {
+        if let Some((_, rest)) = html.split_once(kind) {
+            let window = &rest[..rest.len().min(2048)];
+            if let Some(tok) = extract_json_string_value(window, "continuation") {
+                return Some(tok);
+            }
+        }
+    }
+    None
+}
+
+fn extract_innertube_next_continuation(lcc: &Value) -> Option<(String, u64)> {
+    let conts = lcc.get("continuations")?.as_array()?;
+    for c in conts {
+        for key in [
+            "invalidationContinuationData",
+            "timedContinuationData",
+            "liveChatReplayContinuationData",
+            "reloadContinuationData",
+        ] {
+            if let Some(obj) = c.get(key)
+                && let Some(tok) = obj.get("continuation").and_then(|v| v.as_str())
+                && !tok.is_empty()
+            {
+                let timeout_ms = obj
+                    .get("timeoutMs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(3_000);
+                return Some((tok.to_string(), timeout_ms));
+            }
+        }
+    }
+    None
+}
+
+fn render_innertube_runs(runs: &[Value]) -> String {
+    let mut out = String::new();
+    for run in runs {
+        if let Some(t) = run.get("text").and_then(|v| v.as_str()) {
+            out.push_str(t);
+        } else if let Some(emoji) = run.get("emoji") {
+            if let Some(shortcut) = emoji
+                .pointer("/shortcuts/0")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                out.push_str(shortcut);
+            } else if let Some(label) = emoji
+                .pointer("/image/accessibility/accessibilityData/label")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                out.push_str(label);
+            } else if let Some(id) = emoji.get("emojiId").and_then(|v| v.as_str()) {
+                out.push_str(id);
+            }
+        }
+    }
+    out
+}
+
+fn extract_innertube_badge(renderer: &Value) -> String {
+    let Some(badges) = renderer.get("authorBadges").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    for b in badges {
+        let Some(br) = b.get("liveChatAuthorBadgeRenderer") else {
+            continue;
+        };
+        if let Some(icon) = br.pointer("/icon/iconType").and_then(|v| v.as_str()) {
+            match icon {
+                "OWNER" => return "OWNER".to_string(),
+                "MODERATOR" => return "MOD".to_string(),
+                "VERIFIED" => return "VERIFIED".to_string(),
+                _ => {}
+            }
+        }
+        if br.get("customThumbnail").is_some() {
+            return "MEMBER".to_string();
+        }
+    }
+    String::new()
+}
+
+fn parse_innertube_action(action: &Value) -> Option<StoredChatMessage> {
+    let item = action.pointer("/addChatItemAction/item")?;
+    let (renderer, paid_prefix) = if let Some(r) = item.get("liveChatTextMessageRenderer") {
+        (r, None)
+    } else if let Some(r) = item.get("liveChatPaidMessageRenderer") {
+        let amount = r
+            .pointer("/purchaseAmountText/simpleText")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Super Chat");
+        (r, Some(format!("[{amount}] ")))
+    } else {
+        return None;
+    };
+
+    let id = renderer.get("id").and_then(|v| v.as_str())?.to_string();
+    if id.is_empty() {
+        return None;
+    }
+
+    let author = renderer
+        .pointer("/authorName/simpleText")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            renderer
+                .pointer("/authorName/runs")
+                .and_then(|v| v.as_array())
+                .map(|runs| render_innertube_runs(runs))
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "YouTube Viewer".to_string());
+
+    let raw_text = renderer
+        .pointer("/message/runs")
+        .and_then(|v| v.as_array())
+        .map(|runs| render_innertube_runs(runs))
+        .unwrap_or_default();
+    let text = match paid_prefix {
+        Some(prefix) => format!("{prefix}{raw_text}").trim().to_string(),
+        None => raw_text.trim().to_string(),
+    };
+    if text.is_empty() {
+        return None;
+    }
+
+    let timestamp = renderer
+        .get("timestampUsec")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<i64>().ok())
+        .map(|us| us / 1_000_000)
+        .filter(|&ts| ts > 1_600_000_000)
+        .unwrap_or_else(|| Utc::now().timestamp());
+
+    let badge = extract_innertube_badge(renderer);
+    let is_command = text.trim_start().starts_with('!');
+
+    Some(StoredChatMessage {
+        id,
+        platform: "youtube".to_string(),
+        author,
+        author_badge: badge,
+        text,
+        timestamp,
+        is_command,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_innertube_html_and_messages() {
+        let html = r#"<link rel="canonical" href="https://www.youtube.com/watch?v=4t4AQ15yj1M">"INNERTUBE_API_KEY":"AIzaTestKey","INNERTUBE_CLIENT_VERSION":"2.20261217.11.00","invalidationContinuationData":{"timeoutMs":10000,"continuation":"0ofMyAOxA..."}"#;
+        assert_eq!(
+            extract_canonical_video_id(html).as_deref(),
+            Some("4t4AQ15yj1M")
+        );
+        assert_eq!(
+            extract_json_string_value(html, "INNERTUBE_API_KEY").as_deref(),
+            Some("AIzaTestKey")
+        );
+        assert_eq!(
+            extract_innertube_initial_continuation(html).as_deref(),
+            Some("0ofMyAOxA...")
+        );
+
+        let action = serde_json::json!({
+            "addChatItemAction": {
+                "item": {
+                    "liveChatTextMessageRenderer": {
+                        "id": "ChwKGkNJd...",
+                        "timestampUsec": "1797792000000000",
+                        "authorName": { "simpleText": "Kevin" },
+                        "authorBadges": [{
+                            "liveChatAuthorBadgeRenderer": {
+                                "icon": { "iconType": "OWNER" }
+                            }
+                        }],
+                        "message": {
+                            "runs": [
+                                { "text": "!music " },
+                                { "emoji": { "emojiId": "🎵", "shortcuts": [":musical_note:"] } }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let msg = parse_innertube_action(&action).expect("parsed message");
+        assert_eq!(msg.id, "ChwKGkNJd...");
+        assert_eq!(msg.author, "Kevin");
+        assert_eq!(msg.author_badge, "OWNER");
+        assert_eq!(msg.text, "!music :musical_note:");
+        assert!(msg.is_command);
+        assert_eq!(msg.timestamp, 1797792000);
+    }
+}

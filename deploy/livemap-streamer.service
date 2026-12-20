@@ -1,0 +1,17 @@
+[Unit]
+Description=Livemap Detached Media Plane (FFmpeg RTMP Encoders + Self-Healing Chrome CDP with Standby Slate)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/livemap
+ExecStart=%h/.local/bin/livemap-streamer --listen 127.0.0.1:50053 --coordinator-audio-fifo /tmp/livemap-coordinator-audio.pcm
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=15
+Environment=RUST_LOG=info
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+
+[Install]
+WantedBy=default.target

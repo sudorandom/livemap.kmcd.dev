@@ -1,0 +1,570 @@
+syntax = "proto3";
+
+package coordinator.v1;
+
+enum CaptureEngine {
+    CAPTURE_ENGINE_UNSPECIFIED = 0;
+    CAPTURE_ENGINE_GSTREAMER_WPE = 1;
+    CAPTURE_ENGINE_CAGE_CHROMIUM = 2;
+    CAPTURE_ENGINE_MACOS_SCK_VT = 3;
+    CAPTURE_ENGINE_CHROME_FFMPEG = 4;
+    CAPTURE_ENGINE_FAKE = 5;
+}
+
+enum CaptureMode {
+    CAPTURE_MODE_UNSPECIFIED = 0;
+    CAPTURE_MODE_BROWSER = 1;
+    CAPTURE_MODE_FAKE = 2;
+}
+
+enum OutputPlatform {
+    OUTPUT_PLATFORM_UNSPECIFIED = 0;
+    OUTPUT_PLATFORM_YOUTUBE = 1;
+    OUTPUT_PLATFORM_TWITCH = 2;
+    OUTPUT_PLATFORM_FILE = 3;
+    OUTPUT_PLATFORM_FAKE = 4;
+    OUTPUT_PLATFORM_YOUTUBE_CLEAN = 5;
+    OUTPUT_PLATFORM_YOUTUBE_VERTICAL = 6;
+}
+
+enum OutputState {
+    OUTPUT_STATE_UNSPECIFIED = 0;
+    OUTPUT_STATE_STOPPED = 1;
+    OUTPUT_STATE_STARTING = 2;
+    OUTPUT_STATE_RUNNING = 3;
+    OUTPUT_STATE_RECONNECTING = 4;
+    OUTPUT_STATE_ERROR = 5;
+}
+
+enum OverlayPosition {
+    OVERLAY_POSITION_UNSPECIFIED = 0;
+    OVERLAY_POSITION_ABOVE_DECK = 1;
+    OVERLAY_POSITION_TOP_LEFT = 2;
+    OVERLAY_POSITION_TOP_RIGHT = 3;
+    OVERLAY_POSITION_BOTTOM_RIGHT = 4;
+    OVERLAY_POSITION_TOP_CENTER = 5;
+    OVERLAY_POSITION_CUSTOM = 6;
+}
+
+enum PipPosition {
+    PIP_POSITION_UNSPECIFIED = 0;
+    PIP_POSITION_TOP_RIGHT = 1;
+    PIP_POSITION_TOP_LEFT = 2;
+    PIP_POSITION_BOTTOM_RIGHT = 3;
+    PIP_POSITION_BOTTOM_LEFT = 4;
+    PIP_POSITION_CUSTOM = 5;
+}
+
+message Empty {}
+
+message Ack {
+    bool ok = 1;
+    string message = 2;
+}
+
+message CollectorHealth {
+    string url = 1;
+    bool reachable = 2;
+    bool loading_historical = 3;
+    uint32 latency_ms = 4;
+    double messages_per_second = 5;
+    uint32 ipv4_prefix_count = 6;
+    uint32 ipv6_prefix_count = 7;
+    uint32 asn_count = 8;
+    uint32 max_lag_seconds = 9;
+    int64 last_checked_at = 10;
+    int64 last_ok_at = 11;
+    string last_error = 12;
+}
+
+message ConfiguredOutput {
+    string id = 1;
+    string name = 2;
+    string kind = 3; // "youtube" | "twitch" | "file" | "fake"
+    string resolution = 4;
+    uint32 fps = 5;
+    uint32 bitrate_kbps = 6;
+    string variant = 7; // "standard" | "clean" | "vertical"
+    string target_url = 8;
+    string visibility = 9; // "public" | "unlisted" | "private"
+}
+
+message OutputStatus {
+    OutputPlatform platform = 1;
+    string name = 2;
+    OutputState state = 3;
+    string resolution = 4;
+    uint32 fps = 5;
+    uint32 bitrate_kbps = 6;
+    uint64 dropped_frames = 7;
+    int64 started_at = 8;
+    string last_error = 9;
+    bool key_configured = 10;
+    string target_summary = 11;
+    string id = 12;
+    string kind = 13; // "youtube" | "twitch" | "file" | "fake"
+    string variant = 14;
+    string visibility = 15;
+    uint32 target_fps = 16;
+    float speed = 17;
+    uint64 recent_dropped_frames = 18;
+    string last_command = 19;
+    optional int32 last_exit_code = 20;
+    repeated string recent_logs = 21;
+    bool in_standby_slate = 22;
+    bool lagging = 23;
+    string lag_reason = 24;
+    string live_url = 25;
+    uint32 viewer_count = 26;
+}
+
+message SystemStatus {
+    float cpu_percent = 1;
+    uint64 memory_used_bytes = 2;
+    uint64 memory_total_bytes = 3;
+    float gpu_percent = 4;
+    float gpu_temp_c = 5;
+    uint64 gpu_vram_used_bytes = 6;
+    uint64 gpu_vram_total_bytes = 7;
+    string gpu_name = 8;
+    string hostname = 9;
+    string os = 10;
+    uint64 uptime_seconds = 11;
+}
+
+message TrackInfo {
+    string id = 1;
+    string title = 2;
+    string genre = 3;
+    string style = 4;
+    uint32 bpm = 5;
+    uint32 duration_sec = 6;
+    string file_path = 7;
+}
+
+message AudioState {
+    bool playing = 1;
+    float volume = 2;
+    bool shuffle = 3;
+    uint32 crossfade_ms = 4;
+    TrackInfo current_track = 5;
+    TrackInfo next_track = 6;
+    uint32 position_sec = 7;
+    repeated TrackInfo playlist = 8;
+}
+
+message ViewState {
+    string active_slide = 1;
+    bool auto_cycle = 2;
+    string map_lens = 3;
+    bool clean_mode = 4;
+    bool vertical_mode = 5;
+    bool show_track_overlay = 6;
+}
+
+message OverlayMessageConfig {
+    bool visible = 1;
+    string title = 2;
+    string body = 3;
+    OverlayPosition position = 4;
+    int64 expires_at = 5;
+    string accent_color = 6;
+    float x_pct = 7;
+    float y_pct = 8;
+    string layout = 9; // "normal" | "vertical"
+}
+
+message PipConfig {
+    bool enabled = 1;
+    string url = 2;
+    PipPosition position = 3;
+    uint32 x = 4;
+    uint32 y = 5;
+    uint32 width = 6;
+    uint32 height = 7;
+    float opacity = 8;
+}
+
+message TitleScheduleRule {
+    string id = 1;
+    string name = 2;
+    string trigger_type = 3; // "cron" or "state" (e.g. "outage_active", "hijack_alert")
+    string trigger_expr = 4;
+    string youtube_title = 5;
+    string twitch_title = 6;
+    bool enabled = 7;
+}
+
+message StreamMetadataConfig {
+    string youtube_title = 1;
+    string youtube_description = 2;
+    repeated string youtube_tags = 3;
+    string twitch_title = 4;
+    string twitch_category = 5;
+    repeated string twitch_tags = 6;
+    bool auto_like_youtube = 7;
+    repeated TitleScheduleRule schedule_rules = 8;
+    bool title_rotation_enabled = 9;
+    uint32 title_rotation_minutes = 10;
+    repeated string rotating_titles = 11;
+}
+
+message ViewerSessionInfo {
+    string session_id = 1;
+    string mode = 2;
+    bool is_stream = 3;
+    string variant = 4;
+    string label = 5;
+    float fps = 6;
+    uint64 heap_bytes = 7;
+    int64 last_heartbeat_at = 8;
+    string last_error = 9;
+    bool ready = 10;
+    bool lagging = 11;
+    string lag_reason = 12;
+}
+
+message BrowserSessionStatus {
+    string active_session_id = 1;
+    string standby_session_id = 2;
+    int64 active_started_at = 3;
+    uint32 switchover_interval_minutes = 4;
+    bool switchover_in_progress = 5;
+    float viewer_fps = 6;
+    uint64 viewer_heap_bytes = 7;
+    string last_viewer_error = 8;
+    int64 last_heartbeat_at = 9;
+    CaptureEngine capture_engine = 10;
+    CaptureMode capture_mode = 11;
+    string viewer_url = 12;
+    string effective_viewer_url = 13;
+    bool hosted_viewer_ready = 14;
+    bool viewer_connected = 15;
+    uint32 viewer_count = 16;
+    uint32 stream_viewer_count = 17;
+    uint32 browser_viewer_count = 18;
+    repeated ViewerSessionInfo sessions = 19;
+    bool streamer_connected = 20;
+    optional uint32 streamer_pid = 21;
+    bool streamer_outdated = 22;
+}
+
+message PreviewMeta {
+    bool available = 1;
+    int64 captured_at = 2;
+    string source = 3;
+    uint32 interval_sec = 4;
+    string last_error = 5;
+}
+
+message DualPreviewMeta {
+    PreviewMeta horizontal = 1;
+    PreviewMeta vertical = 2;
+}
+
+message DailyScheduleConfig {
+    bool publishing_enabled = 1;
+    bool auto_publish = 2;
+    uint32 publish_hour_utc = 3;
+    bool publish_youtube = 4;
+    bool publish_twitch = 5;
+    string webhook_url = 6;
+}
+
+message TimelapseScheduleConfig {
+    bool enabled = 1;
+    uint32 hour_utc = 2;
+    bool auto_upload = 3;
+    string privacy = 4; // "unlisted" | "public" | "private"
+    uint32 hours = 5;
+    uint32 duration_sec = 6;
+}
+
+message TimelapseStatus {
+    string state = 1; // "idle" | "rendering" | "uploading" | "ready" | "error"
+    uint32 progress_pct = 2;
+    string status_message = 3;
+    string last_file_name = 4;
+    uint64 last_file_size_bytes = 5;
+    int64 last_rendered_at = 6;
+    uint32 last_duration_sec = 7;
+    uint32 last_hours = 8;
+    string last_youtube_url = 9;
+    string last_error = 10;
+    bool dry_run = 11;
+}
+
+message ChatMessage {
+    string id = 1;
+    string platform = 2; // "youtube" | "twitch" | "system"
+    string author = 3;
+    string author_badge = 4;
+    string text = 5;
+    int64 timestamp = 6;
+    bool is_command = 7;
+}
+
+message EventLogEntry {
+    int64 id = 1;
+    int64 timestamp = 2;
+    string category = 3; // "stream" | "human" | "browser" | "audio" | "chat" | "upload"
+    string level = 4;    // "info" | "warn" | "error"
+    string actor = 5;
+    string message = 6;
+    string details_json = 7;
+}
+
+message CoordinatorStatus {
+    int64 timestamp = 1;
+    SystemStatus system = 2;
+    repeated OutputStatus outputs = 3;
+    AudioState audio = 4;
+    ViewState view = 5;
+    OverlayMessageConfig overlay = 6;
+    PipConfig pip = 7;
+    StreamMetadataConfig metadata = 8;
+    BrowserSessionStatus browser = 9;
+    StreamKeysStatus keys = 10;
+    CollectorHealth collector = 11;
+    repeated ConfiguredOutput configured_outputs = 12;
+    DailyScheduleConfig daily_schedule = 13;
+    PreviewMeta preview = 14;
+    DualPreviewMeta previews = 15;
+    string public_hostname = 16;
+    string public_origin = 17;
+    OverlayMessageConfig vertical_overlay = 18;
+    TimelapseScheduleConfig timelapse_schedule = 19;
+    TimelapseStatus timelapse_status = 20;
+}
+
+message StreamKeysStatus {
+    bool youtube_key_set = 1;
+    bool twitch_key_set = 2;
+    bool youtube_oauth_set = 3;
+    bool twitch_oauth_set = 4;
+    string youtube_channel_id = 5;
+    string twitch_channel = 6;
+    string file_output_path = 7;
+    bool youtube_refresh_set = 8;
+    bool youtube_client_configured = 9;
+    bool twitch_refresh_set = 10;
+    bool twitch_client_configured = 11;
+    string youtube_channel_title = 12;
+}
+
+message UpdateStreamKeysRequest {
+    optional string youtube_stream_key = 1;
+    optional string twitch_stream_key = 2;
+    optional string youtube_oauth_token = 3;
+    optional string youtube_refresh_token = 4;
+    optional string twitch_oauth_token = 5;
+    optional string youtube_channel_id = 6;
+    optional string twitch_channel = 7;
+    optional string file_output_path = 8;
+    optional string youtube_client_id = 9;
+    optional string youtube_client_secret = 10;
+    optional string twitch_client_id = 11;
+    optional string twitch_client_secret = 12;
+    optional string twitch_refresh_token = 13;
+}
+
+message OutputActionRequest {
+    OutputPlatform platform = 1;
+    string id = 2;
+}
+
+message OutputIdRequest {
+    string id = 1;
+}
+
+message SaveOutputRequest {
+    string id = 1;
+    string name = 2;
+    string kind = 3; // "youtube" | "twitch" | "file" | "fake"
+    string resolution = 4;
+    uint32 fps = 5;
+    uint32 bitrate_kbps = 6;
+    string variant = 7;
+    string target_url = 8;
+    string visibility = 9;
+    optional string stream_key = 10;
+}
+
+message UpdateOutputResponse {
+    bool ok = 1;
+    string message = 2;
+    bool was_running = 3;
+    ConfiguredOutput output = 4;
+}
+
+message UpdateOutputKeyRequest {
+    string id = 1;
+    string stream_key = 2;
+}
+
+message UpdateOutputVisibilityRequest {
+    string id = 1;
+    string visibility = 2;
+}
+
+message UpdateOutputVisibilityResponse {
+    bool ok = 1;
+    string visibility = 2;
+    string message = 3;
+}
+
+message PlatformAccountRequest {
+    string platform = 1; // "youtube" | "twitch"
+}
+
+message DiscoverChannelResponse {
+    bool ok = 1;
+    string message = 2;
+    string channel_id = 3;
+    string channel_title = 4;
+    string channel_handle = 5;
+}
+
+message UpdateNetworkConfigRequest {
+    string public_hostname = 1;
+}
+
+message NetworkConfig {
+    bool ok = 1;
+    string public_hostname = 2;
+    string public_origin = 3;
+}
+
+message UpdateCaptureConfigRequest {
+    string capture_mode = 1;
+    string capture_engine = 2;
+    optional string viewer_url = 3;
+}
+
+message AudioCommand {
+    string action = 1; // "play" | "pause" | "toggle" | "next" | "prev" | "set_volume" | "toggle_shuffle" | "select_track"
+    optional float volume = 2;
+    optional string track_id = 3;
+    optional uint32 crossfade_ms = 4;
+}
+
+message ViewCommand {
+    optional string set_slide = 1;
+    optional bool auto_cycle = 2;
+    optional string map_lens = 3;
+    optional bool clean_mode = 4;
+    optional bool vertical_mode = 5;
+    optional bool show_track_overlay = 6;
+}
+
+message ViewerHello {
+    string session_id = 1;
+    string mode = 2; // "primary" | "standby" | "clean" | "vertical"
+}
+
+message ViewerCommand {
+    int64 timestamp = 1;
+    ViewState view = 2;
+    OverlayMessageConfig overlay = 3;
+    TrackInfo current_track = 4;
+    bool audio_playing = 5;
+    bool reload = 6;
+    OverlayMessageConfig vertical_overlay = 7;
+}
+
+message ViewerTelemetry {
+    string session_id = 1;
+    bool ready = 2;
+    float fps = 3;
+    uint64 js_heap_used_bytes = 4;
+    uint64 js_heap_limit_bytes = 5;
+    string active_slide = 6;
+    string last_error = 7;
+    int64 timestamp = 8;
+}
+
+message GetChatHistoryRequest {
+    uint32 limit = 1;
+}
+
+message GetChatHistoryResponse {
+    repeated ChatMessage messages = 1;
+}
+
+message GetEventLogRequest {
+    uint32 limit = 1;
+    string category = 2;
+}
+
+message GetEventLogResponse {
+    repeated EventLogEntry entries = 1;
+}
+
+message GenerateDailyPostRequest {
+    bool dry_run = 1;
+    bool publish = 2;
+}
+
+message DailyPost {
+    string id = 1;
+    string date = 2;
+    string title = 3;
+    string youtube_post = 4;
+    string twitch_post = 5;
+    repeated string highlighted_events = 6;
+    bool published = 7;
+    int64 created_at = 8;
+    bool worth_publishing = 9;
+    string skip_reason = 10;
+    string outcome_json = 11;
+}
+
+message GetRecentDailyPostsResponse {
+    repeated DailyPost posts = 1;
+}
+
+message TriggerDailyUploadRequest {
+    bool dry_run = 1;
+    uint32 hours = 2;
+    uint32 duration_sec = 3;
+    string privacy = 4;
+}
+
+service CoordinatorService {
+    rpc GetStatus(Empty) returns (CoordinatorStatus);
+    rpc StreamStatus(Empty) returns (stream CoordinatorStatus);
+    rpc SubscribeViewerCommands(ViewerHello) returns (stream ViewerCommand);
+    rpc ReportViewerTelemetry(ViewerTelemetry) returns (Ack);
+    rpc StartOutput(OutputActionRequest) returns (Ack);
+    rpc StopOutput(OutputActionRequest) returns (Ack);
+    rpc RestartOutput(OutputActionRequest) returns (Ack);
+    rpc EndOutputBroadcast(OutputIdRequest) returns (Ack);
+    rpc CreateOutput(SaveOutputRequest) returns (OutputStatus);
+    rpc UpdateOutput(SaveOutputRequest) returns (UpdateOutputResponse);
+    rpc DeleteOutput(OutputIdRequest) returns (Ack);
+    rpc UpdateOutputKey(UpdateOutputKeyRequest) returns (Ack);
+    rpc ProvisionOutputKey(OutputIdRequest) returns (Ack);
+    rpc UpdateOutputVisibility(UpdateOutputVisibilityRequest) returns (UpdateOutputVisibilityResponse);
+    rpc UpdateStreamKeys(UpdateStreamKeysRequest) returns (StreamKeysStatus);
+    rpc GetStreamKeysStatus(Empty) returns (StreamKeysStatus);
+    rpc DiscoverPlatformChannel(PlatformAccountRequest) returns (DiscoverChannelResponse);
+    rpc DisconnectPlatformAccount(PlatformAccountRequest) returns (StreamKeysStatus);
+    rpc UpdateNetworkConfig(UpdateNetworkConfigRequest) returns (NetworkConfig);
+    rpc UpdateCaptureConfig(UpdateCaptureConfigRequest) returns (BrowserSessionStatus);
+    rpc RestartStreamer(Empty) returns (Ack);
+    rpc CapturePreview(Empty) returns (DualPreviewMeta);
+    rpc ControlAudio(AudioCommand) returns (AudioState);
+    rpc ControlView(ViewCommand) returns (ViewState);
+    rpc SetOverlayMessage(OverlayMessageConfig) returns (OverlayMessageConfig);
+    rpc SetPipConfig(PipConfig) returns (PipConfig);
+    rpc UpdateStreamMetadata(StreamMetadataConfig) returns (StreamMetadataConfig);
+    rpc TriggerBrowserSwitchover(Empty) returns (Ack);
+    rpc GetChatHistory(GetChatHistoryRequest) returns (GetChatHistoryResponse);
+    rpc StreamChat(Empty) returns (stream ChatMessage);
+    rpc GetEventLog(GetEventLogRequest) returns (GetEventLogResponse);
+    rpc GenerateDailyPost(GenerateDailyPostRequest) returns (DailyPost);
+    rpc GetRecentDailyPosts(Empty) returns (GetRecentDailyPostsResponse);
+    rpc UpdateDailySchedule(DailyScheduleConfig) returns (DailyScheduleConfig);
+    rpc UpdateTimelapseSchedule(TimelapseScheduleConfig) returns (TimelapseScheduleConfig);
+    rpc TriggerDailyUpload(TriggerDailyUploadRequest) returns (Ack);
+}

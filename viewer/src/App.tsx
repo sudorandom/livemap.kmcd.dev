@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
 import { activeAlertCountries, CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
+import { CoordinatorOverlays } from './components/CoordinatorOverlays';
 import { FlappingMarkers } from './components/FlappingMarkers';
 import { Ipv6LabelsOverlay } from './components/Ipv6LabelsOverlay';
 import { MitigationMarkers } from './components/MitigationMarkers';
@@ -9,9 +10,14 @@ import { PeeringHubsOverlay } from './components/PeeringHubsOverlay';
 import { RpkiLabelsOverlay } from './components/RpkiLabelsOverlay';
 import { SnapshotView, type SnapshotConfig } from './components/SnapshotView';
 import { TimelapseView, type TimelapseConfig } from './components/TimelapseView';
+import { VerticalBroadcastLayout } from './components/VerticalBroadcastLayout';
 import { VolatilityLabelsOverlay } from './components/VolatilityLabelsOverlay';
 import { buildChoroplethPalette, type MapLens } from './engine/choropleth';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
+import {
+  CoordinatorClient,
+  type CoordinatorRemoteState,
+} from './grpc/coordinatorClient';
 import { DemoStreamRunner } from './grpc/demoStream';
 import {
   ConnectLiveMapClient,
@@ -23,9 +29,14 @@ import { WebGLMapRenderer } from './renderer/WebGLMapRenderer';
 
 interface ViewerConfig {
   endpoint: string;
+  coordinatorUrl: string | null;
+  sessionId: string;
+  sessionMode: string;
   demo: boolean;
   hideUi: boolean;
   minimalUi: boolean;
+  cleanMode: boolean;
+  verticalMode: boolean;
   solar: boolean;
   cities: boolean;
   smoothingSec: number;
@@ -89,12 +100,16 @@ function readConfigFromUrl(): ViewerConfig {
     const speedRaw = Number.parseFloat(params.get('speed') ?? params.get('fps') ?? '');
     const framesPerSecond =
       Number.isFinite(speedRaw) && speedRaw >= 0.5 && speedRaw <= 60 ? speedRaw : 6;
+    const durRaw = Number.parseFloat(params.get('duration') ?? '');
+    const durationSec =
+      Number.isFinite(durRaw) && durRaw >= 10 && durRaw <= 180 ? durRaw : undefined;
     timelapse = {
       endpoint,
       demo: isDemo,
       hours,
       bucketSeconds,
       framesPerSecond,
+      durationSec,
       loop: parseBool('loop', true),
       autoplay: parseBool('autoplay', true),
       solar,
@@ -122,11 +137,39 @@ function readConfigFromUrl(): ViewerConfig {
     };
   }
 
+  const coordinatorUrl =
+    params.get('coordinator') ||
+    (import.meta.env.VITE_COORDINATOR_URL as string | undefined) ||
+    null;
+  const sessionId =
+    params.get('session') ||
+    (typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `viewer-${Date.now()}`);
+  const cleanMode = parseBool('clean', false);
+  const verticalMode = (params.get('layout') || '').toLowerCase() === 'vertical' || parseBool('vertical', false);
+  const sessionMode =
+    params.get('sessionMode') ||
+    (cleanMode
+      ? 'browser:clean'
+      : isDemo
+        ? verticalMode
+          ? 'browser:demo-vertical'
+          : 'browser:demo'
+        : verticalMode
+          ? 'browser:vertical'
+          : 'browser:live');
+
   return {
     endpoint,
+    coordinatorUrl,
+    sessionId,
+    sessionMode,
     demo: isDemo,
-    hideUi: parseBool('hideUi', false),
+    hideUi: parseBool('hideUi', false) || cleanMode,
     minimalUi: parseBool('minimalUi', false),
+    cleanMode,
+    verticalMode,
     solar,
     cities,
     smoothingSec,
@@ -199,6 +242,67 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
     createInitialTelemetry(initialConfig.endpoint, initialConfig.demo),
   );
+  const [remoteState, setRemoteState] = useState<CoordinatorRemoteState>({
+    connected: false,
+    controlledSlide: null,
+    autoCyclePaused: false,
+    mapLens: null,
+    cleanMode: initialConfig.cleanMode,
+    verticalMode: initialConfig.verticalMode,
+    showTrackOverlay: !initialConfig.cleanMode,
+    overlay: null,
+    verticalOverlay: null,
+    track: null,
+  });
+  const activeSlideRef = useRef<SlideId>(activeSlide);
+  const measuredFpsRef = useRef<number>(initialConfig.targetFps);
+  const lastErrorRef = useRef<string>('');
+  activeSlideRef.current = activeSlide;
+
+  useEffect(() => {
+    const onErr = (ev: ErrorEvent) => {
+      lastErrorRef.current = ev.message || 'Runtime error';
+    };
+    window.addEventListener('error', onErr);
+    return () => window.removeEventListener('error', onErr);
+  }, []);
+
+  // Optional resilient connection to Rust coordinator (map continues working normally if offline)
+  useEffect(() => {
+    if (!initialConfig.coordinatorUrl) return;
+    const c2 = new CoordinatorClient(
+      initialConfig.coordinatorUrl,
+      initialConfig.sessionId,
+      initialConfig.sessionMode,
+      setRemoteState,
+      {
+        getFps: () => measuredFpsRef.current,
+        getActiveSlide: () => activeSlideRef.current,
+        getLastError: () => lastErrorRef.current,
+      },
+    );
+    c2.start();
+    return () => c2.stop();
+  }, [initialConfig.coordinatorUrl, initialConfig.sessionId, initialConfig.sessionMode]);
+
+  const [isPortraitWindow, setIsPortraitWindow] = useState(
+    () => window.innerHeight > window.innerWidth * 1.15,
+  );
+  useEffect(() => {
+    const onResize = () => setIsPortraitWindow(window.innerHeight > window.innerWidth * 1.15);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const effectiveHideUi = hideUi || remoteState.cleanMode;
+  const effectiveVertical =
+    !effectiveHideUi && (initialConfig.verticalMode || remoteState.verticalMode || isPortraitWindow);
+
+  useEffect(() => {
+    if (remoteState.mapLens) {
+      setLensOverride(remoteState.mapLens);
+    }
+  }, [remoteState.mapLens]);
 
   const showToast = (text: string) => {
     setToast({ id: Date.now(), text });
@@ -245,14 +349,22 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     }, 60_000);
 
     const handleResize = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const parent = canvas.parentElement;
+      const w = parent && parent.clientWidth > 0 ? parent.clientWidth : window.innerWidth;
+      const h = parent && parent.clientHeight > 0 ? parent.clientHeight : window.innerHeight;
       renderer.resize(w, h, window.devicePixelRatio || 1);
       setAspect(w / Math.max(1, h));
     };
 
     handleResize();
     window.addEventListener('resize', handleResize);
+    const ro =
+      typeof ResizeObserver !== 'undefined' && canvas.parentElement
+        ? new ResizeObserver(() => handleResize())
+        : null;
+    if (ro && canvas.parentElement) {
+      ro.observe(canvas.parentElement);
+    }
 
     void renderer.loadElevationTexture('/assets/earth-relief.png').catch((err) => {
       console.error('Failed to load earth elevation/bathymetry texture:', err);
@@ -299,12 +411,13 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
       window.cancelAnimationFrame(rafId);
       window.clearInterval(solarTimer);
       window.removeEventListener('resize', handleResize);
+      ro?.disconnect();
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.dispose();
       rendererRef.current = null;
     };
-  }, [contextEpoch, initialConfig.solar, initialConfig.cities, initialConfig.targetFps]);
+  }, [contextEpoch, effectiveVertical, initialConfig.solar, initialConfig.cities, initialConfig.targetFps]);
 
   // Load & daily-refresh rasterized city IP and peering layers (preferring collector in live mode without double-decoding)
   useEffect(() => {
@@ -360,7 +473,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     refreshFromCollector();
     const dailyTimer = window.setInterval(refreshFromCollector, 24 * 60 * 60 * 1000);
     return () => window.clearInterval(dailyTimer);
-  }, [demoMode, initialConfig.endpoint, contextEpoch]);
+  }, [demoMode, initialConfig.endpoint, contextEpoch, effectiveVertical]);
 
   // Connect either to the Rust ConnectRPC backend or the offline demo generator
   useEffect(() => {
@@ -498,16 +611,12 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     );
   }
 
-  return (
-    <div
-      className={`relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none${
-        initialConfig.hudBlur ? ' hud-blur' : ''
-      }`}
-    >
+  const mapStage = (
+    <>
       {/* Full-bleed GPU WebGL2 Elevation, Bathymetry, Submarine Cables, Pulses & Bloom Canvas */}
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {!hideUi && (
+      {!effectiveHideUi && !effectiveVertical && (
         <>
           <OverlayLayer active={effectiveMapLens === 'live' && showMitigationMap}>
             <MitigationMarkers
@@ -577,9 +686,54 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           </OverlayLayer>
         </>
       )}
+    </>
+  );
+
+  if (effectiveVertical) {
+    return (
+      <div
+        className={`relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none${
+          initialConfig.hudBlur ? ' hud-blur' : ''
+        }`}
+      >
+        <VerticalBroadcastLayout
+          telemetry={telemetry}
+          activeMapLens={effectiveMapLens}
+          onActiveSlideChange={setActiveSlide}
+          controlledSlide={remoteState.controlledSlide}
+          autoCyclePaused={remoteState.autoCyclePaused}
+          track={remoteState.track}
+          showTrackOverlay={remoteState.showTrackOverlay}
+          mapSlot={mapStage}
+        />
+        <CoordinatorOverlays
+          overlay={remoteState.verticalOverlay}
+          track={null}
+          showTrackOverlay={false}
+          cleanMode={false}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none${
+        initialConfig.hudBlur ? ' hud-blur' : ''
+      }`}
+    >
+      {mapStage}
+
+      {/* Coordinator Overlays: Soundtrack Title + Custom Producer Banner */}
+      <CoordinatorOverlays
+        overlay={remoteState.overlay}
+        track={remoteState.track}
+        showTrackOverlay={remoteState.showTrackOverlay && !effectiveHideUi}
+        cleanMode={effectiveHideUi}
+      />
 
       {/* Broadcast HUD Layer */}
-      {!hideUi && (
+      {!effectiveHideUi && (
         <div className="absolute inset-0 px-[1rem] py-[0.7rem] flex flex-col justify-between">
           {/* Top Row: Compact Title + Alerts (top-left) + Transient Hotkey Toast (top-right) */}
           <div className="flex items-start justify-between gap-[1rem]">
@@ -619,6 +773,8 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
               resumeSignal={panelResumeSignal}
               activeMapLens={effectiveMapLens}
               onActiveSlideChange={setActiveSlide}
+              controlledSlide={remoteState.controlledSlide}
+              autoCyclePaused={remoteState.autoCyclePaused}
             />
           )}
         </div>

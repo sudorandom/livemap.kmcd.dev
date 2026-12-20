@@ -3,6 +3,7 @@ import { initSoundtrackPlayer } from './player.js';
 const CHANNEL_ID = 'UCA9eO4Gt-Ua6lAEGzWQHQFA';
 const CHANNEL_URL = `https://www.youtube.com/channel/${CHANNEL_ID}`;
 const LIVE_URL = `${CHANNEL_URL}/live`;
+const TWITCH_URL = 'https://www.twitch.tv/sudorandom';
 const POLL_INTERVAL_MS = 90_000;
 
 let currentVideoId;
@@ -93,7 +94,11 @@ function renderStage(video) {
   ytBtn.href = CHANNEL_URL;
   ytBtn.target = '_blank';
   ytBtn.rel = 'noopener noreferrer';
-  actions.appendChild(ytBtn);
+  const twBtn = createEl('a', 'btn btn-ghost', 'Twitch Channel');
+  twBtn.href = TWITCH_URL;
+  twBtn.target = '_blank';
+  twBtn.rel = 'noopener noreferrer';
+  actions.append(ytBtn, twBtn);
 
   inner.append(textWrap, actions);
   overlay.appendChild(inner);

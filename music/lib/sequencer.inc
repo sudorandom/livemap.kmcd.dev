@@ -312,6 +312,19 @@ instr DrumSeq
         iSLp    = 4800
         iHTone  = 6400
         iJit    = 0.005
+    elseif (iKit == 4) then
+        ; 80s LinnDrum / Synthwave kit
+        iKStart = 138
+        iKEnd   = 47
+        iKDec   = 0.26
+        iKClick = 0.24
+        iKLp    = 4400
+        iSBody  = 194
+        iSBp    = 2250
+        iSNDec  = 0.24
+        iSLp    = 6800
+        iHTone  = 7400
+        iJit    = 0.003
     endif
 
     iBars = int(p3 / iBarSec + 0.05)
@@ -378,6 +391,107 @@ instr DrumSeq
                 schedule "Hat", iT, iHd * 4.0 + 0.04, iHv, iHd, 8200, (iS % 2 == 0 ? 0.15 : -0.15)
                 iS += 1
             od
+        elseif (iMode == 11 || iMode == 12 || iMode == 13) then
+            ; Synthwave Radio grooves:
+            ;   11 = synthwave_4x4 (driving 4-on-floor + gated snare + shaker + tom fills)
+            ;   12 = chillwave_80s (HOME / Hotel Pools half-pushed beat + gated snare + silky shaker)
+            ;   13 = outrun_drive  (energetic 80s cruise + double-kick pickups + 16th hats + 6-tom fills)
+            if (iBar == 0 && iInt == 2) then
+                schedule "Crash", iBStart, 3.2, 0.42 * iScale, 1.8, 0.18
+            endif
+            iS = 0
+            while (iS < 16) do
+                iSw SwingSec iS, iSwing, iStepSec
+                iT  = iBStart + iS * iStepSec + iSw + (iJit > 0 ? rnd(iJit) - iJit * 0.5 : 0)
+                if (iT < 0) then
+                    iT = 0
+                endif
+
+                ; Kick placement
+                iKv = 0
+                if (iMode == 11) then
+                    if (iS % 4 == 0) then
+                        iKv = 0.90
+                    elseif (iS == 14 && iBar % 4 == 3 && iInt == 2) then
+                        iKv = 0.52
+                    endif
+                elseif (iMode == 12) then
+                    if (iS == 0) then
+                        iKv = 0.90
+                    elseif (iS == 6 && iBar % 2 == 0) then
+                        iKv = 0.54
+                    elseif (iS == 10) then
+                        iKv = 0.84
+                    elseif (iS == 14 && iBar % 4 == 3) then
+                        iKv = 0.48
+                    endif
+                elseif (iMode == 13) then
+                    if (iS % 4 == 0) then
+                        iKv = 0.92
+                    elseif (iS == 14 && iBar % 2 == 1) then
+                        iKv = 0.60
+                    endif
+                endif
+                if (iKv > 0) then
+                    schedule "Kick", iT, 0.55, iKv * iScale, iKStart, iKEnd, iKDec, iKClick, iKLp
+                endif
+
+                ; Gated 80s snare on beats 2 and 4
+                if (iInt > 0 && (iS == 4 || iS == 12)) then
+                    iGateT = (iMode == 12 ? 0.26 : 0.22)
+                    schedule "GatedSnare", iT, 0.55, 0.74 * iScale, iSBody, iGateT, iSLp, 0
+                    if (iInt == 2 && iS == 12 && (iMode == 12 || iMode == 13)) then
+                        schedule "Clap", iT + 0.004, 0.45, 0.36 * iScale, 0.14, 0.06
+                    endif
+                endif
+
+                ; Silky 16th shakers and retro LinnDrum hats
+                if (iMode == 12) then
+                    if (iS % 2 == 0) then
+                        iShV = (iS % 4 == 2 ? 0.48 : 0.28) * iScale
+                        schedule "Shaker", iT, 0.12, iShV, 0.042, (iS % 4 == 0 ? 0.22 : -0.22)
+                    elseif (iInt == 2) then
+                        schedule "Shaker", iT, 0.10, 0.18 * iScale, 0.032, (iS % 4 == 1 ? -0.18 : 0.18)
+                    endif
+                    if (iS == 14 && iInt >= 1) then
+                        schedule "Hat", iT, 0.32, 0.34 * iScale, 0.095, iHTone, 0.16
+                    endif
+                elseif (iMode == 11) then
+                    if (iS % 4 == 2) then
+                        schedule "Hat", iT, 0.34, (iInt == 2 ? 0.52 : 0.38) * iScale, 0.095, iHTone, 0.18
+                    elseif (iS % 2 == 0) then
+                        schedule "Shaker", iT, 0.10, 0.30 * iScale, 0.036, -0.20
+                    elseif (iInt == 2) then
+                        schedule "Shaker", iT, 0.09, 0.20 * iScale, 0.028, 0.20
+                    endif
+                elseif (iMode == 13) then
+                    iHv = (iS % 4 == 2 ? 0.54 : (iS % 2 == 0 ? 0.30 : 0.18)) * iScale
+                    iHd = (iS % 4 == 2 ? 0.088 : 0.026)
+                    schedule "Hat", iT, iHd * 4.0 + 0.05, iHv, iHd, iHTone + 400, (iS % 2 == 0 ? 0.18 : -0.18)
+                    if (iS % 2 == 0 && iInt == 2) then
+                        schedule "Shaker", iT, 0.10, 0.26 * iScale, 0.034, -0.24
+                    endif
+                endif
+
+                iS += 1
+            od
+
+            ; Iconic 80s descending Simmons / LinnDrum tom fills on 8-bar / section turnarounds
+            if (iInt >= 1 && ((iBar == iBars - 1 && iBars >= 4) || (iInt == 2 && iBar % 8 == 7))) then
+                if (iMode == 13) then
+                    schedule "LinnTom", iBStart + 10 * iStepSec, 0.42, 0.56 * iScale, 255, 148, -0.45
+                    schedule "LinnTom", iBStart + 11 * iStepSec, 0.42, 0.58 * iScale, 225, 128, -0.22
+                    schedule "LinnTom", iBStart + 12 * iStepSec, 0.42, 0.62 * iScale, 195, 110,  0.00
+                    schedule "LinnTom", iBStart + 13 * iStepSec, 0.42, 0.62 * iScale, 165,  94,  0.22
+                    schedule "LinnTom", iBStart + 14 * iStepSec, 0.46, 0.66 * iScale, 136,  76,  0.42
+                    schedule "LinnTom", iBStart + 15 * iStepSec, 0.46, 0.64 * iScale, 116,  66,  0.50
+                else
+                    schedule "LinnTom", iBStart + 12 * iStepSec, 0.44, 0.56 * iScale, 220, 122, -0.36
+                    schedule "LinnTom", iBStart + 13 * iStepSec, 0.44, 0.58 * iScale, 182, 102, -0.10
+                    schedule "LinnTom", iBStart + 14 * iStepSec, 0.46, 0.62 * iScale, 148,  82,  0.18
+                    schedule "LinnTom", iBStart + 15 * iStepSec, 0.48, 0.64 * iScale, 122,  68,  0.40
+                endif
+            endif
         else
             iS = 0
             while (iS < 16) do
@@ -456,11 +570,162 @@ instr DrumSeq
             od
         endif
 
-        if ((iInt == 2 || iInt == 0 || iMode == 10) && iBar == iBars - 1 && iBars >= 4 && iMode != 7 && iMode != 8) then
+        if ((iInt == 2 || iInt == 0 || iMode == 10) && iBar == iBars - 1 && iBars >= 4 && iMode != 7 && iMode != 8 && iMode < 11) then
             schedule "Tom", iBStart + 12 * iStepSec, 0.40, 0.54 * iScale, 155, 88, -0.24
             schedule "Tom", iBStart + 14 * iStepSec, 0.40, 0.58 * iScale, 124, 72, 0.24
         endif
 
+        iBar += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; BrassPadSeq — lush Juno-106 / OB-Xa poly-synth chord sequencer
+;   p4 = chordTab, p5 = beatsPerChord, p6 = vel, p7 = baseCut, p8 = envAmt, p9 = atkSec
+; ----------------------------------------------------------------------------
+instr BrassPadSeq
+    iBeatSec = 60.0 / giBPM
+    iTab     = p4
+    iBpcSec  = (p5 > 0 ? p5 : 8) * iBeatSec
+    iVel     = p6
+    iCut     = (p7 > 100 ? p7 : 760)
+    iEnv     = (p8 > 0 ? p8 : 1750)
+    iAtk     = (p9 > 0.005 ? p9 : 0.12)
+    iNumCh   = int(ftlen(iTab) / 6)
+
+    iT   = 0
+    iIdx = 0
+    while (iT < p3 - 0.02) do
+        iDur  = (iT + iBpcSec <= p3 ? iBpcSec : p3 - iT)
+        iCh   = iIdx % iNumCh
+        iBase = iCh * 6
+        iV    = 0
+        while (iV < 5) do
+            iMidi table iBase + 1 + iV, iTab
+            if (iMidi > 0) then
+                iPan  = -0.70 + 1.40 * (iV / 4.0)
+                iRoll = iV * 0.012
+                schedule "SynthBrass", iT + iRoll, max(0.25, iDur - 0.04), iMidi, iVel, iCut, iEnv, iAtk, iPan
+            endif
+            iV += 1
+        od
+        iT   += iBpcSec
+        iIdx += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; PulseBassSeq — driving 8th / 16th synthwave bass sequencer with chord glide
+;   p4 = chordTab, p5 = beatsPerChord, p6 = patTab1, p7 = patTab2,
+;   p8 = velScale, p9 = baseCut, p10 = envAmt, p11 = res, p12 = swing, p13 = glideOn (0/1)
+; ----------------------------------------------------------------------------
+instr PulseBassSeq
+    iBeatSec = 60.0 / giBPM
+    iBarSec  = 4.0 * iBeatSec
+    iStepSec = 0.25 * iBeatSec
+
+    iChTab  = p4
+    iBpc    = (p5 > 0 ? p5 : 8)
+    iPat1   = p6
+    iPat2   = (p7 > 0 ? p7 : p6)
+    iVelS   = p8
+    iCut    = p9
+    iEnvAmt = p10
+    iRes    = p11
+    iSwing  = p12
+    iGlide  = int(p13)
+
+    iNumCh   = int(ftlen(iChTab) / 6)
+    iBars    = int(p3 / iBarSec + 0.05)
+    iPrevM   = 0
+
+    iBar = 0
+    while (iBar < iBars) do
+        iCh   = int((iBar * 4) / iBpc) % iNumCh
+        iRoot table iCh * 6, iChTab
+        iPat  = (iBar % 2 == 0 ? iPat1 : iPat2)
+        iN    = int(ftlen(iPat) / 5)
+
+        iK = 0
+        while (iK < iN) do
+            iStep table iK * 5 + 0, iPat
+            iSemi table iK * 5 + 1, iPat
+            iDur  table iK * 5 + 2, iPat
+            iVel  table iK * 5 + 3, iPat
+            iAcc  table iK * 5 + 4, iPat
+
+            iMidi = iRoot + iSemi
+            iFrom = (iGlide > 0 && iK == 0 && iPrevM > 0 && iPrevM != iMidi ? iPrevM : 0)
+            iSw   SwingSec int(iStep), iSwing, iStepSec
+            iWhen = iBar * iBarSec + iStep * iStepSec + iSw
+            schedule "PulseBass", iWhen, iDur * iStepSec, iMidi, iVel * iVelS, iCut, iEnvAmt, iRes, iAcc, iFrom
+            iPrevM = iMidi
+            iK += 1
+        od
+        iBar += 1
+    od
+    turnoff
+endin
+
+; ----------------------------------------------------------------------------
+; DreamArpSeq — nostalgic chillwave / synthwave arpeggiator (DreamPluck or FmBell)
+;   p4 = chordTab, p5 = beatsPerChord, p6 = cellTab, p7 = stride16 (1 or 2),
+;   p8 = vel, p9 = cutHz, p10 = swing, p11 = octUp (0/1), p12 = useBell (0/1), p13 = thinMode (0/1)
+; ----------------------------------------------------------------------------
+instr DreamArpSeq
+    iBeatSec = 60.0 / giBPM
+    iBarSec  = 4.0 * iBeatSec
+    iStepSec = 0.25 * iBeatSec
+
+    iChTab   = p4
+    iBpc     = (p5 > 0 ? p5 : 8)
+    iCellTab = p6
+    iStride  = (p7 >= 1 ? int(p7) : 2)
+    iVel     = p8
+    iCut     = (p9 > 150 ? p9 : 2400)
+    iSwing   = p10
+    iOctUp   = int(p11)
+    iBell    = int(p12)
+    iThin    = int(p13)
+
+    iNumCh   = int(ftlen(iChTab) / 6)
+    iCellLen = ftlen(iCellTab)
+    iBars    = int(p3 / iBarSec + 0.05)
+
+    iBar = 0
+    while (iBar < iBars) do
+        iCh   = int((iBar * 4) / iBpc) % iNumCh
+        iBase = iCh * 6
+        iS    = 0
+        while (iS < 16) do
+            iSkip = 0
+            if (iThin > 0 && (iS % 4 == 2 || iS % 2 == 1)) then
+                iSkip = 1
+            endif
+            if (iSkip == 0) then
+                iCIdx table int(iS / iStride) % iCellLen, iCellTab
+                iMidi table iBase + 1 + (int(iCIdx) % 5), iChTab
+                if (iOctUp > 0) then
+                    iMidi += 12
+                endif
+                if (iBar % 2 == 1 && (iS == 6 || iS == 14)) then
+                    iMidi += 12
+                endif
+                iSw   SwingSec iS, iSwing, iStepSec
+                iWhen = iBar * iBarSec + iS * iStepSec + iSw
+                iDur  = iStride * iStepSec * 1.45
+                iNv   = (0.58 + (iS % 4 == 0 ? 0.18 : 0) + rnd(0.08)) * iVel
+                iPan  = 0.44 * sin(iS * 0.65 + iBar * 0.5)
+                if (iBell > 0) then
+                    schedule "FmBell", iWhen, iDur + 0.9, iMidi, iNv, iPan
+                else
+                    schedule "DreamPluck", iWhen, iDur + 0.35, iMidi, iNv, iCut, iPan
+                endif
+            endif
+            iS += iStride
+        od
         iBar += 1
     od
     turnoff

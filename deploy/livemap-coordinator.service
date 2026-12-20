@@ -1,0 +1,20 @@
+[Unit]
+Description=Livemap Broadcast Coordinator (Control Plane + Audio Mixer + Dashboard + Hosted Viewer)
+After=network-online.target livemap-collector.service livemap-streamer.service
+Wants=livemap-collector.service livemap-streamer.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/livemap
+ExecStart=%h/.local/bin/livemap-coordinator --listen 0.0.0.0:50052 --collector-url http://127.0.0.1:50051 --public-url http://127.0.0.1:50052 --hostname livemap.local.squirrels.dk --streamer-url http://127.0.0.1:50053 --capture-engine chrome-ffmpeg --db-path %h/livemap/db/coordinator.db --music-dir %h/livemap/music/out --csd-dir %h/livemap/music/tracks
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+Environment=RUST_LOG=info
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=WLR_BACKENDS=headless
+Environment=LIBSEAT_BACKEND=noop
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+
+[Install]
+WantedBy=default.target

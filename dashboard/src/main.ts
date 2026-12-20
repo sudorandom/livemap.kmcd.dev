@@ -1,0 +1,3361 @@
+import { rpc } from './rpcClient';
+
+const SLIDES = [
+  { id: '', label: 'Auto Rotation', dot: '#5fd4ff' },
+  { id: 'states', label: 'BGP States', dot: '#b0b0b0' },
+  { id: 'flappiest', label: 'Flappiest', dot: '#ffa033' },
+  { id: 'ddos', label: 'DDoS Mitigation', dot: '#d296ff' },
+  { id: 'vulnerabilities', label: 'Exploited CVEs', dot: '#ff809e' },
+  { id: 'countries', label: 'Volatility', dot: '#ff6b4a' },
+  { id: 'rpki', label: 'RPKI', dot: '#00f5a0' },
+  { id: 'ipv6', label: 'IPv6', dot: '#7b9dff' },
+  { id: 'backbone', label: 'Backbone', dot: '#5fd4ff' },
+];
+
+const STYLE_BADGE = {
+  deep_house: ['Deep House', 'is-house'],
+  ambient: ['Ambient', 'is-ambient'],
+  chill_beats: ['Chill Beats', 'is-chill'],
+  lofi_girl: ['Lo-Fi Study', 'is-lofi'],
+  lofi_boy: ['Nocturnal Lo-Fi', 'is-lofi'],
+  synth_lofi: ['Lo-Fi Synth', 'is-lofi'],
+  downtempo: ['Downtempo', 'is-lofi'],
+  smooth_jazz: ['Smooth Jazz', 'is-jazz'],
+  acid_house: ['Acid House', 'is-acid'],
+  tech_noir: ['Tech Noir', 'is-acid'],
+  hacker: ['Hacker Synth', 'is-hacker'],
+  suspense: ['Suspense', 'is-suspense'],
+};
+
+const PLATFORM_META = {
+  youtube: {
+    label: 'YouTube',
+    cls: 'is-youtube',
+    svg: '<svg class="plat-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff3b4e" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8z"/><polygon fill="#ffffff" points="9.6 15.6 15.8 12 9.6 8.4 9.6 15.6"/></svg>',
+  },
+  twitch: {
+    label: 'Twitch',
+    cls: 'is-twitch',
+    svg: '<svg class="plat-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#a970ff" d="M4.3 2 2 5.9v14.2h5.2V23l3.1-2.9h4.6L21 14V2H4.3zm14.7 11-3.1 3.1h-5l-2.7 2.5v-2.5H4.9V4.2h14.1V13z"/><rect fill="#a970ff" x="14.2" y="7" width="2" height="5.2"/><rect fill="#a970ff" x="9.6" y="7" width="2" height="5.2"/></svg>',
+  },
+  file: {
+    label: 'File',
+    cls: 'is-system',
+    svg: '<svg class="plat-icon" viewBox="0 0 24 24" fill="none" stroke="#8ea8c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  },
+  fake: {
+    label: 'Test',
+    cls: 'is-system',
+    svg: '<svg class="plat-icon" viewBox="0 0 24 24" fill="none" stroke="#5fd4ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+  },
+  system: {
+    label: 'Bot',
+    cls: 'is-system',
+    svg: '<svg class="plat-icon" viewBox="0 0 24 24" fill="none" stroke="#5fd4ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>',
+  },
+};
+
+function renderPlatformBadge(kind) {
+  const key = String(kind || 'system').toLowerCase();
+  const meta = PLATFORM_META[key] || { label: key.toUpperCase(), cls: 'is-system', svg: '' };
+  return `<span class="plat-tag ${meta.cls}">${meta.svg}<span>${escapeHtml(meta.label)}</span></span>`;
+}
+
+const READINESS_ICONS = {
+  ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+  err: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+};
+
+function setReadinessPill(id, subId, level, text) {
+  const el = $(id);
+  if (!el) return;
+  el.className = `readiness-pill is-${level}`;
+  const icon = el.querySelector('.readiness-icon');
+  if (icon) icon.innerHTML = READINESS_ICONS[level] || READINESS_ICONS.warn;
+  if ($(subId)) $(subId).textContent = text;
+}
+
+let latestStatus = null;
+let latestChat = [];
+let latestEvents = [];
+let lastDraftPost = null;
+let lastPreviewCapturedAt = 0;
+let lastPreviewVCapturedAt = 0;
+let editableRotatingTitles = [];
+let editingOutputId = null;
+let outNameManuallyEdited = false;
+let refreshInFlight = false;
+let pollTick = 0;
+const expandedOutputLogIds = new Set();
+const collapsedEmbedOutputIds = new Set();
+const expandedLogEventIds = new Set();
+let selectedPipelineNode = null;
+let lastPipelineEdgeSpecs = [];
+let lastDetailOutputId = null;
+let formsHydrated = false;
+let currentRoute = '/';
+let chatPlatformFilter = '';
+let logCategoryFilter = '';
+let savedVolumeBeforeMute = 0.85;
+let activeOverlayLayout: 'normal' | 'vertical' = 'normal';
+const overlayDrafts: Record<'normal' | 'vertical', {
+  title: string;
+  body: string;
+  position: string;
+  accent_color: string;
+  x_pct: number;
+  y_pct: number;
+  minutes: number;
+}> = {
+  normal: { title: '', body: '', position: 'above_deck', accent_color: '#5fd4ff', x_pct: 50, y_pct: 75, minutes: 0 },
+  vertical: { title: '', body: '', position: 'above_deck', accent_color: '#5fd4ff', x_pct: 50, y_pct: 75, minutes: 0 },
+};
+
+const $ = (id: string): any => document.getElementById(id);
+
+const TOAST_ICONS = {
+  info: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+  success: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+  warn: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+  error: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+};
+
+function inferToastKind(msg) {
+  const s = String(msg || '').toLowerCase();
+  if (s.startsWith('error') || s.includes('failed') || s.includes('invalid')) return 'error';
+  if (s.includes('already in progress') || s.includes('blocked') || s.includes('skipped') || s.includes('missing')) return 'warn';
+  if (s.includes('saved') || s.includes('started') || s.includes('stopped') || s.includes('updated') || s.includes('synced') || s.includes('added') || s.includes('published') || s.includes('captured')) return 'success';
+  return 'info';
+}
+
+function showToast(msg: any, explicitKind?: string) {
+  const stack = $('toast-stack');
+  if (!stack || !msg) return;
+  const text = String(msg).trim();
+  if (!text) return;
+  const kind = explicitKind || inferToastKind(text);
+
+  // Deduplicate identical active toast by resetting its dismiss timer
+  const existing = (Array.from(stack.children) as any[]).find(
+    (node) => node.dataset.toastMsg === text && !node.classList.contains('is-leaving'),
+  );
+  if (existing && existing._resetTimer) {
+    existing._resetTimer();
+    return;
+  }
+
+  // Keep at most 4 toasts stacked
+  while (stack.children.length >= 4) {
+    stack.firstElementChild.remove();
+  }
+
+  const item = document.createElement('div') as any;
+  item.className = `toast-item is-${kind}`;
+  item.dataset.toastMsg = text;
+  item.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  item.innerHTML = `
+    ${TOAST_ICONS[kind] || TOAST_ICONS.info}
+    <div class="toast-msg">${escapeHtml(text)}</div>
+    <button type="button" class="toast-close" aria-label="Dismiss notification">&times;</button>
+  `;
+
+  const dismiss = () => {
+    if (item.classList.contains('is-leaving')) return;
+    window.clearTimeout(item._timer);
+    item.classList.add('is-leaving');
+    window.setTimeout(() => item.remove(), 170);
+  };
+
+  const durationMs = kind === 'error' ? 6000 : 4200;
+  item._resetTimer = () => {
+    window.clearTimeout(item._timer);
+    item._timer = window.setTimeout(dismiss, durationMs);
+  };
+
+  item.querySelector('.toast-close').addEventListener('click', dismiss);
+  item.addEventListener('mouseenter', () => window.clearTimeout(item._timer));
+  item.addEventListener('mouseleave', () => item._resetTimer());
+
+  stack.appendChild(item);
+  item._resetTimer();
+}
+
+function fmtBytesGb(bytes) {
+  if (!bytes) return '0.0';
+  return (bytes / 1024 ** 3).toFixed(1);
+}
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+function escapeHtml(s) {
+  return String(s || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+// --- Client-Side Multi-Page Router ---
+const ROUTES = new Set(['/', '/layout', '/music', '/streams', '/chat', '/logs']);
+
+function navigateTo(route, push = true) {
+  const clean = ROUTES.has(route) ? route : '/';
+  currentRoute = clean;
+  if (push && window.location.pathname !== clean) {
+    window.history.pushState({}, '', clean);
+  }
+  document.querySelectorAll<HTMLElement>('.page').forEach((sec) => {
+    sec.classList.toggle('is-active', sec.dataset.page === clean);
+  });
+  document.querySelectorAll<HTMLElement>('[data-route]').forEach((el) => {
+    if (el.classList.contains('nav-tab')) {
+      el.classList.toggle('is-active', el.dataset.route === clean);
+    }
+  });
+  if (clean === '/') requestAnimationFrame(drawPipelineEdges);
+  if (clean === '/layout') syncVisualStage();
+  if (clean === '/chat') {
+    markChatSeen();
+    updateChatNavBadge();
+  }
+}
+
+document.addEventListener('click', (ev) => {
+  const target = ev.target as HTMLElement | null;
+  const link = target?.closest<HTMLElement>('a[data-route]');
+  if (!link) return;
+  ev.preventDefault();
+  navigateTo(link.dataset.route, true);
+  if (link.dataset.route === '/streams' && link.dataset.stab) {
+    setStreamsTab(link.dataset.stab);
+  }
+});
+
+window.addEventListener('popstate', () => {
+  navigateTo(window.location.pathname, false);
+});
+
+// --- Visual Layout & Overlay Stage Preview ---
+function saveCurrentOverlayDraft() {
+  overlayDrafts[activeOverlayLayout] = {
+    title: $('ov-title')?.value ?? '',
+    body: $('ov-body')?.value ?? '',
+    position: $('ov-position')?.value || 'above_deck',
+    accent_color: $('ov-color')?.value || '#5fd4ff',
+    x_pct: Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0)),
+    y_pct: Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0)),
+    minutes: Number($('ov-minutes')?.value) || 0,
+  };
+}
+
+function loadOverlayDraftIntoForm(layout: 'normal' | 'vertical') {
+  const d = overlayDrafts[layout];
+  if ($('ov-title')) $('ov-title').value = d.title;
+  if ($('ov-body')) $('ov-body').value = d.body;
+  if ($('ov-position')) $('ov-position').value = d.position;
+  if ($('ov-color')) $('ov-color').value = d.accent_color;
+  if ($('ov-x-pct')) $('ov-x-pct').value = String(Math.round(d.x_pct * 10) / 10);
+  if ($('ov-y-pct')) $('ov-y-pct').value = String(Math.round(d.y_pct * 10) / 10);
+  if ($('ov-minutes')) $('ov-minutes').value = String(d.minutes);
+}
+
+function updateOverlayTabChrome() {
+  const isVert = activeOverlayLayout === 'vertical';
+  document.querySelectorAll<HTMLElement>('#ov-layout-tabs .ov-layout-tab').forEach((tab) => {
+    const active = tab.dataset.ovLayout === activeOverlayLayout;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', String(active));
+  });
+  if ($('btn-ov-submit')) $('btn-ov-submit').textContent = isVert ? 'Show on 9:16' : 'Show on 16:9';
+  if ($('btn-ov-copy')) $('btn-ov-copy').textContent = isVert ? 'Copy to 16:9' : 'Copy to 9:16';
+
+  const activeServerOv = isVert ? latestStatus?.vertical_overlay : latestStatus?.overlay;
+  if ($('overlay-badge')) {
+    $('overlay-badge').textContent = activeServerOv?.visible ? 'VISIBLE' : 'HIDDEN';
+    $('overlay-badge').className = `state-pill ${activeServerOv?.visible ? 'is-running' : 'is-stopped'}`;
+  }
+  if ($('ov-tab-dot-normal')) $('ov-tab-dot-normal').hidden = !latestStatus?.overlay?.visible;
+  if ($('ov-tab-dot-vertical')) $('ov-tab-dot-vertical').hidden = !latestStatus?.vertical_overlay?.visible;
+}
+
+function setActiveOverlayLayout(layout: 'normal' | 'vertical') {
+  if (layout === activeOverlayLayout) return;
+  saveCurrentOverlayDraft();
+  activeOverlayLayout = layout;
+  loadOverlayDraftIntoForm(layout);
+  updateOverlayTabChrome();
+  syncVisualStage();
+}
+
+function syncVisualStage() {
+  const canvas = $('stage-canvas');
+  if (!canvas) return;
+  const clean = $('chk-clean-mode').checked;
+  const vertical = activeOverlayLayout === 'vertical' || $('chk-vertical-mode').checked;
+  const showTrack = $('chk-track-overlay').checked;
+
+  canvas.classList.toggle('is-vertical', vertical);
+  $('stage-res-badge').textContent = vertical ? '1080 × 1920 · 9:16 Vertical' : '3840 × 2160 · 16:9 4K';
+
+  $('pv-brand-badge').hidden = clean;
+  $('pv-deck').hidden = clean;
+  $('pv-track-pill').hidden = clean || !showTrack;
+
+  const activeSlideId = latestStatus?.view?.active_slide || '';
+  const slideMeta = SLIDES.find((s) => s.id === activeSlideId) || SLIDES[0];
+  $('pv-deck-dot').style.backgroundColor = slideMeta.dot;
+  $('pv-deck-title').textContent = (activeSlideId ? slideMeta.label : 'BGP STATE BREAKDOWN').toUpperCase();
+  $('pv-deck-mode').textContent = latestStatus?.view?.auto_cycle ? 'AUTO' : 'PINNED';
+
+  const curTrack = latestStatus?.audio?.playlist?.[latestStatus?.audio?.current_index];
+  $('pv-track-name').textContent = curTrack ? curTrack.title : 'Procedural Synth Radio';
+
+  // Custom Overlay preview
+  saveCurrentOverlayDraft();
+  const pos = $('ov-position').value || 'above_deck';
+  const title = $('ov-title').value.trim();
+  const body = $('ov-body').value.trim();
+  const accent = $('ov-color').value || '#5fd4ff';
+  const xPct = Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0));
+  const yPct = Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0));
+  const ovBox = $('pv-overlay-box');
+  const activeServerOv = activeOverlayLayout === 'vertical' ? latestStatus?.vertical_overlay : latestStatus?.overlay;
+  const hasDraft = title.length > 0 || body.length > 0;
+  const showPreview = !clean && (activeServerOv?.visible || hasDraft);
+
+  if ($('ov-coords-row')) {
+    $('ov-coords-row').hidden = pos !== 'custom';
+  }
+
+  document.querySelectorAll<HTMLElement>('.pv-hotspot').forEach((h) => {
+    h.classList.toggle('is-selected', h.dataset.ovPos === pos);
+    h.hidden = clean;
+  });
+
+  if (showPreview && hasDraft) {
+    ovBox.hidden = false;
+    if (pos === 'custom') {
+      ovBox.className = 'pv-overlay-box is-custom';
+      ovBox.style.left = `${xPct}%`;
+      ovBox.style.top = `${yPct}%`;
+      ovBox.style.right = '';
+      ovBox.style.bottom = '';
+      ovBox.style.transform = '';
+    } else {
+      ovBox.className = `pv-overlay-box pos-${pos}`;
+      ovBox.style.left = '';
+      ovBox.style.top = '';
+      ovBox.style.right = '';
+      ovBox.style.bottom = '';
+      ovBox.style.transform = '';
+    }
+    ovBox.style.borderColor = `${accent}99`;
+    $('pv-overlay-dot').style.backgroundColor = accent;
+    $('pv-overlay-title').textContent = title;
+    $('pv-overlay-title').style.color = accent;
+    $('pv-overlay-body').textContent = body;
+  } else {
+    ovBox.hidden = true;
+  }
+
+  // Swatch active ring
+  document.querySelectorAll<HTMLElement>('#ov-swatches .swatch').forEach((s) => {
+    s.classList.toggle('is-active', (s.dataset.color || '').toLowerCase() === accent.toLowerCase());
+  });
+
+  // PiP preview box (mapped from 3840x2160 or 1080x1920 coordinates)
+  const pipEnabled = $('pip-enabled').checked;
+  const pipBox = $('pv-pip-box');
+  if (pipEnabled) {
+    const canvasW = vertical ? 1080 : 3840;
+    const canvasH = vertical ? 1920 : 2160;
+    const w = Math.max(320, Number($('pip-w').value) || 960);
+    const h = Math.max(180, Number($('pip-h-in').value) || 540);
+    const x = Math.max(0, Math.min(canvasW - w, Number($('pip-x').value) || 0));
+    const y = Math.max(0, Math.min(canvasH - h, Number($('pip-y').value) || 0));
+    const op = Number($('pip-opacity').value) || 100;
+
+    pipBox.hidden = false;
+    pipBox.style.left = `${(x / canvasW) * 100}%`;
+    pipBox.style.top = `${(y / canvasH) * 100}%`;
+    pipBox.style.width = `${Math.min(100, (w / canvasW) * 100)}%`;
+    pipBox.style.height = `${Math.min(100, (h / canvasH) * 100)}%`;
+    pipBox.style.opacity = String(op / 100);
+    $('pv-pip-dims').textContent = `${w}×${h}`;
+    $('pv-pip-url').textContent = $('pip-url').value.trim() || 'Enter website URL...';
+  } else {
+    pipBox.hidden = true;
+  }
+}
+
+// Drag Custom Overlay box directly on the visual stage
+(() => {
+  let dragging = false;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  $('pv-overlay-box').addEventListener('pointerdown', (ev) => {
+    dragging = true;
+    const boxRect = $('pv-overlay-box').getBoundingClientRect();
+    offsetX = ev.clientX - boxRect.left;
+    offsetY = ev.clientY - boxRect.top;
+    $('pv-overlay-box').setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+
+  window.addEventListener('pointermove', (ev) => {
+    if (!dragging) return;
+    const canvasRect = $('stage-canvas').getBoundingClientRect();
+    const boxRect = $('pv-overlay-box').getBoundingClientRect();
+    const maxLeft = Math.max(0, canvasRect.width - boxRect.width);
+    const maxTop = Math.max(0, canvasRect.height - boxRect.height);
+    const pxLeft = Math.max(0, Math.min(maxLeft, ev.clientX - canvasRect.left - offsetX));
+    const pxTop = Math.max(0, Math.min(maxTop, ev.clientY - canvasRect.top - offsetY));
+    const xPct = Math.round((pxLeft / canvasRect.width) * 1000) / 10;
+    const yPct = Math.round((pxTop / canvasRect.height) * 1000) / 10;
+    $('ov-position').value = 'custom';
+    $('ov-x-pct').value = String(xPct);
+    $('ov-y-pct').value = String(yPct);
+    syncVisualStage();
+  });
+
+  window.addEventListener('pointerup', () => {
+    dragging = false;
+  });
+})();
+
+// Drag PiP box directly on the visual stage
+(() => {
+  let dragging = false;
+  let startClientX = 0;
+  let startClientY = 0;
+  let startX = 0;
+  let startY = 0;
+
+  $('pv-pip-box').addEventListener('pointerdown', (ev) => {
+    dragging = true;
+    startClientX = ev.clientX;
+    startClientY = ev.clientY;
+    startX = Number($('pip-x').value) || 0;
+    startY = Number($('pip-y').value) || 0;
+    $('pv-pip-box').setPointerCapture(ev.pointerId);
+  });
+
+  window.addEventListener('pointermove', (ev) => {
+    if (!dragging) return;
+    const rect = $('stage-canvas').getBoundingClientRect();
+    const vertical = $('chk-vertical-mode').checked;
+    const canvasW = vertical ? 1080 : 3840;
+    const canvasH = vertical ? 1920 : 2160;
+    const w = Number($('pip-w').value) || 960;
+    const h = Number($('pip-h-in').value) || 540;
+    const dx = ((ev.clientX - startClientX) / rect.width) * canvasW;
+    const dy = ((ev.clientY - startClientY) / rect.height) * canvasH;
+    $('pip-x').value = String(Math.round(Math.max(0, Math.min(canvasW - w, startX + dx))));
+    $('pip-y').value = String(Math.round(Math.max(0, Math.min(canvasH - h, startY + dy))));
+    $('pip-position').value = 'custom';
+    syncVisualStage();
+  });
+
+  window.addEventListener('pointerup', () => {
+    dragging = false;
+  });
+})();
+
+// --- Animated Music Deck Equalizer Visualizer ---
+function drawMusicVisualizer() {
+  const canvas = $('deck-visualizer');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const playing = !!latestStatus?.audio?.playing;
+  const t = performance.now() / 220;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const bars = 16;
+  const barW = 5;
+  const gap = 3;
+  for (let i = 0; i < bars; i++) {
+    const amp = playing
+      ? 0.22 + 0.72 * Math.abs(Math.sin(t + i * 0.55) * Math.cos(t * 0.6 + i * 0.31))
+      : 0.14;
+    const h = Math.max(3, Math.round(amp * canvas.height));
+    ctx.fillStyle = i % 3 === 0 ? '#c285ff' : '#5fd4ff';
+    ctx.fillRect(i * (barW + gap), canvas.height - h, barW, h);
+  }
+}
+
+window.setInterval(drawMusicVisualizer, 90);
+
+// --- Horizontal Broadcast Pipeline Graph & Inspector ---
+function normalizeVariantKey(v) {
+  const s = String(v || 'standard').toLowerCase();
+  if (s === 'vertical') return 'vertical';
+  if (s === 'clean') return 'clean';
+  return 'standard';
+}
+
+function variantMeta(variant) {
+  const key = normalizeVariantKey(variant);
+  if (key === 'vertical') {
+    return { key, title: 'Vertical (9:16)', short: '9:16 Portrait' };
+  }
+  if (key === 'clean') {
+    return { key, title: 'Clean (No HUD)', short: 'Clean Canvas' };
+  }
+  return { key, title: 'Standard (16:9)', short: '16:9 Broadcast' };
+}
+
+function inferSessionVariant(s) {
+  if (s.variant) return normalizeVariantKey(s.variant);
+  const mode = String(s.mode || '').toLowerCase();
+  if (mode.includes('vertical')) return 'vertical';
+  if (mode.includes('clean')) return 'clean';
+  return 'standard';
+}
+
+function resolveBrowserCollectorUrl(rawUrl, configuredOrigin) {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1';
+    const pageOrigin = (window.location.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : ''
+    ).replace(/\/+$/, '');
+    const proxyOrigin = pageOrigin || String(configuredOrigin || '').replace(/\/+$/, '');
+    if (proxyOrigin) {
+      const originUrl = new URL(proxyOrigin);
+      const isRemoteOrHttps = !isLoopback(originUrl.hostname) || originUrl.protocol === 'https:';
+      if (isRemoteOrHttps && (isLoopback(parsed.hostname) || (originUrl.protocol === 'https:' && parsed.protocol === 'http:'))) {
+        return proxyOrigin;
+      }
+    }
+  } catch {
+    // keep raw value
+  }
+  return trimmed;
+}
+
+function formatDestinationHost(summary, kind) {
+  const raw = String(summary || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+  if (!raw) return kind === 'fake' ? 'Simulated encoder' : '';
+  try {
+    if (/^[a-z]+:\/\//i.test(raw)) {
+      const parsed = new URL(raw);
+      return parsed.host || raw;
+    }
+  } catch {
+    // fallback to raw path for local recordings
+  }
+  return raw;
+}
+
+function formatBitrateLabel(kbps) {
+  const n = Number(kbps || 0);
+  if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)} Mbps`;
+  return `${n} kbps`;
+}
+
+function extractYoutubeVideoId(url: string): string {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    const v = parsed.searchParams.get('v');
+    if (v && /^[a-zA-Z0-9_-]{6,32}$/.test(v)) return v;
+    const pathMatch = parsed.pathname.match(/^\/(?:live|embed|shorts)\/([a-zA-Z0-9_-]{6,32})/);
+    if (pathMatch) return pathMatch[1];
+    if (parsed.hostname.includes('youtu.be')) {
+      const seg = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+      if (/^[a-zA-Z0-9_-]{6,32}$/.test(seg)) return seg;
+    }
+  } catch {
+    if (/^[a-zA-Z0-9_-]{6,32}$/.test(raw)) return raw;
+  }
+  return '';
+}
+
+function resolveBroadcastEmbed(
+  o: any,
+  keysInfo: any,
+): { src: string; label: string; vertical: boolean } | null {
+  const kind = String(o?.kind || '').toLowerCase();
+  const [rw, rh] = String(o?.resolution || '1920x1080')
+    .split('x')
+    .map((n) => parseInt(n, 10) || 0);
+  const vertical = String(o?.variant || '').toLowerCase() === 'vertical' || (rh > 0 && rh > rw);
+
+  if (kind === 'youtube') {
+    const vid = extractYoutubeVideoId(o?.live_url || '');
+    if (vid) {
+      return {
+        src: `https://www.youtube.com/embed/${encodeURIComponent(vid)}?autoplay=1&mute=1&playsinline=1&rel=0`,
+        label: `YouTube Live Embed · ${vid}`,
+        vertical,
+      };
+    }
+    const channelId = String(keysInfo?.youtube_channel_id || '').trim();
+    if (channelId) {
+      return {
+        src: `https://www.youtube.com/embed/live_stream?channel=${encodeURIComponent(channelId)}&autoplay=1&mute=1&playsinline=1`,
+        label: `YouTube Channel Live Embed`,
+        vertical,
+      };
+    }
+    return null;
+  }
+
+  if (kind === 'twitch') {
+    const channel = String(keysInfo?.twitch_channel || '')
+      .trim()
+      .replace(/^#/, '')
+      .toLowerCase();
+    if (!channel) return null;
+    const parent = window.location.hostname || 'localhost';
+    return {
+      src: `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(parent)}&muted=true&autoplay=true`,
+      label: `Twitch Live Embed · #${channel}`,
+      vertical,
+    };
+  }
+
+  return null;
+}
+
+function makePipelineNodeButton(opts) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `pipeline-node is-tone-${opts.tone}${opts.selected ? ' is-selected' : ''}`;
+  btn.dataset.nodeType = opts.type;
+  btn.dataset.nodeId = opts.id;
+  btn.setAttribute('aria-pressed', String(!!opts.selected));
+  btn.innerHTML = `
+    ${opts.portIn ? '<span class="pipeline-port is-in" aria-hidden="true"></span>' : ''}
+    ${opts.portOut ? '<span class="pipeline-port is-out" aria-hidden="true"></span>' : ''}
+    <div class="pnode-top">
+      <div class="pnode-title-wrap">
+        ${opts.prefixHtml || ''}
+        <span class="pnode-title">${escapeHtml(opts.title)}</span>
+      </div>
+      <span class="pnode-pill is-${opts.tone}">
+        <span class="pnode-pill-dot" aria-hidden="true"></span>
+        <span>${escapeHtml(opts.pill)}</span>
+      </span>
+    </div>
+    <div class="pnode-sub mono">${escapeHtml(opts.sub)}</div>
+  `;
+  btn.addEventListener('click', () => {
+    selectedPipelineNode = { type: opts.type, id: opts.id };
+    if (latestStatus) {
+      renderPipelineAndDetails(latestStatus);
+    }
+  });
+  return btn;
+}
+
+function drawPipelineEdges() {
+  const graphEl = $('pipeline-graph');
+  const svgEl = $('pipeline-edges');
+  if (!graphEl || !svgEl) return;
+  const gRect = graphEl.getBoundingClientRect();
+  if (gRect.width <= 0 || gRect.height <= 0) return;
+
+  svgEl.setAttribute('viewBox', `0 0 ${gRect.width} ${gRect.height}`);
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const frag = document.createDocumentFragment();
+
+  const findPortCenter = (type, id, side) => {
+    const node = graphEl.querySelector(
+      `.pipeline-node[data-node-type="${CSS.escape(type)}"][data-node-id="${CSS.escape(id)}"]`,
+    );
+    if (!node) return null;
+    const r = node.getBoundingClientRect();
+    const x = side === 'out' ? r.right - gRect.left : r.left - gRect.left;
+    const y = r.top + r.height / 2 - gRect.top;
+    return { x, y };
+  };
+
+  for (const edge of lastPipelineEdgeSpecs) {
+    const a = findPortCenter(edge.fromType, edge.fromId, 'out');
+    const b = findPortCenter(edge.toType, edge.toId, 'in');
+    if (!a || !b) continue;
+    const dx = Math.max(36, (b.x - a.x) * 0.5);
+    const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+
+    const base = document.createElementNS(svgNs, 'path');
+    base.setAttribute('d', d);
+    base.setAttribute(
+      'class',
+      `pipeline-edge is-${edge.tone}${edge.highlighted ? ' is-highlighted' : ''}`,
+    );
+    frag.appendChild(base);
+
+    if (edge.tone === 'live') {
+      const flow = document.createElementNS(svgNs, 'path');
+      flow.setAttribute('d', d);
+      flow.setAttribute('class', 'pipeline-edge is-flow');
+      frag.appendChild(flow);
+    }
+  }
+
+  svgEl.replaceChildren(frag);
+}
+
+function renderPipelineAndDetails(st) {
+  const col = st.collector || {};
+  const br = st.browser || {};
+  const outputs = st.outputs || [];
+  const sessions = Array.isArray(br.sessions) ? br.sessions : [];
+
+  // Determine which viewer variant nodes exist (always standard + vertical, plus clean if used)
+  const variantKeys = ['standard', 'vertical'];
+  const usesClean =
+    outputs.some((o) => normalizeVariantKey(o.variant) === 'clean') ||
+    sessions.some((s) => inferSessionVariant(s) === 'clean');
+  if (usesClean) variantKeys.push('clean');
+
+  // Ensure selection is valid and smart on initial load
+  if (!selectedPipelineNode) {
+    const notableOut =
+      outputs.find((o) => String(o.state).toLowerCase() === 'error') ||
+      outputs.find((o) => String(o.state).toLowerCase() === 'running') ||
+      outputs[0];
+    selectedPipelineNode = notableOut
+      ? { type: 'broadcast', id: notableOut.id }
+      : { type: 'collector', id: 'collector' };
+  } else if (
+    selectedPipelineNode.type === 'broadcast' &&
+    !outputs.some((o) => o.id === selectedPipelineNode.id)
+  ) {
+    selectedPipelineNode = outputs[0]
+      ? { type: 'broadcast', id: outputs[0].id }
+      : { type: 'collector', id: 'collector' };
+  } else if (
+    selectedPipelineNode.type === 'viewer' &&
+    !variantKeys.includes(selectedPipelineNode.id)
+  ) {
+    selectedPipelineNode = { type: 'viewer', id: 'standard' };
+  }
+
+  const isSelected = (type, id) =>
+    selectedPipelineNode && selectedPipelineNode.type === type && selectedPipelineNode.id === id;
+
+  // --- Column 1: Collector (always 1 node) ---
+  const rateText = `${Math.round(col.messages_per_second || 0).toLocaleString()} msg/s`;
+  let colTone = 'warn';
+  let colPill = 'CHECKING';
+  let colSub = 'Connecting...';
+  if (col.reachable) {
+    if (col.loading_historical) {
+      colTone = 'warn';
+      colPill = 'WARMING UP';
+    } else {
+      colTone = 'ok';
+      colPill = 'ONLINE';
+    }
+    colSub = `${rateText} · ${col.latency_ms || 0} ms`;
+  } else if (col.last_checked_at) {
+    colTone = 'err';
+    colPill = 'OFFLINE';
+    colSub = 'Collector unreachable';
+  }
+
+  const colWrap = $('graph-col-collector');
+  if (colWrap) {
+    colWrap.replaceChildren(
+      makePipelineNodeButton({
+        type: 'collector',
+        id: 'collector',
+        title: 'BGP Collector',
+        pill: colPill,
+        tone: colTone,
+        sub: colSub,
+        portIn: false,
+        portOut: true,
+        selected: isSelected('collector', 'collector'),
+      }),
+    );
+  }
+
+  // --- Column 2: Viewers (one node per view variant) ---
+  const viewerWrap = $('graph-col-viewers');
+  const viewerStates = new Map();
+  if ($('graph-viewers-count')) $('graph-viewers-count').textContent = String(variantKeys.length);
+  if (viewerWrap) {
+    viewerWrap.replaceChildren();
+    variantKeys.forEach((vKey) => {
+      const meta = variantMeta(vKey);
+      const vSessions = sessions.filter((s) => inferSessionVariant(s) === vKey);
+      const vStream = vSessions.filter((s) => !!s.is_stream || String(s.mode || '').startsWith('output:'));
+      const vTabs = vSessions.filter((s) => !(!!s.is_stream || String(s.mode || '').startsWith('output:')));
+      const vErr = vSessions.find((s) => s.last_error)?.last_error || '';
+      const vLagSess = vStream.find((s) => s.lagging) || vTabs.find((s) => s.lagging) || null;
+      const vLagReason = vLagSess ? vLagSess.lag_reason || 'Render falling behind' : '';
+      const primaryPool = vStream.length > 0 ? vStream : vTabs;
+      const vFps = primaryPool.reduce((mx, s) => Math.max(mx, s.fps || 0), 0);
+      const vHeapMb = Math.round(
+        primaryPool.reduce((acc, s) => acc + (s.heap_bytes || 0), 0) / (1024 * 1024),
+      );
+
+      let tone = 'muted';
+      let pill = 'IDLE';
+      let sub = '0 streams · 0 tabs';
+      if (vErr) {
+        tone = 'err';
+        pill = 'ERROR';
+        sub = vErr;
+      } else if (!br.hosted_viewer_ready) {
+        tone = 'err';
+        pill = 'MISSING';
+        sub = 'Viewer bundle missing';
+      } else if (vStream.length > 0 && vStream.some((s) => s.lagging)) {
+        tone = 'warn';
+        pill = 'LAGGING';
+        sub = `${vLagReason} · ${vHeapMb} MB`;
+      } else if (vStream.length > 0) {
+        tone = 'ok';
+        pill = vStream.length === 1 ? '1 STREAM' : `${vStream.length} STREAMS`;
+        const tabNote = vTabs.length > 0 ? ` · +${vTabs.length} tab${vTabs.length === 1 ? '' : 's'}` : '';
+        sub = `${Math.round(vFps)} FPS · ${vHeapMb} MB${tabNote}`;
+      } else if (vTabs.length > 0 && vTabs.some((s) => s.lagging)) {
+        tone = 'warn';
+        pill = 'SLOW TAB';
+        sub = `${vLagReason} · ${vHeapMb} MB`;
+      } else if (vTabs.length > 0) {
+        tone = 'info';
+        pill = vTabs.length === 1 ? '1 TAB' : `${vTabs.length} TABS`;
+        sub = `${Math.round(vFps)} FPS · ${vHeapMb} MB`;
+      }
+
+      viewerStates.set(vKey, {
+        meta,
+        vSessions,
+        vStream,
+        vTabs,
+        vErr,
+        vLagReason,
+        vFps,
+        vHeapMb,
+        tone,
+        pill,
+      });
+
+      viewerWrap.appendChild(
+        makePipelineNodeButton({
+          type: 'viewer',
+          id: vKey,
+          title: meta.title,
+          pill,
+          tone,
+          sub,
+          portIn: true,
+          portOut: true,
+          selected: isSelected('viewer', vKey),
+        }),
+      );
+    });
+  }
+
+  // --- Column 3: Broadcasts (one node per configured output) ---
+  const bcastWrap = $('graph-col-broadcasts');
+  if ($('graph-broadcasts-count')) $('graph-broadcasts-count').textContent = String(outputs.length);
+  const edgeSpecs = [];
+
+  // Collector -> Viewers edges
+  variantKeys.forEach((vKey) => {
+    const vs = viewerStates.get(vKey);
+    let edgeTone = 'muted';
+    if (colTone === 'err') {
+      edgeTone = 'err';
+    } else if (vs && vs.tone === 'warn') {
+      edgeTone = 'warn';
+    } else if (colTone === 'ok' && vs && vs.vStream.length > 0) {
+      edgeTone = 'live';
+    } else if (colTone === 'ok' && vs && vs.vTabs.length > 0) {
+      edgeTone = 'info';
+    } else if (colTone === 'warn') {
+      edgeTone = 'warn';
+    }
+    edgeSpecs.push({
+      fromType: 'collector',
+      fromId: 'collector',
+      toType: 'viewer',
+      toId: vKey,
+      tone: edgeTone,
+      highlighted: isSelected('collector', 'collector') || isSelected('viewer', vKey),
+    });
+  });
+
+  if (bcastWrap) {
+    bcastWrap.replaceChildren();
+    if (!outputs.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pnode-empty mono';
+      empty.innerHTML = `
+        <span>No broadcasts configured</span>
+        <a href="/streams" data-route="/streams" class="btn btn-primary btn-sm">+ Add Output</a>
+      `;
+      bcastWrap.appendChild(empty);
+    } else {
+      const orderedOutputs = [...outputs].sort((a, b) => {
+        const ai = variantKeys.indexOf(normalizeVariantKey(a.variant));
+        const bi = variantKeys.indexOf(normalizeVariantKey(b.variant));
+        return ai - bi;
+      });
+      orderedOutputs.forEach((o) => {
+        const stateKey = String(o.state || 'Stopped').toLowerCase();
+        const isRunning = stateKey === 'running';
+        const isLagging = isRunning && !!o.lagging;
+        const isNominal = isRunning && !isLagging && !o.last_error;
+        const kindTag = String(o.kind || 'fake').toLowerCase();
+        const needsKey = kindTag === 'youtube' || kindTag === 'twitch';
+        const outVariant = normalizeVariantKey(o.variant);
+        const speedNum = Number(o.speed || 0);
+        const targetFps = o.target_fps || o.fps || 30;
+
+        let tone = 'muted';
+        let pill = stateKey.toUpperCase();
+        let edgeTone = 'muted';
+        if (isRunning && o.in_standby_slate && !o.last_error) {
+          tone = 'warn';
+          pill = 'STAND BY';
+          edgeTone = 'warn';
+        } else if (stateKey === 'error') {
+          tone = 'err';
+          pill = 'ERROR';
+          edgeTone = 'err';
+        } else if (isLagging) {
+          tone = 'warn';
+          pill = speedNum > 0 && speedNum < 0.94 ? `BEHIND ${speedNum.toFixed(2)}x` : 'LAGGING';
+          edgeTone = 'warn';
+        } else if (isNominal) {
+          tone = 'ok';
+          pill = 'NOMINAL';
+          edgeTone = 'live';
+        } else if (stateKey === 'starting' || stateKey === 'reconnecting') {
+          tone = 'warn';
+          pill = stateKey.toUpperCase();
+          edgeTone = 'warn';
+        }
+
+        const speedSuffix = speedNum > 0 ? ` · ${speedNum.toFixed(2)}x` : '';
+        const viewerNum = Number(o.viewer_count || 0);
+        const viewerSuffix = isRunning && needsKey ? ` · ${viewerNum.toLocaleString()} watching` : '';
+        const fpsStr = isLagging && o.fps > 0 && o.fps < targetFps ? `${o.fps}/${targetFps}p` : `${o.fps}p`;
+        const oauthCanKey =
+          (kindTag === 'youtube' && (st.keys?.youtube_oauth_set || st.keys?.youtube_refresh_set)) ||
+          (kindTag === 'twitch' && (st.keys?.twitch_oauth_set || st.keys?.twitch_refresh_set));
+        const sub = isRunning
+          ? `${o.resolution.replace('x', '×')} · ${fpsStr} · ${formatBitrateLabel(o.bitrate_kbps)}${speedSuffix}${viewerSuffix}`
+          : needsKey && !o.key_configured && !oauthCanKey
+            ? 'Stream key missing'
+            : `${o.resolution.replace('x', '×')} · Stopped`;
+
+        const pMeta = PLATFORM_META[kindTag];
+        const miniIcon = pMeta && pMeta.svg
+          ? `<span class="pnode-plat ${pMeta.cls}" aria-hidden="true">${pMeta.svg}</span>`
+          : '';
+
+        bcastWrap.appendChild(
+          makePipelineNodeButton({
+            type: 'broadcast',
+            id: o.id,
+            title: o.name,
+            prefixHtml: miniIcon,
+            pill,
+            tone,
+            sub,
+            portIn: true,
+            portOut: false,
+            selected: isSelected('broadcast', o.id),
+          }),
+        );
+
+        edgeSpecs.push({
+          fromType: 'viewer',
+          fromId: outVariant,
+          toType: 'broadcast',
+          toId: o.id,
+          tone: edgeTone,
+          highlighted: isSelected('viewer', outVariant) || isSelected('broadcast', o.id),
+        });
+      });
+    }
+  }
+
+  lastPipelineEdgeSpecs = edgeSpecs;
+  requestAnimationFrame(drawPipelineEdges);
+
+  // Header warning pill whenever any viewer or broadcast is not keeping up
+  const lagBanner = $('pipeline-lag-banner');
+  if (lagBanner) {
+    const warnings = [];
+    viewerStates.forEach((vs) => {
+      if (vs.vStream.some((s) => s.lagging) && vs.vLagReason) {
+        warnings.push(`${vs.meta.title}: ${vs.vLagReason}`);
+      }
+    });
+    outputs.forEach((o) => {
+      if (String(o.state || '').toLowerCase() === 'running' && !!o.lagging) {
+        warnings.push(`${o.name}: ${o.lag_reason || `${o.recent_dropped_frames ?? 0} drops in the last 60s`}`);
+      }
+    });
+    if (warnings.length > 0) {
+      lagBanner.hidden = false;
+      lagBanner.textContent = `Not keeping up · ${warnings.join(' | ')}`;
+    } else {
+      lagBanner.hidden = true;
+      lagBanner.textContent = '';
+    }
+  }
+
+  // --- Selected Node Details Panel ---
+  renderSelectedNodeDetails(st, { colTone, colPill, rateText, viewerStates });
+}
+
+function renderSelectedNodeDetails(st, ctx) {
+  const bodyEl = $('node-detail-body');
+  const logsEl = $('node-detail-logs');
+  if (!bodyEl || !logsEl || !selectedPipelineNode) return;
+
+  const col = st.collector || {};
+  const br = st.browser || {};
+  const outputs = st.outputs || [];
+  const configuredOrigin = (st.public_origin || '').replace(/\/+$/, '');
+  const originUrl = configuredOrigin || (window.location.origin && window.location.origin !== 'null'
+    ? window.location.origin
+    : '');
+  const collectorUrl = resolveBrowserCollectorUrl(col.url, configuredOrigin);
+  const makeViewerUrl = (params) => {
+    const q = new URLSearchParams(params);
+    if (originUrl) q.set('coordinator', originUrl);
+    return `/viewer/?${q.toString()}`;
+  };
+
+  let html = '';
+  let showLogs = false;
+  let logText = '';
+  let currentBroadcastId = null;
+  let previewOrientation: 'horizontal' | 'vertical' | null = null;
+  let embedSpec: {
+    id: string;
+    src: string;
+    title: string;
+    label: string;
+    vertical: boolean;
+  } | null = null;
+
+  if (selectedPipelineNode.type === 'collector') {
+    const feedState = col.reachable
+      ? col.loading_historical
+        ? 'Warming up historical state'
+        : 'Streaming live BGP updates'
+      : 'Unreachable';
+    html = `
+      <div class="detail-head">
+        <div class="detail-head-main">
+          <span class="detail-type-tag">Collector</span>
+          <h3 class="detail-title">BGP Collector</h3>
+          <span class="pnode-pill is-${ctx.colTone}">
+            <span class="pnode-pill-dot" aria-hidden="true"></span>
+            <span>${escapeHtml(ctx.colPill)}</span>
+          </span>
+          <span class="detail-sub mono">${escapeHtml(col.url || 'http://127.0.0.1:50051')} · ${col.latency_ms || 0} ms</span>
+        </div>
+      </div>
+      <div class="detail-metrics-row">
+        <div class="detail-metric">
+          <span class="detail-metric-k">BGP Throughput</span>
+          <strong class="detail-metric-v mono">${escapeHtml(ctx.rateText)}</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">IPv4 Prefixes</span>
+          <strong class="detail-metric-v mono">${(col.ipv4_prefix_count || 0).toLocaleString()}</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">IPv6 Prefixes</span>
+          <strong class="detail-metric-v mono">${(col.ipv6_prefix_count || 0).toLocaleString()}</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">Tracked ASNs</span>
+          <strong class="detail-metric-v mono">${(col.asn_count || 0).toLocaleString()}</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">Max Lag</span>
+          <strong class="detail-metric-v mono">${col.max_lag_seconds || 0}s</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">Feed State</span>
+          <strong class="detail-metric-v">${escapeHtml(feedState)}</strong>
+        </div>
+      </div>
+      ${!col.reachable && col.last_error ? `<div class="service-error mono">${escapeHtml(col.last_error)}. Verify the collector service is running and reachable.</div>` : ''}
+    `;
+  } else if (selectedPipelineNode.type === 'viewer') {
+    const vKey = selectedPipelineNode.id;
+    previewOrientation = vKey === 'vertical' ? 'vertical' : 'horizontal';
+    const vs = ctx.viewerStates.get(vKey) || {
+      meta: variantMeta(vKey),
+      vSessions: [],
+      vStream: [],
+      vTabs: [],
+      vErr: '',
+      vFps: 0,
+      vHeapMb: 0,
+      tone: 'muted',
+      pill: 'IDLE',
+    };
+    const liveParams: Record<string, string> = collectorUrl ? { endpoint: collectorUrl } : {};
+    const demoParams: Record<string, string> = { demo: '1' };
+    if (vKey === 'vertical') {
+      liveParams.layout = 'vertical';
+      demoParams.layout = 'vertical';
+    } else if (vKey === 'clean') {
+      liveParams.clean = '1';
+      demoParams.clean = '1';
+    }
+    const liveHref = makeViewerUrl(liveParams);
+    const demoHref = makeViewerUrl(demoParams);
+    const workerTxt = br.streamer_connected
+      ? `Detached (PID ${br.streamer_pid || '?'})`
+      : br.capture_mode === 'Fake'
+        ? 'Fake (Test)'
+        : 'In-Process';
+
+    const chipsHtml = vs.vSessions.length
+      ? `<div class="viewer-sessions-list">${vs.vSessions
+          .map((s) => {
+            const isStream = !!s.is_stream || String(s.mode || '').startsWith('output:');
+            const label = s.label || (isStream ? 'Stream Output' : 'Browser Tab');
+            const mb = Math.round((s.heap_bytes || 0) / (1024 * 1024));
+            const roleTag = isStream ? 'STREAM' : 'TAB';
+            const warnCls = s.lagging ? ' is-warn' : '';
+            const lagTxt = s.lagging && s.lag_reason ? ` · ${escapeHtml(s.lag_reason)}` : '';
+            return `<span class="viewer-session-chip${isStream ? ' is-stream' : ' is-tab'}${warnCls}${s.last_error ? ' is-err' : ''}"><span class="viewer-session-dot"></span><span class="viewer-session-role">${roleTag}</span><span class="viewer-session-name">${escapeHtml(label)}</span><span>${Math.round(s.fps || 0)} fps · ${mb} MB${lagTxt}</span></span>`;
+          })
+          .join('')}</div>`
+      : '<div class="detail-sub mono">No active stream viewers or browser tabs connected for this view variant.</div>';
+
+    const renderHealthVal = vs.vErr
+      ? 'Error'
+      : vs.vLagReason
+        ? 'Lagging'
+        : vs.vSessions.length > 0
+          ? 'Keeping up'
+          : 'Idle';
+    const renderHealthCls = vs.vErr
+      ? 'is-err'
+      : vs.vLagReason
+        ? 'is-warn'
+        : vs.vSessions.length > 0
+          ? 'is-good'
+          : '';
+
+    html = `
+      <div class="detail-head">
+        <div class="detail-head-main">
+          <span class="detail-type-tag">Viewer Variant</span>
+          <h3 class="detail-title">${escapeHtml(vs.meta.title)}</h3>
+          <span class="pnode-pill is-${vs.tone}">
+            <span class="pnode-pill-dot" aria-hidden="true"></span>
+            <span>${escapeHtml(vs.pill)}</span>
+          </span>
+          <span class="detail-sub mono">${escapeHtml(vs.meta.short)}</span>
+        </div>
+        <div class="detail-actions">
+          <a href="${liveHref}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Open Live &nearr;</a>
+          <a href="${demoHref}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open Demo &nearr;</a>
+          <a href="/layout" data-route="/layout" class="btn btn-secondary btn-sm">Layout Controls</a>
+        </div>
+      </div>
+      <div class="detail-metrics-row">
+        <div class="detail-metric">
+          <span class="detail-metric-k">Render Health</span>
+          <strong class="detail-metric-v ${renderHealthCls}">${renderHealthVal}</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">Stream Viewers</span>
+          <strong class="detail-metric-v mono">${vs.vStream.length > 0 ? `${vs.vStream.length} active` : '0'}</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">Browser Tabs</span>
+          <strong class="detail-metric-v mono">${vs.vTabs.length > 0 ? `${vs.vTabs.length} open` : '0'}</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">Render FPS</span>
+          <strong class="detail-metric-v mono ${vs.vLagReason ? 'is-warn' : ''}">${Math.round(vs.vFps)} FPS</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">JS Heap</span>
+          <strong class="detail-metric-v mono">${vs.vHeapMb} MB</strong>
+        </div>
+        <div class="detail-metric">
+          <span class="detail-metric-k">Media Worker</span>
+          <strong class="detail-metric-v mono">${escapeHtml(workerTxt)}</strong>
+        </div>
+      </div>
+      ${vs.vLagReason ? `<div class="output-warn mono">Rendering not keeping up: ${escapeHtml(vs.vLagReason)}.</div>` : ''}
+      ${chipsHtml}
+      ${vs.vErr ? `<div class="service-error mono">${escapeHtml(vs.vErr)}</div>` : ''}
+    `;
+  } else if (selectedPipelineNode.type === 'broadcast') {
+    const o = outputs.find((item) => item.id === selectedPipelineNode.id);
+    if (o) {
+      currentBroadcastId = o.id;
+      const stateKey = String(o.state || 'Stopped').toLowerCase();
+      const isRunning = stateKey === 'running';
+      const isActive = isRunning || stateKey === 'starting' || stateKey === 'reconnecting';
+      const isLagging = isRunning && !!o.lagging;
+      const isNominal = isRunning && !isLagging && !o.last_error;
+      const speedNum = Number(o.speed || 0);
+      const targetFps = o.target_fps || o.fps || 30;
+      const tone =
+        isRunning && o.in_standby_slate && !o.last_error
+          ? 'warn'
+          : stateKey === 'error'
+            ? 'err'
+            : isLagging
+              ? 'warn'
+              : isNominal
+                ? 'ok'
+                : stateKey === 'starting' || stateKey === 'reconnecting'
+                  ? 'warn'
+                  : 'muted';
+      const pill =
+        isRunning && o.in_standby_slate && !o.last_error
+          ? 'STAND BY SLATE'
+          : isLagging
+            ? speedNum > 0 && speedNum < 0.94
+              ? `BEHIND ${speedNum.toFixed(2)}x`
+              : 'LAGGING'
+            : isNominal
+              ? 'NOMINAL'
+              : stateKey.toUpperCase();
+      const speedText = isRunning
+        ? speedNum > 0
+          ? `${speedNum.toFixed(2)}x`
+          : 'Warming up'
+        : 'Idle';
+      const speedCls = !isRunning || speedNum <= 0
+        ? ''
+        : speedNum < 0.85
+          ? 'is-err'
+          : speedNum < 0.94
+            ? 'is-warn'
+            : 'is-good';
+      const fpsBelow = isRunning && o.fps > 0 && o.fps < targetFps * 0.85;
+      const videoSpecText = isRunning && o.fps !== targetFps
+        ? `${o.resolution.replace('x', '×')} · ${o.fps}/${targetFps}p`
+        : `${o.resolution.replace('x', '×')} · ${o.fps}p`;
+      const kindTag = String(o.kind || 'fake').toLowerCase();
+      const needsKey = kindTag === 'youtube' || kindTag === 'twitch';
+      const vis = String(o.visibility || 'public').toLowerCase();
+      const visCls = vis === 'unlisted' ? 'is-unlisted' : vis === 'private' ? 'is-private' : '';
+      const uptimeSec = isRunning && o.started_at ? Math.max(0, Math.floor(Date.now() / 1000) - o.started_at) : 0;
+      const destLabel = formatDestinationHost(o.target_summary, kindTag);
+      const rawDest = String(o.target_summary || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+      const oauthCanKey =
+        (kindTag === 'youtube' && (st.keys?.youtube_oauth_set || st.keys?.youtube_refresh_set)) ||
+        (kindTag === 'twitch' && (st.keys?.twitch_oauth_set || st.keys?.twitch_refresh_set));
+      const recentDrops = o.recent_dropped_frames ?? 0;
+      const totalDrops = o.dropped_frames || 0;
+      const dropsVal = isRunning
+        ? totalDrops > 0
+          ? `${recentDrops}/min · ${totalDrops} total`
+          : '0 drops/min'
+        : needsKey && !o.key_configured && !oauthCanKey
+          ? 'Key missing'
+          : needsKey && !o.key_configured && oauthCanKey
+            ? 'OAuth auto-key'
+            : 'Idle';
+      const dropsCls = isRunning
+        ? recentDrops > 15
+          ? 'is-warn'
+          : 'is-good'
+        : needsKey && !o.key_configured && !oauthCanKey
+          ? 'is-warn'
+          : '';
+
+      const watchUrl = (() => {
+        if (o.live_url) return o.live_url;
+        const keysInfo = st.keys || {};
+        if (kindTag === 'youtube') {
+          return keysInfo.youtube_channel_id
+            ? `https://www.youtube.com/channel/${encodeURIComponent(keysInfo.youtube_channel_id)}/live`
+            : 'https://studio.youtube.com/';
+        }
+        if (kindTag === 'twitch') {
+          return keysInfo.twitch_channel
+            ? `https://www.twitch.tv/${encodeURIComponent(keysInfo.twitch_channel)}`
+            : 'https://dashboard.twitch.tv/';
+        }
+        return '';
+      })();
+      const watchLabel = kindTag === 'youtube'
+        ? (o.live_url || st.keys?.youtube_channel_id ? 'Watch Live &nearr;' : 'YouTube Studio &nearr;')
+        : (st.keys?.twitch_channel ? 'Watch Live &nearr;' : 'Twitch Dashboard &nearr;');
+
+      const hasDebugLogs = !!(o.last_command || (o.recent_logs && o.recent_logs.length));
+      if (stateKey === 'error' && hasDebugLogs && !expandedOutputLogIds.has(o.id)) {
+        expandedOutputLogIds.add(o.id);
+      }
+      const logOpen = expandedOutputLogIds.has(o.id);
+      showLogs = hasDebugLogs && logOpen;
+      logText = [
+        o.last_command ? `$ ${o.last_command}` : '',
+        o.last_exit_code != null ? `Exit code: ${o.last_exit_code}` : '',
+        ...(o.recent_logs || []),
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const iconPlay = '<svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+      const iconStop = '<svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+      const iconRefresh = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+      const iconKey = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+      const iconLogs = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+      const iconEdit = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+      const iconExternal = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
+      const iconEnd = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>';
+      const iconPlayer = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>';
+
+      const embedCandidate = resolveBroadcastEmbed(o, st.keys || {});
+      const embedOpen = !!embedCandidate && !collapsedEmbedOutputIds.has(o.id);
+      if (embedOpen && embedCandidate) {
+        embedSpec = {
+          id: o.id,
+          src: embedCandidate.src,
+          title: `${o.name} Live Player`,
+          label: embedCandidate.label,
+          vertical: embedCandidate.vertical,
+        };
+      }
+
+      const primaryControls = isActive
+        ? `
+          <button type="button" class="btn btn-secondary btn-sm" data-detail-act="restart" data-out-id="${escapeHtml(o.id)}" data-out-name="${escapeHtml(o.name)}" title="Restart encoder">${iconRefresh}<span>Restart</span></button>
+          <button type="button" class="btn btn-danger btn-sm" data-detail-act="stop" data-out-id="${escapeHtml(o.id)}" data-out-name="${escapeHtml(o.name)}" title="Stop encoder (keeps YouTube broadcast reusable)">${iconStop}<span>Stop</span></button>
+        `
+        : needsKey && !o.key_configured && !oauthCanKey
+          ? `<a href="/streams" data-route="/streams" class="btn btn-amber btn-sm">${iconKey}<span>Add Stream Key</span></a>`
+          : `<button type="button" class="btn btn-primary btn-sm" data-detail-act="start" data-out-id="${escapeHtml(o.id)}" data-out-name="${escapeHtml(o.name)}" title="Start stream">${iconPlay}<span>Start</span></button>`;
+
+      const endBroadcastBtn =
+        kindTag === 'youtube' && oauthCanKey
+          ? `<button type="button" class="btn btn-danger btn-sm" data-detail-act="end-broadcast" data-out-id="${escapeHtml(o.id)}" data-out-name="${escapeHtml(o.name)}" title="Stop encoder and permanently end the live YouTube broadcast so the next Start creates a new one">${iconEnd}<span>End Stream</span></button>`
+          : '';
+
+      const watchLabelClean = watchLabel.replace(/\s*&nearr;\s*$/, '');
+
+      const ytVisibilityUnenforced =
+        kindTag === 'youtube' &&
+        vis !== 'public' &&
+        !(st.keys?.youtube_oauth_set || st.keys?.youtube_refresh_set);
+
+      html = `
+        <div class="detail-head">
+          <div class="detail-head-main">
+            <span class="detail-type-tag">Broadcast</span>
+            ${renderPlatformBadge(kindTag)}
+            <h3 class="detail-title">${escapeHtml(o.name)}</h3>
+            ${needsKey ? `<span class="vis-pill ${visCls}">${escapeHtml(vis)}</span>` : ''}
+            ${needsKey && !o.key_configured && !oauthCanKey ? '<span class="output-key-warn">No Key</span>' : ''}
+            <span class="pnode-pill is-${tone}">
+              <span class="pnode-pill-dot" aria-hidden="true"></span>
+              <span>${escapeHtml(pill)}</span>
+            </span>
+            ${isRunning ? `<span class="output-uptime mono">Up ${fmtUptime(uptimeSec)}</span>` : ''}
+          </div>
+          <div class="detail-actions">
+            ${primaryControls}
+            ${endBroadcastBtn}
+            ${embedCandidate ? `<button type="button" class="btn btn-secondary btn-sm" data-toggle-detail-embed="${escapeHtml(o.id)}">${iconPlayer}<span>${embedOpen ? 'Hide Player' : 'Player'}</span></button>` : ''}
+            ${watchUrl ? `<a href="${watchUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">${iconExternal}<span>${watchLabelClean}</span></a>` : ''}
+            ${hasDebugLogs ? `<button type="button" class="btn btn-secondary btn-sm" data-toggle-detail-logs="${escapeHtml(o.id)}">${iconLogs}<span>${logOpen ? 'Hide Logs' : 'Logs'}</span></button>` : ''}
+            <a href="/streams" data-route="/streams" class="btn btn-secondary btn-sm">${iconEdit}<span>Edit</span></a>
+          </div>
+        </div>
+        <div class="detail-metrics-row">
+          ${needsKey ? `<div class="detail-metric">
+            <span class="detail-metric-k">Viewers</span>
+            <strong class="detail-metric-v mono ${isRunning && (o.viewer_count || 0) > 0 ? 'is-good' : ''}">${isRunning ? Number(o.viewer_count || 0).toLocaleString() : 'Offline'}</strong>
+          </div>` : ''}
+          <div class="detail-metric">
+            <span class="detail-metric-k">Video</span>
+            <strong class="detail-metric-v mono ${fpsBelow ? 'is-warn' : ''}">${escapeHtml(videoSpecText)}</strong>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric-k">Encode Speed</span>
+            <strong class="detail-metric-v mono ${speedCls}">${speedText}</strong>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric-k">Bitrate</span>
+            <strong class="detail-metric-v mono">${formatBitrateLabel(o.bitrate_kbps)}</strong>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric-k">Dropped Frames</span>
+            <strong class="detail-metric-v mono ${dropsCls}">${dropsVal}</strong>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric-k">View Variant</span>
+            <strong class="detail-metric-v">${escapeHtml(variantMeta(o.variant).title)}</strong>
+          </div>
+          <div class="detail-metric">
+            <span class="detail-metric-k">Destination</span>
+            <strong class="detail-metric-v mono" title="${escapeHtml(rawDest)}">${escapeHtml(destLabel || 'Configured target')}</strong>
+          </div>
+        </div>
+        ${ytVisibilityUnenforced ? `<div class="output-warn mono">Visibility (${escapeHtml(vis)}) cannot be enforced over RTMP without YouTube OAuth. <a href="/streams" data-route="/streams" data-stab="accounts" class="output-live-link">Connect YouTube OAuth &rarr;</a> or set default privacy in YouTube Studio.</div>` : ''}
+        ${isLagging ? `<div class="output-warn mono">Stream not keeping up: ${escapeHtml(o.lag_reason || `${o.recent_dropped_frames ?? 0} dropped frames in the last 60s`)}. Viewers may experience buffering.</div>` : ''}
+        ${o.last_error ? `<div class="output-err mono">${escapeHtml(o.last_error)}</div>` : ''}
+      `;
+    }
+  }
+
+  if (bodyEl._lastHtml !== html) {
+    bodyEl.innerHTML = html;
+    bodyEl._lastHtml = html;
+  }
+
+  // Live Stream Preview drawer: shown only when a Viewer node is selected in the pipeline graph
+  const previewWrap = $('node-detail-preview');
+  const slotH = $('live-preview-h-slot');
+  const slotV = $('live-preview-v-slot');
+  if (previewWrap) {
+    previewWrap.hidden = !previewOrientation;
+    if (slotH) slotH.hidden = previewOrientation !== 'horizontal';
+    if (slotV) slotV.hidden = previewOrientation !== 'vertical';
+  }
+
+  // Persistent embedded YouTube / Twitch player: stays mounted across 1s status polls
+  const embedEl: any = $('node-detail-embed');
+  if (embedEl) {
+    if (embedSpec) {
+      const embedKey = `${embedSpec.id}|${embedSpec.src}|${embedSpec.vertical ? 'v' : 'h'}`;
+      if (embedEl.hidden) {
+        embedEl.hidden = false;
+      }
+      if (embedEl._lastEmbedKey !== embedKey) {
+        embedEl._lastEmbedKey = embedKey;
+        embedEl.innerHTML = `
+          <div class="detail-embed-head">
+            <span class="detail-embed-label">${escapeHtml(embedSpec.label)}</span>
+          </div>
+          <div class="detail-embed-frame${embedSpec.vertical ? ' is-vertical' : ''}">
+            <iframe
+              src="${escapeHtml(embedSpec.src)}"
+              title="${escapeHtml(embedSpec.title)}"
+              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+              allowfullscreen
+              referrerpolicy="strict-origin-when-cross-origin"
+            ></iframe>
+          </div>
+        `;
+      }
+    } else {
+      if (!embedEl.hidden) {
+        embedEl.hidden = true;
+      }
+      if (embedEl._lastEmbedKey) {
+        embedEl._lastEmbedKey = '';
+        embedEl.innerHTML = '';
+      }
+    }
+  }
+
+  // Persistent log drawer: preserves scroll position and text selection across 1s polls
+  const switchedOutput = currentBroadcastId !== lastDetailOutputId;
+  lastDetailOutputId = currentBroadcastId;
+  const wasHidden = logsEl.hidden;
+  if (logsEl.hidden !== !showLogs) {
+    logsEl.hidden = !showLogs;
+  }
+  if (showLogs && (logsEl.textContent !== logText || switchedOutput)) {
+    const wasAtBottom =
+      wasHidden ||
+      switchedOutput ||
+      logsEl.scrollHeight - logsEl.scrollTop - logsEl.clientHeight <= 18;
+    const prevScrollTop = logsEl.scrollTop;
+    logsEl.textContent = logText;
+    logsEl.scrollTop = wasAtBottom ? logsEl.scrollHeight : prevScrollTop;
+  }
+}
+
+// --- Status Hydration ---
+function renderStatus(st) {
+  latestStatus = st;
+  $('conn-dot').className = 'status-dot';
+
+  const sys = st.system || {};
+  const hostLine = `${sys.hostname || 'host'} · ${sys.os || ''}`;
+  $('host-meta').textContent = hostLine;
+  if ($('sys-host-meta')) $('sys-host-meta').textContent = hostLine;
+
+  const cpuPct = Math.min(100, Math.max(0, sys.cpu_percent || 0));
+  if ($('sys-cpu')) $('sys-cpu').textContent = `${Math.round(cpuPct)}%`;
+  if ($('bar-cpu')) $('bar-cpu').style.width = `${cpuPct}%`;
+  if ($('sys-cpu-sub')) $('sys-cpu-sub').textContent = sys.os || 'Host CPU';
+  if ($('sys-uptime')) $('sys-uptime').textContent = fmtUptime(sys.uptime_seconds);
+
+  const memPct = sys.memory_total_bytes ? (sys.memory_used_bytes / sys.memory_total_bytes) * 100 : 0;
+  if ($('sys-mem-pct')) $('sys-mem-pct').textContent = `${Math.round(memPct)}%`;
+  if ($('sys-mem')) $('sys-mem').textContent = `${fmtBytesGb(sys.memory_used_bytes)} / ${fmtBytesGb(sys.memory_total_bytes)} GB`;
+  if ($('bar-mem')) $('bar-mem').style.width = `${Math.min(100, memPct)}%`;
+
+  const gpuPct = Math.min(100, Math.max(0, sys.gpu_percent || 0));
+  if ($('sys-gpu')) $('sys-gpu').textContent = `${Math.round(gpuPct)}%`;
+  if ($('bar-gpu')) $('bar-gpu').style.width = `${gpuPct}%`;
+  const tempStr = sys.gpu_temp_c > 0 ? ` · ${sys.gpu_temp_c.toFixed(0)}°C` : '';
+  const vramStr = sys.gpu_vram_total_bytes
+    ? ` · ${fmtBytesGb(sys.gpu_vram_used_bytes)}/${fmtBytesGb(sys.gpu_vram_total_bytes)}G`
+    : '';
+  if ($('sys-gpu-meta')) $('sys-gpu-meta').textContent = `${sys.gpu_name || 'GPU'}${tempStr}${vramStr}`;
+
+  const col = st.collector || {};
+  const br = st.browser || {};
+  const sessions = Array.isArray(br.sessions) ? br.sessions : [];
+  const streamSessions = sessions.filter((s) => !!s.is_stream || String(s.mode || '').startsWith('output:'));
+  const browserSessions = sessions.filter((s) => !(!!s.is_stream || String(s.mode || '').startsWith('output:')));
+  const streamCount = br.stream_viewer_count ?? streamSessions.length;
+  const browserCount = br.browser_viewer_count ?? browserSessions.length;
+  const heapMb = Math.round((br.viewer_heap_bytes || 0) / (1024 * 1024));
+  const fpsRounded = Math.round(br.viewer_fps || 0);
+
+  if ($('sys-heap-val')) $('sys-heap-val').textContent = `${heapMb} MB`;
+  if ($('sys-viewer-fps-sub')) {
+    $('sys-viewer-fps-sub').textContent = `${fpsRounded} FPS · ${streamCount} stream${streamCount === 1 ? '' : 's'} · ${browserCount} tab${browserCount === 1 ? '' : 's'}`;
+  }
+  if ($('sys-worker-val')) {
+    $('sys-worker-val').textContent = br.streamer_connected
+      ? `PID ${br.streamer_pid || '?'}`
+      : br.capture_mode === 'Fake'
+        ? 'Fake'
+        : 'In-Process';
+  }
+  if ($('sys-worker-sub')) {
+    $('sys-worker-sub').textContent = br.streamer_connected
+      ? br.streamer_outdated
+        ? 'Update available · click Restart'
+        : `Detached · ${br.capture_mode === 'Fake' ? 'Fake' : (br.capture_engine || 'auto')}`
+      : `Engine: ${br.capture_mode === 'Fake' ? 'Fake' : (br.capture_engine || 'auto')}`;
+  }
+  if ($('btn-restart-streamer')) {
+    $('btn-restart-streamer').hidden = !(br.streamer_connected && br.streamer_outdated);
+  }
+
+  const configuredOrigin = (st.public_origin || '').replace(/\/+$/, '');
+  const originUrl = configuredOrigin || (window.location.origin && window.location.origin !== 'null'
+    ? window.location.origin
+    : '');
+  const collectorUrl = resolveBrowserCollectorUrl(col.url, configuredOrigin);
+  const makeViewerUrl = (params) => {
+    const q = new URLSearchParams(params);
+    if (originUrl) q.set('coordinator', originUrl);
+    return `/viewer/?${q.toString()}`;
+  };
+  const liveNormalUrl = collectorUrl
+    ? makeViewerUrl({ endpoint: collectorUrl })
+    : '/viewer/';
+  const liveVerticalUrl = collectorUrl
+    ? makeViewerUrl({ endpoint: collectorUrl, layout: 'vertical' })
+    : '/viewer/?layout=vertical';
+  const demoNormalUrl = makeViewerUrl({ demo: '1' });
+  const demoVerticalUrl = makeViewerUrl({ demo: '1', layout: 'vertical' });
+
+  const setViewerLink = (id, href, display) => {
+    const a = $(id);
+    const lbl = $(`${id}-url`);
+    if (a) a.href = href;
+    if (lbl) lbl.textContent = display;
+  };
+  setViewerLink('link-viewer-live-normal', liveNormalUrl, liveNormalUrl);
+  setViewerLink('link-viewer-live-vertical', liveVerticalUrl, liveVerticalUrl);
+  setViewerLink('link-viewer-demo-normal', demoNormalUrl, demoNormalUrl);
+  setViewerLink('link-viewer-demo-vertical', demoVerticalUrl, demoVerticalUrl);
+
+  if ($('browser-health-pill')) {
+    $('browser-health-pill').textContent = streamCount > 0
+      ? `Streams: ${streamCount} · ${fpsRounded} fps`
+      : browserCount > 0
+        ? `Tabs: ${browserCount} · Engine: ${br.capture_mode === 'Fake' ? 'Fake' : (br.capture_engine || 'auto')}`
+        : `Engine: ${br.capture_mode === 'Fake' ? 'Fake' : (br.capture_engine || 'auto')}`;
+  }
+
+  const view = st.view || {};
+  const slideMeta = SLIDES.find((s) => s.id === (view.active_slide || '')) || SLIDES[0];
+  const viewTitle = view.clean_mode
+    ? 'Clean Map'
+    : `${slideMeta.label}${view.auto_cycle ? '' : ' (Pinned)'}`;
+  const aud = st.audio || {};
+  const playlist = aud.playlist || [];
+  const cur = playlist[aud.current_index] || null;
+  const nxt = playlist[aud.next_index] || null;
+  const outputs = st.outputs || [];
+  if ($('sys-broadcast-sub')) {
+    $('sys-broadcast-sub').textContent = cur ? `${viewTitle} · ${cur.title}` : viewTitle;
+  }
+
+  // 1. Dual Live Stream Previews (16:9 Horizontal + 9:16 Vertical at very top)
+  const previews = st.previews || { horizontal: st.preview || {}, vertical: {} };
+  const pvH = previews.horizontal || {};
+  const pvV = previews.vertical || {};
+  const nowSecPv = Math.floor(Date.now() / 1000);
+
+  const formatPreviewLabel = (src: string, age: number) => {
+    const s = String(src || '').toLowerCase();
+    const tag = s.includes('cdp') ? 'Live' : s.includes('browser') ? 'Snap' : 'Cap';
+    return `${tag} · ${age}s`;
+  };
+
+  const pvHImg = $('live-preview-h-img');
+  const pvHEmpty = $('live-preview-h-empty');
+  if (pvH.available && pvH.captured_at) {
+    if (pvH.captured_at !== lastPreviewCapturedAt) {
+      lastPreviewCapturedAt = pvH.captured_at;
+      pvHImg.src = `/api/preview.jpg?orientation=horizontal&t=${pvH.captured_at}`;
+    }
+    pvHImg.hidden = false;
+    pvHEmpty.hidden = true;
+    const age = Math.max(0, nowSecPv - pvH.captured_at);
+    $('preview-h-meta').textContent = formatPreviewLabel(pvH.source, age);
+  } else {
+    pvHImg.hidden = true;
+    pvHEmpty.hidden = false;
+    $('preview-h-meta').textContent = pvH.last_error ? 'Unavailable' : 'Pending';
+    if (pvH.last_error) pvHEmpty.textContent = pvH.last_error;
+  }
+
+  const pvVImg = $('live-preview-v-img');
+  const pvVEmpty = $('live-preview-v-empty');
+  if (pvV.available && pvV.captured_at) {
+    if (pvV.captured_at !== lastPreviewVCapturedAt) {
+      lastPreviewVCapturedAt = pvV.captured_at;
+      pvVImg.src = `/api/preview.jpg?orientation=vertical&t=${pvV.captured_at}`;
+    }
+    pvVImg.hidden = false;
+    pvVEmpty.hidden = true;
+    const age = Math.max(0, nowSecPv - pvV.captured_at);
+    $('preview-v-meta').textContent = formatPreviewLabel(pvV.source, age);
+  } else {
+    pvVImg.hidden = true;
+    pvVEmpty.hidden = false;
+    $('preview-v-meta').textContent = pvV.last_error ? 'Unavailable' : 'Pending';
+    if (pvV.last_error) pvVEmpty.textContent = pvV.last_error;
+  }
+
+  const latestCap = Math.max(pvH.captured_at || 0, pvV.captured_at || 0);
+  $('preview-meta').textContent = latestCap
+    ? `Updated ${Math.max(0, nowSecPv - latestCap)}s ago`
+    : 'Waiting for capture...';
+
+  // 2 & 3. Horizontal Pipeline Graph + Selected Item Details Panel
+  renderPipelineAndDetails(st);
+  renderViewerCountPill(outputs);
+
+  // Configured Outputs Management List on /streams
+  renderConfiguredOutputsList(outputs);
+
+  // Layout Panel Buttons
+  const slideWrap = $('slide-buttons');
+  slideWrap.replaceChildren();
+  SLIDES.forEach((s) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `chip-btn${(view.active_slide || '') === s.id ? ' is-active' : ''}`;
+    b.textContent = s.label;
+    b.addEventListener('click', () =>
+      pushView({
+        ...view,
+        active_slide: s.id,
+        auto_cycle: s.id === '' ? true : false,
+      }),
+    );
+    slideWrap.appendChild(b);
+  });
+  $('btn-cycle-toggle').textContent = view.auto_cycle ? 'Pause Auto-Cycle' : 'Resume Auto-Cycle';
+  $('layout-cycle-pill').textContent = view.auto_cycle ? 'AUTO-CYCLE ON' : 'PAUSED';
+  $('layout-cycle-pill').className = `state-pill ${view.auto_cycle ? 'is-running' : 'is-starting'}`;
+  $('chk-track-overlay').checked = view.show_track_overlay !== false;
+  $('chk-clean-mode').checked = !!view.clean_mode;
+  $('chk-vertical-mode').checked = !!view.vertical_mode;
+  $('sel-lens').value = view.map_lens || 'auto';
+
+  updateOverlayTabChrome();
+  $('pip-badge').textContent = st.pip?.enabled ? 'ACTIVE' : 'OFF';
+  $('pip-badge').className = `state-pill ${st.pip?.enabled ? 'is-running' : 'is-stopped'}`;
+
+  // Music Page (livemap.kmcd.dev style)
+  $('audio-track-count').textContent = `${playlist.length} tracks`;
+  $('aud-toggle-icon').innerHTML = aud.playing
+    ? '<rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />'
+    : '<polygon points="7 5 20 12 7 19 7 5" />';
+  $('aud-shuffle').classList.toggle('is-active', !!aud.shuffle);
+  $('aud-shuffle').setAttribute('aria-pressed', String(!!aud.shuffle));
+  $('aud-title').textContent = cur ? cur.title : 'No tracks found in music/out/';
+  const [styleLabel, badgeCls] = STYLE_BADGE[cur?.style] || [cur?.style || 'Ready', 'is-house'];
+  $('aud-style-badge').textContent = styleLabel;
+  $('aud-style-badge').className = `track-badge ${badgeCls}`;
+  $('aud-meta').textContent = cur ? cur.genre : 'Add MP3s to music/out/';
+  $('aud-next-up').textContent = nxt && nxt.id !== cur?.id ? `Up next: ${nxt.title}` : '';
+  $('aud-cur-time').textContent = fmtTime(aud.position_sec);
+  $('aud-dur-time').textContent = cur ? fmtTime(cur.duration_sec) : '0:00';
+  const pct = cur?.duration_sec ? Math.min(100, (aud.position_sec / cur.duration_sec) * 100) : 0;
+  $('aud-progress-fill').style.width = `${pct}%`;
+
+  const volPct = Math.round((aud.volume ?? 0.85) * 100);
+  $('aud-vol').value = String(volPct);
+  $('aud-vol-lbl').textContent = `${volPct}%`;
+  $('aud-fade').value = String(aud.crossfade_ms ?? 3500);
+
+  const plEl = $('aud-playlist');
+  plEl.replaceChildren();
+  playlist.forEach((t, idx) => {
+    const isCur = idx === aud.current_index;
+    const isPlayingThis = isCur && aud.playing;
+    const [lbl, cls] = STYLE_BADGE[t.style] || [t.style || 'Track', 'is-house'];
+    const li = document.createElement('li');
+    li.className = `track-row${isCur ? ' is-current' : ''}`;
+    li.innerHTML = `
+      <span class="track-play-cell">
+        ${isPlayingThis
+          ? '<span class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>'
+          : String(idx + 1).padStart(2, '0')}
+      </span>
+      <div class="track-info">
+        <span class="track-name">${escapeHtml(t.title)}</span>
+        <span class="track-genre">${escapeHtml(t.genre)}</span>
+      </div>
+      <span class="track-badge ${cls}">${escapeHtml(lbl)}</span>
+      <span class="track-dur">${fmtTime(t.duration_sec)}</span>
+    `;
+    li.addEventListener('click', async () => {
+      if (isCur) {
+        await rpc.controlAudio({ action: 'toggle' });
+      } else {
+        await rpc.controlAudio({ action: 'select_track', track_id: t.id });
+      }
+      await refreshAll();
+    });
+    plEl.appendChild(li);
+  });
+
+  // Account OAuth status badges & /streams rail live counters
+  const k = st.keys || {};
+  const setOAuthBadge = (id, connected, hasRefresh) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = connected ? (hasRefresh ? 'CONNECTED · AUTO-REFRESH' : 'CONNECTED') : 'NOT CONNECTED';
+    el.classList.toggle('is-set', !!connected);
+  };
+  const setAppBadge = (id, configured) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = configured ? 'APP READY' : 'NOT CONFIGURED';
+    el.classList.toggle('is-set', !!configured);
+  };
+  setOAuthBadge('k-yto-state', k.youtube_oauth_set, k.youtube_refresh_set);
+  setOAuthBadge('k-two-state', k.twitch_oauth_set, k.twitch_refresh_set);
+  setAppBadge('yt-app-state', k.youtube_client_configured);
+  setAppBadge('tw-app-state', k.twitch_client_configured);
+
+  const ytConn = !!k.youtube_oauth_set;
+  if ($('btn-yt-oauth')) $('btn-yt-oauth').textContent = ytConn ? 'Reconnect Google' : 'Connect with Google';
+  if ($('btn-yt-discover')) $('btn-yt-discover').hidden = !ytConn;
+  if ($('btn-yt-disconnect')) $('btn-yt-disconnect').hidden = !ytConn;
+  if ($('yt-connected-bar')) {
+    $('yt-connected-bar').hidden = !ytConn;
+    $('yt-discovered-name').textContent = k.youtube_channel_title || (k.youtube_channel_id ? 'YouTube Channel' : 'Channel not discovered yet');
+    $('yt-discovered-id').textContent = k.youtube_channel_id ? k.youtube_channel_id : '';
+  }
+
+  const twConn = !!k.twitch_oauth_set;
+  if ($('btn-tw-oauth')) $('btn-tw-oauth').textContent = twConn ? 'Reconnect Twitch' : 'Connect with Twitch';
+  if ($('btn-tw-discover')) $('btn-tw-discover').hidden = !twConn;
+  if ($('btn-tw-disconnect')) $('btn-tw-disconnect').hidden = !twConn;
+  if ($('tw-connected-bar')) {
+    $('tw-connected-bar').hidden = !twConn;
+    $('tw-discovered-name').textContent = k.twitch_channel ? `twitch.tv/${k.twitch_channel}` : 'Channel not discovered yet';
+  }
+
+  const originBase = (st.public_origin || '').replace(/\/+$/, '') || (
+    window.location.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : 'http://127.0.0.1:50052'
+  );
+  if ($('yt-redirect-uri')) $('yt-redirect-uri').textContent = `${originBase}/api/oauth/youtube/callback`;
+  if ($('tw-redirect-uri')) $('tw-redirect-uri').textContent = `${originBase}/api/oauth/twitch/callback`;
+  if ($('net-origin-note')) {
+    $('net-origin-note').textContent = st.public_origin
+      ? `Active origin: ${st.public_origin}`
+      : `Auto-detected: ${originBase}`;
+  }
+  if ($('btn-net-clear')) {
+    $('btn-net-clear').hidden = !(st.public_hostname && st.public_hostname.trim());
+  }
+
+  const authReady = (k.youtube_oauth_set ? 1 : 0) + (k.twitch_oauth_set ? 1 : 0);
+  if ($('stab-input-pill')) {
+    const isFakeInput = String(br.capture_mode || '').toLowerCase() === 'fake' || String(br.capture_engine || '').toLowerCase() === 'fake';
+    $('stab-input-pill').textContent = isFakeInput ? 'FAKE' : 'LIVE';
+    $('stab-input-pill').classList.toggle('is-on', !isFakeInput);
+  }
+  if ($('stab-outputs-count')) $('stab-outputs-count').textContent = String(outputs.length);
+  if ($('stab-rules-count')) {
+    const rotOn = !!st.metadata?.title_rotation_enabled && (editableRotatingTitles.length > 0 || (st.metadata?.rotating_titles?.length ?? 0) > 0);
+    const rotCount = editableRotatingTitles.length || (st.metadata?.rotating_titles?.length ?? 0);
+    $('stab-rules-count').textContent = rotOn ? `${rotCount}` : 'OFF';
+    $('stab-rules-count').classList.toggle('is-on', rotOn);
+  }
+  if ($('stab-auth-count')) {
+    $('stab-auth-count').textContent = `${authReady}/2`;
+    $('stab-auth-count').classList.toggle('is-on', authReady === 2);
+  }
+  const sched = st.daily_schedule || {};
+  if ($('stab-recap-pill')) {
+    const pubOn = !!sched.publishing_enabled;
+    $('stab-recap-pill').textContent = pubOn ? 'ON' : 'OFF';
+    $('stab-recap-pill').classList.toggle('is-on', pubOn);
+  }
+
+  if (!formsHydrated) {
+    formsHydrated = true;
+    const ov = st.overlay || {};
+    overlayDrafts.normal = {
+      title: ov.title || '',
+      body: ov.body || '',
+      position: ov.position || 'above_deck',
+      accent_color: ov.accent_color || '#5fd4ff',
+      x_pct: Number.isFinite(ov.x_pct) ? ov.x_pct : 50,
+      y_pct: Number.isFinite(ov.y_pct) ? ov.y_pct : 75,
+      minutes: 0,
+    };
+    const vov = st.vertical_overlay || {};
+    overlayDrafts.vertical = {
+      title: vov.title || '',
+      body: vov.body || '',
+      position: vov.position || 'above_deck',
+      accent_color: vov.accent_color || '#5fd4ff',
+      x_pct: Number.isFinite(vov.x_pct) ? vov.x_pct : 50,
+      y_pct: Number.isFinite(vov.y_pct) ? vov.y_pct : 75,
+      minutes: 0,
+    };
+    loadOverlayDraftIntoForm(activeOverlayLayout);
+    updateOverlayTabChrome();
+
+    const pip = st.pip || {};
+    $('pip-enabled').checked = !!pip.enabled;
+    $('pip-url').value = pip.url || '';
+    $('pip-position').value = pip.position || 'top_right';
+    $('pip-w').value = pip.width || 960;
+    $('pip-h-in').value = pip.height || 540;
+    $('pip-x').value = pip.x ?? 2760;
+    $('pip-y').value = pip.y ?? 120;
+    $('pip-opacity').value = String(Math.round((pip.opacity ?? 1) * 100));
+    $('pip-op-lbl').textContent = `${Math.round((pip.opacity ?? 1) * 100)}%`;
+
+    const meta = st.metadata || {};
+    $('meta-yt-title').value = meta.youtube_title || '';
+    if ($('net-hostname')) $('net-hostname').value = st.public_hostname || '';
+
+    const brInit = st.browser || {};
+    if ($('cap-mode')) {
+      const m = String(brInit.capture_mode || 'Browser').toLowerCase();
+      $('cap-mode').value = m === 'fake' ? 'fake' : 'browser';
+    }
+    if ($('cap-engine')) {
+      const engMap = {
+        ChromeFfmpeg: 'chrome-ffmpeg',
+        GstreamerWpe: 'gstreamer-wpe',
+        MacosSckVt: 'macos-sck-vt',
+        Fake: 'fake',
+      };
+      $('cap-engine').value = engMap[brInit.capture_engine] || 'auto';
+    }
+    $('meta-yt-desc').value = meta.youtube_description || '';
+    $('meta-yt-tags').value = (meta.youtube_tags || []).join(', ');
+    $('meta-tw-title').value = meta.twitch_title || '';
+    $('meta-tw-cat').value = meta.twitch_category || '';
+    $('meta-tw-tags').value = (meta.twitch_tags || []).join(', ');
+    $('meta-autolike').checked = !!meta.auto_like_youtube;
+    if ($('rot-enabled')) $('rot-enabled').checked = !!meta.title_rotation_enabled;
+    if ($('rot-minutes')) $('rot-minutes').value = String(meta.title_rotation_minutes || 60);
+    editableRotatingTitles = Array.isArray(meta.rotating_titles) ? [...meta.rotating_titles] : [];
+    renderRotatingTitles();
+
+    if ($('k-tw-chan')) $('k-tw-chan').value = k.twitch_channel || '';
+    if ($('yt-oauth-setup') && !k.youtube_oauth_set && !k.youtube_client_configured) {
+      $('yt-oauth-setup').open = true;
+    }
+
+    $('sch-enabled').checked = !!sched.publishing_enabled;
+    $('sch-auto').checked = !!sched.auto_publish;
+    $('sch-hour').value = String(sched.publish_hour_utc ?? 23);
+    $('sch-yt').checked = sched.publish_youtube !== false;
+    $('sch-tw').checked = sched.publish_twitch !== false;
+    $('sch-webhook').value = sched.webhook_url || '';
+    syncPublishingEnabledUI();
+
+    const tlSched = st.timelapse_schedule || {};
+    if ($('tl-enabled')) {
+      $('tl-enabled').checked = !!tlSched.enabled;
+      $('tl-auto-upload').checked = !!tlSched.auto_upload;
+      $('tl-hour').value = String(tlSched.hour_utc ?? 0);
+      $('tl-hours').value = String(tlSched.hours || 24);
+      $('tl-dur').value = String(tlSched.duration_sec || 45);
+      $('tl-privacy').value = tlSched.privacy || 'unlisted';
+      syncTimelapseScheduleUI();
+    }
+  }
+
+  renderTimelapseStatus(st.timelapse_status);
+
+  syncVisualStage();
+}
+
+function recommendedBitrateKbps(kind: string, resolution: string, fps: number): number {
+  const k = String(kind || 'youtube').toLowerCase();
+  const is60 = Number(fps) >= 50;
+  const parts = String(resolution || '1920x1080').toLowerCase().split('x').map(Number);
+  const maxDim = Math.max(parts[0] || 1920, parts[1] || 1080);
+
+  if (k === 'twitch') {
+    return maxDim >= 1920 ? 6000 : 4500;
+  }
+  if (k === 'fake') {
+    return maxDim >= 3840 ? 12000 : 4000;
+  }
+  if (maxDim >= 3840) return is60 ? 35000 : 23500;
+  if (maxDim >= 2560) return is60 ? 14000 : 10000;
+  if (maxDim >= 1920) return is60 ? 9000 : 6000;
+  return is60 ? 5000 : 3500;
+}
+
+function defaultOutputNameFor(kind, variant, resolution) {
+  if (kind === 'youtube') {
+    if (variant === 'vertical' || resolution === '1080x1920') return 'YouTube Vertical';
+    if (resolution === '1920x1080') return 'YouTube 1080p';
+    return 'YouTube 4K';
+  }
+  if (kind === 'twitch') {
+    return variant === 'vertical' || resolution === '1080x1920' ? 'Twitch Vertical' : 'Twitch 1080p';
+  }
+  if (kind === 'file') return 'Local Recording';
+  return 'Test Stream';
+}
+
+function openAddOutputDrawer(preset?: any) {
+  editingOutputId = null;
+  outNameManuallyEdited = false;
+  const form = $('add-output-form');
+  form.hidden = false;
+  if ($('out-drawer-title')) $('out-drawer-title').textContent = 'New Stream Output';
+  if ($('out-submit-btn')) $('out-submit-btn').textContent = 'Create Output';
+  $('out-key').placeholder = 'Per-output stream key (never returned)';
+  $('out-key').value = '';
+  if (preset) {
+    $('out-kind').value = preset.kind;
+    $('out-variant').value = preset.variant;
+    syncNewOutputDefaults();
+    $('out-name').value = preset.name;
+    if (preset.resolution) $('out-res').value = preset.resolution;
+    if (preset.bitrate) $('out-bitrate').value = String(preset.bitrate);
+    if ($('out-fps')) $('out-fps').value = String(preset.fps || 30);
+    if (preset.kind === 'youtube' || preset.kind === 'twitch') {
+      $('out-key').focus();
+    } else {
+      $('out-target').focus();
+    }
+  } else {
+    $('out-kind').value = 'youtube';
+    $('out-variant').value = 'standard';
+    if ($('out-visibility')) $('out-visibility').value = 'public';
+    if ($('out-fps')) $('out-fps').value = '30';
+    syncNewOutputDefaults();
+    $('out-name').focus();
+  }
+}
+
+function openEditOutputDrawer(o) {
+  editingOutputId = o.id;
+  outNameManuallyEdited = true;
+  const cfg = (latestStatus?.configured_outputs || []).find((c) => c.id === o.id);
+  const form = $('add-output-form');
+  form.hidden = false;
+  if ($('out-drawer-title')) $('out-drawer-title').textContent = `Edit Output: ${o.name}`;
+  if ($('out-submit-btn')) $('out-submit-btn').textContent = 'Save Changes';
+  const kind = String(cfg?.kind || o.kind || 'youtube').toLowerCase();
+  const res = cfg?.resolution || o.resolution || '3840x2160';
+  const fpsVal = (cfg?.fps || o.target_fps || o.fps) >= 50 ? 60 : 30;
+  const cleanTarget = (cfg?.target_url || String(o.target_summary || '').replace(/\s*\([^)]*\)\s*$/, '')).trim();
+  $('out-kind').value = kind;
+  $('out-variant').value = String(cfg?.variant || o.variant || 'standard').toLowerCase();
+  syncOutputFormVisibility();
+  $('out-name').value = cfg?.name || o.name || '';
+  $('out-res').value = res;
+  if ($('out-fps')) $('out-fps').value = String(fpsVal);
+  $('out-bitrate').value = String(cfg?.bitrate_kbps || recommendedBitrateKbps(kind, res, fpsVal));
+  if ($('out-visibility')) $('out-visibility').value = String(cfg?.visibility || o.visibility || 'public').toLowerCase();
+  $('out-target').value = cleanTarget;
+  $('out-key').value = '';
+  $('out-key').placeholder = o.key_configured
+    ? 'Leave blank to keep existing stream key'
+    : 'Paste stream key (write-only)';
+  form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('out-name').focus();
+}
+
+function renderViewerCountPill(outputs: any[]) {
+  const pill = $('viewers-pill');
+  const totalEl = $('viewers-total');
+  const lblEl = $('viewers-lbl');
+  const liveEl = $('viewers-pop-live');
+  const listEl = $('viewers-pop-list');
+  if (!pill || !totalEl || !listEl) return;
+
+  const streamOutputs = (outputs || []).filter((o) => {
+    const k = String(o.kind || '').toLowerCase();
+    return k === 'youtube' || k === 'twitch';
+  });
+  const liveOutputs = streamOutputs.filter((o) => String(o.state || '').toLowerCase() === 'running');
+  const totalViewers = liveOutputs.reduce((acc, o) => acc + Number(o.viewer_count || 0), 0);
+
+  totalEl.textContent = totalViewers.toLocaleString();
+  if (lblEl) lblEl.textContent = totalViewers === 1 ? 'viewer' : 'viewers';
+  pill.classList.toggle('is-live', liveOutputs.length > 0);
+  if (liveEl) liveEl.textContent = `${liveOutputs.length}/${streamOutputs.length} live`;
+
+  listEl.replaceChildren();
+  if (!streamOutputs.length) {
+    const li = document.createElement('li');
+    li.className = 'viewers-pop-empty';
+    li.textContent = 'No YouTube or Twitch streams configured.';
+    listEl.appendChild(li);
+    return;
+  }
+
+  const sorted = [...streamOutputs].sort((a, b) => {
+    const aLive = String(a.state || '').toLowerCase() === 'running' ? 1 : 0;
+    const bLive = String(b.state || '').toLowerCase() === 'running' ? 1 : 0;
+    if (aLive !== bLive) return bLive - aLive;
+    return Number(b.viewer_count || 0) - Number(a.viewer_count || 0);
+  });
+
+  sorted.forEach((o) => {
+    const isLive = String(o.state || '').toLowerCase() === 'running';
+    const kind = String(o.kind || 'system').toLowerCase();
+    const pMeta = PLATFORM_META[kind];
+    const iconHtml = pMeta?.svg || '';
+    const count = isLive ? Number(o.viewer_count || 0) : 0;
+
+    const li = document.createElement('li');
+    li.className = 'viewers-pop-row';
+    li.innerHTML = `
+      <span class="viewers-pop-name${isLive ? '' : ' is-offline'}">
+        ${iconHtml}
+        <span>${escapeHtml(o.name)}</span>
+        <span class="viewers-pop-state${isLive ? ' is-live' : ''}">${isLive ? 'LIVE' : 'OFF'}</span>
+      </span>
+      <span class="viewers-pop-count mono${count === 0 ? ' is-zero' : ''}">${isLive ? count.toLocaleString() : '0'}</span>
+    `;
+    listEl.appendChild(li);
+  });
+
+  if (streamOutputs.length > 1) {
+    const tot = document.createElement('li');
+    tot.className = 'viewers-pop-row viewers-pop-total';
+    tot.innerHTML = `
+      <span>Total Watching</span>
+      <span class="mono">${totalViewers.toLocaleString()}</span>
+    `;
+    listEl.appendChild(tot);
+  }
+}
+
+function renderConfiguredOutputsList(outputs) {
+  const ul = $('configured-outputs-list');
+  if (!ul) return;
+  // Preserve open inline key editor so periodic status polling never closes it mid-edit
+  if (ul.contains(document.activeElement) || ul.querySelector('.inline-key-editor:not([hidden])')) {
+    return;
+  }
+  ul.replaceChildren();
+  if (!outputs.length) {
+    const li = document.createElement('li');
+    li.className = 'entity-empty';
+    li.innerHTML = `
+      <div class="entity-empty-title">No stream outputs configured yet</div>
+      <div class="entity-empty-sub">Add one or more destinations below. You can run multiple YouTube or Twitch outputs simultaneously with separate keys and layouts.</div>
+      <div class="preset-row">
+        <button type="button" class="btn btn-secondary btn-sm" data-preset="yt4k">+ YouTube 4K</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-preset="ytvert">+ YouTube Vertical (9:16)</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-preset="twitch">+ Twitch 1080p</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-preset="file">+ Local File</button>
+      </div>
+    `;
+    const presets = {
+      yt4k: { name: 'YouTube 4K Main', kind: 'youtube', variant: 'standard', resolution: '3840x2160', bitrate: 18000 },
+      ytvert: { name: 'YouTube Vertical', kind: 'youtube', variant: 'vertical', resolution: '1080x1920', bitrate: 6000 },
+      twitch: { name: 'Twitch 1080p', kind: 'twitch', variant: 'standard', resolution: '1920x1080', bitrate: 6000 },
+      file: { name: 'Local MP4 Capture', kind: 'file', variant: 'clean', resolution: '3840x2160', bitrate: 18000 },
+    };
+    li.querySelectorAll<HTMLElement>('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => openAddOutputDrawer(presets[btn.dataset.preset || '']));
+    });
+    ul.appendChild(li);
+    return;
+  }
+  outputs.forEach((o) => {
+    const kind = String(o.kind || 'fake').toLowerCase();
+    const needsKey = kind === 'youtube' || kind === 'twitch';
+    const keysInfo = latestStatus?.keys || {};
+    const oauthReady =
+      (kind === 'youtube' && (keysInfo.youtube_oauth_set || keysInfo.youtube_refresh_set)) ||
+      (kind === 'twitch' && (keysInfo.twitch_oauth_set || keysInfo.twitch_refresh_set));
+    const running = String(o.state || '').toLowerCase() === 'running';
+    const vis = String(o.visibility || 'public').toLowerCase();
+    const visCls = vis === 'unlisted' ? 'is-unlisted' : vis === 'private' ? 'is-private' : '';
+    const keyBadgeCls = o.key_configured || oauthReady ? 'is-set' : 'is-missing';
+    const keyBadgeLabel = o.key_configured
+      ? oauthReady ? 'OAUTH KEY' : 'KEY SET'
+      : oauthReady ? 'AUTO-KEY READY' : 'KEY MISSING';
+    const li = document.createElement('li');
+    li.className = 'entity-row';
+    const cleanTarget = String(o.target_summary || '').replace(/\s*\([^)]*\)\s*$/, '');
+    li.innerHTML = `
+      <div class="entity-row-main">
+        <div class="entity-info">
+          <div class="entity-title-line">
+            ${renderPlatformBadge(kind)}
+            <span class="entity-name">${escapeHtml(o.name)}</span>
+            <span class="entity-specs mono">${escapeHtml(o.resolution)} · ${escapeHtml(o.variant)}</span>
+            ${needsKey ? `<span class="vis-pill ${visCls}">${escapeHtml(vis)}</span>` : ''}
+            ${needsKey ? `<em class="key-badge ${keyBadgeCls}">${keyBadgeLabel}</em>` : ''}
+            ${running ? '<span class="state-pill is-running">NOMINAL</span>' : ''}
+          </div>
+          <div class="entity-sub mono">${escapeHtml(cleanTarget)}</div>
+        </div>
+        <div class="entity-actions">
+          ${needsKey ? `<select class="vis-select" data-vis-select aria-label="Stream visibility">
+            <option value="public" ${vis === 'public' ? 'selected' : ''}>Public</option>
+            <option value="unlisted" ${vis === 'unlisted' ? 'selected' : ''}>Unlisted</option>
+            <option value="private" ${vis === 'private' ? 'selected' : ''}>Private</option>
+          </select>` : ''}
+          ${oauthReady ? '<button type="button" class="btn btn-secondary btn-sm" data-provision-key title="Provision or refresh stream key via OAuth">Sync Key</button>' : ''}
+          <button type="button" class="btn btn-secondary btn-sm" data-edit-out>Edit</button>
+          <button type="button" class="btn btn-danger btn-sm" data-del-out>Remove</button>
+        </div>
+      </div>
+    `;
+    const provBtn = li.querySelector('[data-provision-key]') as any;
+    if (provBtn) {
+      provBtn.addEventListener('click', async () => {
+        provBtn.disabled = true;
+        provBtn.textContent = 'Syncing...';
+        try {
+          const res = await rpc.provisionOutputKey(o.id);
+          showToast(res.message || 'Synced stream key', res.ok === false ? 'error' : 'success');
+          await refreshAll();
+        } catch (e: any) {
+          showToast(`Error: ${e.message}`, 'error');
+          provBtn.disabled = false;
+          provBtn.textContent = 'Sync Key';
+        }
+      });
+    }
+    const visSel = li.querySelector('[data-vis-select]') as any;
+    if (visSel) {
+      visSel.addEventListener('change', async () => {
+        const res = await rpc.updateOutputVisibility(o.id, visSel.value);
+        showToast(res.message || `Visibility set to ${visSel.value}`);
+        await refreshAll();
+      });
+    }
+    li.querySelector('[data-edit-out]')?.addEventListener('click', () => {
+      openEditOutputDrawer(o);
+    });
+    li.querySelector('[data-del-out]')?.addEventListener('click', async () => {
+      await rpc.deleteOutput(o.id);
+      if (editingOutputId === o.id) {
+        editingOutputId = null;
+        $('add-output-form').hidden = true;
+      }
+      showToast(`Removed ${o.name}`);
+      await refreshAll();
+    });
+    ul.appendChild(li);
+  });
+}
+
+function setKeyBadge(id, isSet) {
+  const el = $(id);
+  el.textContent = isSet ? 'CONFIGURED' : 'NOT SET';
+  el.className = `key-badge${isSet ? ' is-set' : ''}`;
+}
+
+async function pushView(next) {
+  await rpc.controlView(next);
+  showToast('Viewer updated');
+  await refreshAll();
+}
+
+const CHAT_SEEN_IDS_KEY = 'livemap_chat_seen_ids';
+const CHAT_SEEN_TS_KEY = 'livemap_chat_seen_ts';
+const KNOWN_BOT_AUTHORS = new Set([
+  'livemap-bot',
+  'alert-feed',
+  'nightbot',
+  'streamelements',
+  'streamlabs',
+  'moobot',
+  'fossabot',
+  'wizebot',
+]);
+
+function isHumanChatMessage(m: any): boolean {
+  if (!m) return false;
+  const plat = String(m.platform || 'system').toLowerCase();
+  if (plat === 'system' || plat === 'bot') return false;
+  const badge = String(m.author_badge || '').trim().toUpperCase();
+  if (badge === 'BOT' || badge === 'CVE' || badge === 'OUTAGE' || badge === 'INFO') {
+    return false;
+  }
+  const author = String(m.author || '').trim().toLowerCase();
+  if (!author || KNOWN_BOT_AUTHORS.has(author)) return false;
+  return true;
+}
+
+function loadSeenChatState(): { ts: number; ids: Set<string> } {
+  let ts = 0;
+  const ids = new Set<string>();
+  try {
+    ts = Number(localStorage.getItem(CHAT_SEEN_TS_KEY) || '0') || 0;
+    const raw = JSON.parse(localStorage.getItem(CHAT_SEEN_IDS_KEY) || '[]');
+    if (Array.isArray(raw)) {
+      raw.forEach((id) => {
+        if (typeof id === 'string' && id) ids.add(id);
+      });
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ts, ids };
+}
+
+function markChatSeen() {
+  const prev = loadSeenChatState();
+  let maxTs = prev.ts;
+  const ids = new Set<string>(prev.ids);
+  for (const m of latestChat) {
+    if (!isHumanChatMessage(m)) continue;
+    const mts = Number(m.timestamp || 0);
+    if (mts > maxTs) maxTs = mts;
+    if (m.id) ids.add(String(m.id));
+  }
+  // Keep stored ID list bounded while keeping the high-water timestamp exact
+  const trimmedIds = Array.from(ids).slice(-250);
+  try {
+    localStorage.setItem(CHAT_SEEN_TS_KEY, String(maxTs));
+    localStorage.setItem(CHAT_SEEN_IDS_KEY, JSON.stringify(trimmedIds));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function updateChatNavBadge() {
+  const badge = $('nav-chat-badge');
+  if (!badge) return;
+  if (currentRoute === '/chat') {
+    markChatSeen();
+    badge.hidden = true;
+    badge.textContent = '0';
+    return;
+  }
+  const seen = loadSeenChatState();
+  let unread = 0;
+  for (const m of latestChat) {
+    if (!isHumanChatMessage(m)) continue;
+    const id = m.id ? String(m.id) : '';
+    const mts = Number(m.timestamp || 0);
+    if (id && seen.ids.has(id)) continue;
+    if (seen.ts > 0 && mts > 0 && mts < seen.ts) continue;
+    unread += 1;
+  }
+  badge.hidden = unread === 0;
+  badge.textContent = String(unread);
+}
+
+function renderChat() {
+  updateChatNavBadge();
+
+  const query = ($('chat-search')?.value || '').trim().toLowerCase();
+  const filtered = latestChat.filter((m) => {
+    const plat = (m.platform || 'system').toLowerCase();
+    if (chatPlatformFilter && plat !== chatPlatformFilter) return false;
+    if (query && !`${m.author} ${m.text}`.toLowerCase().includes(query)) return false;
+    return true;
+  });
+
+  const ul = $('chat-feed');
+  ul.replaceChildren();
+  if (!filtered.length) {
+    const li = document.createElement('li');
+    li.className = 'chat-empty';
+    li.innerHTML = `
+      <div class="mono">No matching chat messages yet.</div>
+      <a href="/streams" data-route="/streams" class="btn btn-secondary btn-sm">Configure Twitch Channel / YouTube OAuth</a>
+    `;
+    ul.appendChild(li);
+    return;
+  }
+
+  filtered.slice(-150).forEach((m) => {
+    const li = document.createElement('li');
+    li.className = 'chat-item';
+    const plat = (m.platform || 'system').toLowerCase();
+    const cls = plat === 'youtube' ? 'is-youtube' : plat === 'twitch' ? 'is-twitch' : 'is-system';
+    const time = new Date((m.timestamp || 0) * 1000).toISOString().slice(11, 19);
+    const role = m.author_badge ? ` [${m.author_badge}]` : '';
+    li.innerHTML = `
+      <span class="chat-time mono">${time}</span>
+      ${renderPlatformBadge(plat)}
+      <span><strong>${escapeHtml(m.author)}${escapeHtml(role)}:</strong> ${escapeHtml(m.text)}</span>
+    `;
+    ul.appendChild(li);
+  });
+  ul.scrollTop = ul.scrollHeight;
+}
+
+function formatEventDetails(raw) {
+  if (!raw || raw === '{}') return '';
+  let parsed;
+  try {
+    parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return String(raw);
+  }
+  if (!parsed || typeof parsed !== 'object') return '';
+  const parts = [];
+  if (parsed.command) parts.push(`$ ${parsed.command}`);
+  if (parsed.exit_code !== undefined && parsed.exit_code !== null) {
+    parts.push(`Exit code: ${parsed.exit_code}`);
+  }
+  if (parsed.last_error) parts.push(`Error: ${parsed.last_error}`);
+  if (Array.isArray(parsed.stderr_tail) && parsed.stderr_tail.length) {
+    parts.push('--- stderr ---');
+    parts.push(...parsed.stderr_tail);
+  }
+  if (parts.length) return parts.join('\n');
+  const keys = Object.keys(parsed);
+  if (!keys.length) return '';
+  return JSON.stringify(parsed, null, 2);
+}
+
+function renderEvents() {
+  const query = ($('log-search')?.value || '').trim().toLowerCase();
+  const tbody = $('event-log-body');
+  tbody.replaceChildren();
+  const filtered = latestEvents.filter((e) => {
+    if (
+      query &&
+      !`${e.level || ''} ${e.category} ${e.actor} ${e.message} ${e.details_json || ''}`
+        .toLowerCase()
+        .includes(query)
+    ) {
+      return false;
+    }
+    return true;
+  });
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="mono" style="color:var(--text-muted);text-align:center;padding:2rem">No log entries found.</td></tr>';
+    return;
+  }
+  filtered.slice(0, 120).forEach((e) => {
+    const tr = document.createElement('tr');
+    const time = new Date(e.timestamp * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    const level = String(e.level || 'info').toLowerCase();
+    const lvlCls = level === 'error' ? 'is-error' : level === 'warn' ? 'is-warn' : 'is-info';
+    const detailText = formatEventDetails(e.details_json);
+    const isOpen = expandedLogEventIds.has(e.id);
+    tr.innerHTML = `
+      <td class="mono" style="white-space:nowrap;color:var(--text-muted)">${time}</td>
+      <td><span class="level-badge ${lvlCls}">${escapeHtml(level)}</span></td>
+      <td class="mono">${escapeHtml(e.category)}</td>
+      <td class="mono" style="color:var(--cyan)">${escapeHtml(e.actor)}</td>
+      <td>
+        <div>${escapeHtml(e.message)}</div>
+        ${detailText ? `<details class="log-details" ${isOpen ? 'open' : ''}><summary>Inspect details</summary><pre class="log-stderr-box">${escapeHtml(detailText)}</pre></details>` : ''}
+      </td>
+    `;
+    const det = tr.querySelector<HTMLDetailsElement>('.log-details');
+    if (det) {
+      det.addEventListener('toggle', () => {
+        if (det.open) expandedLogEventIds.add(e.id);
+        else expandedLogEventIds.delete(e.id);
+      });
+    }
+    tbody.appendChild(tr);
+  });
+}
+
+async function refreshAll(statusOnly = false) {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  try {
+    if (statusOnly) {
+      const st = await rpc.getStatus();
+      renderStatus(st);
+    } else {
+      const [st, chat, events] = await Promise.all([
+        rpc.getStatus(),
+        rpc.getChatHistory(100),
+        rpc.getEventLog(150, logCategoryFilter),
+      ]);
+      latestChat = chat;
+      latestEvents = events;
+      renderStatus(st);
+      renderChat();
+      renderEvents();
+    }
+  } catch {
+    $('conn-dot').className = 'status-dot is-err';
+  } finally {
+    refreshInFlight = false;
+  }
+}
+
+// --- Event Wiring ---
+$('btn-capture-now').addEventListener('click', async () => {
+  showToast('Capturing 16:9 and 9:16 previews...');
+  const meta = await rpc.capturePreview();
+  const okH = meta?.horizontal?.available;
+  const okV = meta?.vertical?.available;
+  showToast(okH || okV ? 'Captured live previews' : (meta?.horizontal?.last_error || 'Capture failed'));
+  await refreshAll();
+});
+
+// /streams sub-navigation rail
+function setStreamsTab(tab: string) {
+  document.querySelectorAll<HTMLElement>('#streams-subnav .settings-nav-item').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.stab === tab);
+  });
+  document.querySelectorAll<HTMLElement>('#page-streams .settings-pane').forEach((pane) => {
+    pane.classList.toggle('is-active', pane.dataset.spane === tab);
+  });
+}
+
+document.querySelectorAll<HTMLElement>('#streams-subnav .settings-nav-item').forEach((btn) => {
+  btn.addEventListener('click', () => setStreamsTab(btn.dataset.stab || ''));
+});
+
+$('btn-toggle-add-output').addEventListener('click', () => {
+  const form = $('add-output-form');
+  if (form.hidden) {
+    openAddOutputDrawer();
+  } else {
+    form.hidden = true;
+  }
+});
+
+$('btn-cancel-add-output').addEventListener('click', () => {
+  editingOutputId = null;
+  $('add-output-form').hidden = true;
+});
+
+function syncOutputFormVisibility() {
+  const kind = $('out-kind').value;
+  const keyWrap = $('out-key-wrap');
+  const visWrap = $('out-visibility-wrap');
+  const targetGrid = $('out-target-grid');
+  const isRtmp = kind === 'youtube' || kind === 'twitch';
+  $('out-target-label').textContent = isRtmp ? 'RTMP Ingest URL' : kind === 'file' ? 'Output File Path' : 'Sink Target';
+  keyWrap.hidden = !isRtmp;
+  if (visWrap) visWrap.hidden = !isRtmp;
+  targetGrid.classList.toggle('is-single', !isRtmp);
+}
+
+function syncRecommendedBitrate() {
+  const kind = $('out-kind').value;
+  const res = $('out-res').value;
+  const fps = Number($('out-fps')?.value) || 30;
+  $('out-bitrate').value = String(recommendedBitrateKbps(kind, res, fps));
+}
+
+function syncNewOutputDefaults() {
+  const kind = $('out-kind').value;
+  const variant = $('out-variant').value;
+  const targetInput = $('out-target');
+  syncOutputFormVisibility();
+  if (kind === 'youtube') {
+    if (!editingOutputId || !targetInput.value.trim()) {
+      targetInput.value = 'rtmps://a.rtmps.youtube.com/live2';
+    }
+    $('out-res').value = variant === 'vertical' ? '1080x1920' : '3840x2160';
+  } else if (kind === 'twitch') {
+    if (!editingOutputId || !targetInput.value.trim()) {
+      targetInput.value = 'rtmp://live.twitch.tv/app';
+    }
+    $('out-res').value = variant === 'vertical' ? '1080x1920' : '1920x1080';
+  } else if (kind === 'file') {
+    if (!editingOutputId || !targetInput.value.trim()) {
+      targetInput.value = '/tmp/livemap_capture.mp4';
+    }
+    $('out-res').value = variant === 'vertical' ? '1080x1920' : '3840x2160';
+  } else {
+    if (!editingOutputId || !targetInput.value.trim()) {
+      targetInput.value = 'null';
+    }
+    $('out-res').value = variant === 'vertical' ? '1080x1920' : '1920x1080';
+  }
+  syncRecommendedBitrate();
+  if (!editingOutputId && !outNameManuallyEdited) {
+    $('out-name').value = defaultOutputNameFor(kind, variant, $('out-res').value);
+  }
+}
+
+$('out-name').addEventListener('input', () => {
+  outNameManuallyEdited = $('out-name').value.trim().length > 0;
+});
+
+$('out-kind').addEventListener('change', syncNewOutputDefaults);
+$('out-variant').addEventListener('change', () => {
+  if (editingOutputId) {
+    // When editing an existing output, keep name/URL but smart-adjust resolution and bitrate if switching to/from vertical
+    const v = $('out-variant').value;
+    if (v === 'vertical') {
+      $('out-res').value = '1080x1920';
+    } else if ($('out-res').value === '1080x1920') {
+      $('out-res').value = $('out-kind').value === 'twitch' ? '1920x1080' : '3840x2160';
+    }
+    syncRecommendedBitrate();
+  } else {
+    syncNewOutputDefaults();
+  }
+});
+$('out-res').addEventListener('change', () => {
+  syncRecommendedBitrate();
+  if (!editingOutputId && !outNameManuallyEdited) {
+    $('out-name').value = defaultOutputNameFor($('out-kind').value, $('out-variant').value, $('out-res').value);
+  }
+});
+$('out-fps')?.addEventListener('change', syncRecommendedBitrate);
+
+$('network-form')?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const val = ($('net-hostname')?.value || '').trim();
+  const res = await rpc.updateNetworkConfig(val);
+  showToast(
+    res.public_origin
+      ? `Public hostname saved (${res.public_origin})`
+      : 'Public hostname cleared (auto-detect enabled)',
+    'success',
+  );
+  await refreshAll();
+});
+
+$('btn-net-clear')?.addEventListener('click', async () => {
+  if ($('net-hostname')) $('net-hostname').value = '';
+  await rpc.updateNetworkConfig('');
+  showToast('Public hostname cleared (auto-detect enabled)');
+  await refreshAll();
+});
+
+$('capture-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const mode = $('cap-mode').value;
+  const engine = mode === 'fake' ? 'fake' : $('cap-engine').value;
+  await rpc.updateCaptureConfig(mode, engine);
+  showToast('Capture source saved (restart active streams to apply)');
+  await refreshAll();
+});
+
+$('cap-mode').addEventListener('change', () => {
+  if ($('cap-mode').value === 'browser' && $('cap-engine').value === 'fake') {
+    $('cap-engine').value = 'auto';
+  }
+});
+
+$('add-output-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const payload = {
+    name: $('out-name').value.trim(),
+    kind: $('out-kind').value,
+    variant: $('out-variant').value,
+    resolution: $('out-res').value,
+    fps: Number($('out-fps')?.value) || 30,
+    bitrate_kbps: Number($('out-bitrate').value) || 6000,
+    visibility: $('out-visibility')?.value || 'public',
+    target_url: $('out-target').value.trim(),
+    stream_key: $('out-key').value.trim() || undefined,
+  };
+  if (editingOutputId) {
+    const res = await rpc.updateOutput(editingOutputId, payload);
+    editingOutputId = null;
+    $('out-key').value = '';
+    $('add-output-form').hidden = true;
+    showToast(res.message || 'Stream output updated', 'success');
+  } else {
+    await rpc.createOutput(payload);
+    $('out-name').value = '';
+    $('out-key').value = '';
+    $('add-output-form').hidden = true;
+    showToast('Stream output added', 'success');
+  }
+  await refreshAll();
+});
+
+$('btn-switchover').addEventListener('click', async () => {
+  const res = await rpc.triggerBrowserSwitchover();
+  showToast(res.message || 'Switchover started');
+  await refreshAll();
+});
+
+$('btn-cycle-toggle').addEventListener('click', () => {
+  if (!latestStatus) return;
+  const v = latestStatus.view;
+  pushView({ ...v, auto_cycle: !v.auto_cycle, active_slide: !v.auto_cycle ? '' : v.active_slide });
+});
+
+['chk-track-overlay', 'chk-clean-mode', 'chk-vertical-mode', 'sel-lens'].forEach((id) => {
+  $(id).addEventListener('change', () => {
+    syncVisualStage();
+    if (!latestStatus) return;
+    pushView({
+      ...latestStatus.view,
+      show_track_overlay: $('chk-track-overlay').checked,
+      clean_mode: $('chk-clean-mode').checked,
+      vertical_mode: $('chk-vertical-mode').checked,
+      map_lens: $('sel-lens').value,
+    });
+  });
+});
+
+// Live stage preview updates while typing/dragging
+['ov-title', 'ov-body', 'ov-position', 'ov-color', 'ov-x-pct', 'ov-y-pct', 'pip-enabled', 'pip-url', 'pip-w', 'pip-h-in', 'pip-x', 'pip-y'].forEach((id) => {
+  $(id)?.addEventListener('input', syncVisualStage);
+});
+
+document.querySelectorAll<HTMLElement>('#ov-layout-tabs .ov-layout-tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    const layout = tab.dataset.ovLayout === 'vertical' ? 'vertical' : 'normal';
+    setActiveOverlayLayout(layout);
+  });
+});
+
+$('btn-ov-copy')?.addEventListener('click', () => {
+  saveCurrentOverlayDraft();
+  const src = overlayDrafts[activeOverlayLayout];
+  const destKey: 'normal' | 'vertical' = activeOverlayLayout === 'vertical' ? 'normal' : 'vertical';
+  overlayDrafts[destKey] = {
+    ...overlayDrafts[destKey],
+    title: src.title,
+    body: src.body,
+    accent_color: src.accent_color,
+    minutes: src.minutes,
+  };
+  setActiveOverlayLayout(destKey);
+  showToast(
+    destKey === 'vertical'
+      ? 'Copied to Vertical (9:16). Drag to position, then click Show on 9:16.'
+      : 'Copied to Normal (16:9). Drag to position, then click Show on 16:9.',
+    'info',
+  );
+});
+
+$('pip-opacity').addEventListener('input', () => {
+  $('pip-op-lbl').textContent = `${$('pip-opacity').value}%`;
+  syncVisualStage();
+});
+
+document.querySelectorAll<HTMLElement>('.pv-hotspot').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    $('ov-position').value = btn.dataset.ovPos;
+    syncVisualStage();
+  });
+});
+
+document.querySelectorAll<HTMLElement>('#ov-swatches .swatch').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    $('ov-color').value = btn.dataset.color;
+    syncVisualStage();
+  });
+});
+
+document.querySelectorAll<HTMLElement>('[data-pip-snap]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const corner = btn.dataset.pipSnap;
+    const vertical = $('chk-vertical-mode').checked;
+    const canvasW = vertical ? 1080 : 3840;
+    const canvasH = vertical ? 1920 : 2160;
+    const w = Number($('pip-w').value) || 960;
+    const h = Number($('pip-h-in').value) || 540;
+    const margin = 96;
+    const bottomClear = 360;
+    let x = margin;
+    let y = margin;
+    if (corner === 'top_right') { x = canvasW - w - margin; y = margin; }
+    else if (corner === 'bottom_left') { x = margin; y = canvasH - h - bottomClear; }
+    else if (corner === 'bottom_right') { x = canvasW - w - margin; y = canvasH - h - bottomClear; }
+    $('pip-position').value = corner;
+    $('pip-x').value = String(Math.max(0, x));
+    $('pip-y').value = String(Math.max(0, y));
+    $('pip-enabled').checked = true;
+    syncVisualStage();
+  });
+});
+
+$('overlay-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  saveCurrentOverlayDraft();
+  const mins = Number($('ov-minutes').value) || 0;
+  const targetLabel = activeOverlayLayout === 'vertical' ? '9:16 Vertical' : '16:9 Normal';
+  await rpc.setOverlay({
+    visible: true,
+    title: $('ov-title').value,
+    body: $('ov-body').value,
+    position: $('ov-position').value,
+    accent_color: $('ov-color').value,
+    expires_at: mins > 0 ? Math.floor(Date.now() / 1000) + mins * 60 : 0,
+    x_pct: Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0)),
+    y_pct: Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0)),
+    layout: activeOverlayLayout,
+  });
+  showToast(`Overlay pushed to ${targetLabel}`, 'success');
+  await refreshAll();
+});
+
+$('btn-ov-clear').addEventListener('click', async () => {
+  const targetLabel = activeOverlayLayout === 'vertical' ? '9:16 Vertical' : '16:9 Normal';
+  await rpc.setOverlay({
+    visible: false,
+    title: '',
+    body: '',
+    position: $('ov-position').value,
+    accent_color: $('ov-color').value,
+    expires_at: 0,
+    x_pct: Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0)),
+    y_pct: Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0)),
+    layout: activeOverlayLayout,
+  });
+  $('ov-title').value = '';
+  $('ov-body').value = '';
+  saveCurrentOverlayDraft();
+  showToast(`${targetLabel} overlay hidden`);
+  await refreshAll();
+});
+
+$('pip-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  await rpc.setPip({
+    enabled: $('pip-enabled').checked,
+    url: $('pip-url').value,
+    position: $('pip-position').value || 'custom',
+    width: Number($('pip-w').value) || 960,
+    height: Number($('pip-h-in').value) || 540,
+    x: Number($('pip-x').value) || 0,
+    y: Number($('pip-y').value) || 0,
+    opacity: (Number($('pip-opacity').value) || 100) / 100,
+  });
+  showToast('PiP layout applied');
+  await refreshAll();
+});
+
+// Audio deck wiring
+$('aud-prev').addEventListener('click', async () => { await rpc.controlAudio({ action: 'prev' }); await refreshAll(); });
+$('aud-toggle').addEventListener('click', async () => { await rpc.controlAudio({ action: 'toggle' }); await refreshAll(); });
+$('aud-next').addEventListener('click', async () => { await rpc.controlAudio({ action: 'next' }); await refreshAll(); });
+$('aud-shuffle').addEventListener('click', async () => { await rpc.controlAudio({ action: 'toggle_shuffle' }); await refreshAll(); });
+$('aud-mute').addEventListener('click', async () => {
+  const curVol = latestStatus?.audio?.volume ?? 0.85;
+  if (curVol > 0.01) {
+    savedVolumeBeforeMute = curVol;
+    await rpc.controlAudio({ action: 'set_volume', volume: 0 });
+  } else {
+    await rpc.controlAudio({ action: 'set_volume', volume: savedVolumeBeforeMute || 0.85 });
+  }
+  await refreshAll();
+});
+$('aud-vol').addEventListener('change', async (ev) => {
+  await rpc.controlAudio({ action: 'set_volume', volume: Number((ev.target as any).value) / 100 });
+  await refreshAll();
+});
+$('aud-fade').addEventListener('change', async (ev) => {
+  await rpc.controlAudio({ action: 'noop', crossfade_ms: Number((ev.target as any).value) });
+  showToast(`Crossfade set to ${(Number((ev.target as any).value) / 1000).toFixed(1)}s`);
+  await refreshAll();
+});
+
+function renderRotatingTitles() {
+  const ul = $('rot-titles-list');
+  if (!ul) return;
+  if ($('stab-rules-count')) {
+    const on = !!$('rot-enabled')?.checked && editableRotatingTitles.length > 0;
+    $('stab-rules-count').textContent = on ? String(editableRotatingTitles.length) : 'OFF';
+    $('stab-rules-count').classList.toggle('is-on', on);
+  }
+  ul.replaceChildren();
+  if (!editableRotatingTitles.length) {
+    const li = document.createElement('li');
+    li.className = 'entity-empty';
+    li.innerHTML = `
+      <div class="entity-empty-title">No rotating titles yet</div>
+      <div class="entity-empty-sub">Add 2 or more titles above to cycle through them automatically.</div>
+    `;
+    ul.appendChild(li);
+    return;
+  }
+  editableRotatingTitles.forEach((title, idx) => {
+    const li = document.createElement('li');
+    li.className = 'entity-row';
+    li.innerHTML = `
+      <div class="entity-row-main">
+        <div class="entity-info">
+          <div class="entity-title-line">
+            <span class="rot-index mono">#${idx + 1}</span>
+            <span class="entity-name">${escapeHtml(title)}</span>
+          </div>
+        </div>
+        <div class="entity-actions">
+          <button type="button" class="btn btn-danger btn-sm" data-del-rot="${idx}">Remove</button>
+        </div>
+      </div>
+    `;
+    li.querySelector('[data-del-rot]').addEventListener('click', () => {
+      editableRotatingTitles.splice(idx, 1);
+      renderRotatingTitles();
+      if ($('rules-dirty-note')) $('rules-dirty-note').textContent = 'Unsaved changes. Click Save Rotation.';
+    });
+    ul.appendChild(li);
+  });
+}
+
+function addRotatingTitleFromInput() {
+  const inp = $('rot-new-title');
+  const title = (inp?.value || '').trim();
+  if (!title) return showToast('Enter a title to add', 'warn');
+  editableRotatingTitles.push(title);
+  inp.value = '';
+  if ($('rot-enabled') && editableRotatingTitles.length >= 2) {
+    $('rot-enabled').checked = true;
+  }
+  renderRotatingTitles();
+  if ($('rules-dirty-note')) $('rules-dirty-note').textContent = 'Unsaved changes. Click Save Rotation.';
+}
+
+$('btn-add-rot-title').addEventListener('click', addRotatingTitleFromInput);
+$('rot-new-title').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    addRotatingTitleFromInput();
+  }
+});
+$('rot-enabled').addEventListener('change', () => {
+  renderRotatingTitles();
+  if ($('rules-dirty-note')) $('rules-dirty-note').textContent = 'Unsaved changes. Click Save Rotation.';
+});
+
+function syncPublishingEnabledUI() {
+  const enabled = $('sch-enabled').checked;
+  $('sch-controls').classList.toggle('is-disabled-block', !enabled);
+  $('btn-pub-digest').disabled = !enabled;
+  $('btn-pub-digest').title = enabled ? 'Publish daily recap now' : 'Enable daily recap publishing first';
+}
+
+$('sch-enabled').addEventListener('change', syncPublishingEnabledUI);
+
+function syncTimelapseScheduleUI() {
+  const enabled = !!$('tl-enabled')?.checked;
+  if ($('tl-sched-controls')) {
+    $('tl-sched-controls').classList.toggle('is-disabled-block', !enabled);
+  }
+}
+
+if ($('tl-enabled')) {
+  $('tl-enabled').addEventListener('change', syncTimelapseScheduleUI);
+}
+
+function renderTimelapseStatus(tl: any) {
+  const pill = $('tl-state-pill');
+  const box = $('tl-status-box');
+  if (!pill || !box) return;
+  const state = String(tl?.state || 'idle').toLowerCase();
+  const pct = Number(tl?.progress_pct || 0);
+  const busy = state === 'rendering' || state === 'uploading';
+  const fileName = String(tl?.last_file_name || '');
+  const sizeBytes = Number(tl?.last_file_size_bytes || 0);
+  const renderedAt = Number(tl?.last_rendered_at || 0);
+  const ytUrl = String(tl?.last_youtube_url || '');
+  const errMsg = String(tl?.last_error || '');
+  const statusMsg = String(tl?.status_message || '');
+
+  pill.className = 'key-badge';
+  if (state === 'ready') {
+    pill.classList.add('is-set');
+    pill.textContent = ytUrl ? 'UPLOADED' : 'READY';
+  } else if (busy) {
+    pill.classList.add('is-missing');
+    pill.textContent = `${state.toUpperCase()} ${pct}%`;
+  } else if (state === 'error') {
+    pill.classList.add('is-error');
+    pill.textContent = 'FAILED';
+  } else {
+    pill.textContent = 'IDLE';
+  }
+
+  if ($('btn-upload-dry')) $('btn-upload-dry').disabled = busy;
+  if ($('btn-upload-live')) $('btn-upload-live').disabled = busy;
+
+  const hasContent = busy || !!statusMsg || !!fileName || !!errMsg;
+  box.hidden = !hasContent;
+  if (!hasContent) return;
+
+  $('tl-status-msg').textContent = statusMsg || (fileName ? `Latest render: ${fileName}` : '');
+  $('tl-progress-pct').textContent = busy ? `${pct}%` : '';
+
+  const track = $('tl-progress-track');
+  const fill = $('tl-progress-fill');
+  track.hidden = !busy;
+  if (busy) {
+    fill.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+  }
+
+  const artRow = $('tl-artifact-row');
+  if (fileName && !busy) {
+    artRow.hidden = false;
+    const mb = sizeBytes > 0 ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB` : '';
+    const when = renderedAt > 0 ? new Date(renderedAt * 1000).toLocaleString() : '';
+    const dur = Number(tl?.last_duration_sec || 0);
+    const hrs = Number(tl?.last_hours || 24);
+    $('tl-artifact-meta').textContent = [fileName, mb, `${hrs}h / ${dur}s`, when].filter(Boolean).join(' · ');
+    const dlUrl = `/api/timelapse/${encodeURIComponent(fileName)}`;
+    $('tl-download-link').setAttribute('href', dlUrl);
+    $('tl-download-link').setAttribute('download', fileName);
+    $('tl-preview-link').setAttribute('href', `${dlUrl}?inline=1`);
+    const ytLink = $('tl-youtube-link');
+    if (ytUrl) {
+      ytLink.hidden = false;
+      ytLink.setAttribute('href', ytUrl);
+    } else {
+      ytLink.hidden = true;
+    }
+  } else {
+    artRow.hidden = true;
+  }
+
+  const errEl = $('tl-error-msg');
+  if (errMsg && !busy) {
+    errEl.hidden = false;
+    errEl.textContent = errMsg;
+  } else {
+    errEl.hidden = true;
+  }
+}
+
+// Metadata, Keys & Daily Publishing wiring
+async function saveMetadataAndRules() {
+  const splitTags = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
+  await rpc.updateMetadata({
+    youtube_title: $('meta-yt-title').value,
+    youtube_description: $('meta-yt-desc').value,
+    youtube_tags: splitTags($('meta-yt-tags').value),
+    twitch_title: $('meta-tw-title').value,
+    twitch_category: $('meta-tw-cat').value,
+    twitch_tags: splitTags($('meta-tw-tags').value),
+    auto_like_youtube: $('meta-autolike').checked,
+    title_rotation_enabled: !!$('rot-enabled')?.checked,
+    title_rotation_minutes: Math.max(5, Number($('rot-minutes')?.value) || 60),
+    rotating_titles: editableRotatingTitles,
+  });
+  if ($('rules-dirty-note')) $('rules-dirty-note').textContent = 'Saved and synced to connected platforms.';
+  showToast('Titles and rotation saved', 'success');
+  await refreshAll();
+}
+
+$('meta-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  await saveMetadataAndRules();
+});
+
+$('btn-save-rules').addEventListener('click', async () => {
+  await saveMetadataAndRules();
+});
+
+// OAuth Connect, App Setup, Auto-Discovery & Disconnect handlers
+document.querySelectorAll<HTMLElement>('[data-copy-target]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const target = $(btn.dataset.copyTarget || '');
+    if (!target || !target.textContent) return;
+    try {
+      await navigator.clipboard.writeText(target.textContent);
+      showToast('Copied redirect URI to clipboard', 'success');
+    } catch {
+      showToast('Copy failed; select and copy manually', 'warn');
+    }
+  });
+});
+
+$('btn-yt-oauth').addEventListener('click', () => {
+  if (!latestStatus?.keys?.youtube_client_configured) {
+    if ($('yt-oauth-setup')) $('yt-oauth-setup').open = true;
+    showToast('Enter your Google OAuth Client ID and Secret below first (or set YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET)', 'warn');
+    return;
+  }
+  window.location.href = '/api/oauth/youtube/start';
+});
+
+$('btn-yt-discover').addEventListener('click', async () => {
+  try {
+    const res = await rpc.discoverChannel('youtube');
+    showToast(res.message || 'Channel lookup finished', res.ok ? 'success' : 'error');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Error: ${e.message}`, 'error');
+  }
+});
+
+$('btn-yt-disconnect').addEventListener('click', async () => {
+  try {
+    await rpc.disconnectAccount('youtube');
+    showToast('Disconnected YouTube account', 'info');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Error: ${e.message}`, 'error');
+  }
+});
+
+$('yt-app-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const payload: Record<string, string> = {};
+  if ($('k-yt-cid').value.trim()) payload.youtube_client_id = $('k-yt-cid').value.trim();
+  if ($('k-yt-csec').value.trim()) payload.youtube_client_secret = $('k-yt-csec').value.trim();
+  if (!Object.keys(payload).length) {
+    showToast('Enter a Client ID or Client Secret to save', 'warn');
+    return;
+  }
+  await rpc.updateStreamKeys(payload);
+  $('k-yt-cid').value = '';
+  $('k-yt-csec').value = '';
+  if ($('yt-oauth-setup')) $('yt-oauth-setup').open = false;
+  showToast('Google OAuth app credentials saved. Click Connect with Google to authorize.', 'success');
+  await refreshAll();
+});
+
+$('yt-manual-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const tok = $('k-yto').value.trim();
+  if (!tok) {
+    showToast('Paste a YouTube OAuth token first', 'warn');
+    return;
+  }
+  const summary = await rpc.updateStreamKeys({ youtube_oauth_token: tok });
+  $('k-yto').value = '';
+  const chNote = summary.youtube_channel_title || summary.youtube_channel_id;
+  showToast(
+    chNote ? `YouTube token saved · discovered ${chNote}` : 'YouTube token saved (write-only)',
+    'success',
+  );
+  await refreshAll();
+});
+
+$('btn-tw-oauth').addEventListener('click', () => {
+  if (!latestStatus?.keys?.twitch_client_configured) {
+    if ($('tw-oauth-setup')) $('tw-oauth-setup').open = true;
+    showToast('Enter your Twitch Client ID and Client Secret below first (or set TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET)', 'warn');
+    return;
+  }
+  window.location.href = '/api/oauth/twitch/start';
+});
+
+$('btn-tw-discover').addEventListener('click', async () => {
+  try {
+    const res = await rpc.discoverChannel('twitch');
+    showToast(res.message || 'Channel lookup finished', res.ok ? 'success' : 'error');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Error: ${e.message}`, 'error');
+  }
+});
+
+$('btn-tw-disconnect').addEventListener('click', async () => {
+  try {
+    await rpc.disconnectAccount('twitch');
+    showToast('Disconnected Twitch account', 'info');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Error: ${e.message}`, 'error');
+  }
+});
+
+$('tw-app-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const payload: Record<string, string> = {};
+  if ($('k-tw-cid').value.trim()) payload.twitch_client_id = $('k-tw-cid').value.trim();
+  if ($('k-tw-csec').value.trim()) payload.twitch_client_secret = $('k-tw-csec').value.trim();
+  if (!Object.keys(payload).length) {
+    showToast('Enter a Twitch Client ID or Client Secret to save', 'warn');
+    return;
+  }
+  await rpc.updateStreamKeys(payload);
+  $('k-tw-cid').value = '';
+  $('k-tw-csec').value = '';
+  if ($('tw-oauth-setup')) $('tw-oauth-setup').open = false;
+  showToast('Twitch OAuth app credentials saved. Click Connect with Twitch to authorize.', 'success');
+  await refreshAll();
+});
+
+$('tw-manual-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const payload: Record<string, string> = {};
+  if ($('k-two').value.trim()) payload.twitch_oauth_token = $('k-two').value.trim();
+  if ($('k-tw-chan').value.trim()) payload.twitch_channel = $('k-tw-chan').value.trim();
+  if (!Object.keys(payload).length) {
+    showToast('Enter a Twitch token or channel name first', 'warn');
+    return;
+  }
+  const summary = await rpc.updateStreamKeys(payload);
+  $('k-two').value = '';
+  showToast(
+    summary.twitch_channel ? `Twitch credentials saved (${summary.twitch_channel})` : 'Twitch credentials saved',
+    'success',
+  );
+  await refreshAll();
+});
+
+function displayDigestResponse(res) {
+  const post = res.post || res;
+  lastDraftPost = post;
+  const outEl = $('digest-outcome');
+  if (post.worth_publishing === false) {
+    const reason = post.skip_reason || 'No noteworthy events met publishing criteria.';
+    $('digest-preview').textContent = `No post generated.\n\nReason: ${reason}`;
+    outEl.hidden = false;
+    outEl.textContent = `Blocked from auto-publishing: ${reason}`;
+    return;
+  }
+  $('digest-preview').textContent = post.youtube_post
+    ? `${post.youtube_post}\n\n---\nTWITCH:\n${post.twitch_post}`
+    : JSON.stringify(res, null, 2);
+  if (res.outcome) {
+    outEl.hidden = false;
+    outEl.textContent = `YouTube: ${res.outcome.youtube}\nTwitch: ${res.outcome.twitch}\nWebhook: ${res.outcome.webhook}`;
+  } else {
+    outEl.hidden = true;
+  }
+}
+
+$('btn-gen-digest').addEventListener('click', async () => {
+  const res = await rpc.generateDailyPost(true, false);
+  displayDigestResponse(res);
+  showToast('Draft recap generated');
+});
+
+$('btn-pub-digest').addEventListener('click', async () => {
+  const res = await rpc.generateDailyPost(false, true);
+  displayDigestResponse(res);
+  showToast(res.outcome?.published_any ? 'Daily recap published' : 'Publish attempted (check status banner)');
+  await refreshAll();
+});
+
+$('btn-copy-yt').addEventListener('click', async () => {
+  if (!lastDraftPost?.youtube_post) return showToast('Generate a draft first');
+  await navigator.clipboard.writeText(lastDraftPost.youtube_post);
+  showToast('Copied YouTube post');
+});
+
+$('btn-copy-tw').addEventListener('click', async () => {
+  if (!lastDraftPost?.twitch_post) return showToast('Generate a draft first');
+  await navigator.clipboard.writeText(lastDraftPost.twitch_post);
+  showToast('Copied Twitch post');
+});
+
+$('schedule-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  await rpc.updateDailySchedule({
+    publishing_enabled: $('sch-enabled').checked,
+    auto_publish: $('sch-auto').checked,
+    publish_hour_utc: Number($('sch-hour').value) || 23,
+    publish_youtube: $('sch-yt').checked,
+    publish_twitch: $('sch-tw').checked,
+    webhook_url: $('sch-webhook').value,
+  });
+  syncPublishingEnabledUI();
+  showToast('Daily publishing settings saved');
+  await refreshAll();
+});
+
+$('timelapse-schedule-form')?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  await rpc.updateTimelapseSchedule({
+    enabled: $('tl-enabled').checked,
+    hour_utc: Number($('tl-hour').value) || 0,
+    auto_upload: $('tl-auto-upload').checked,
+    privacy: $('tl-privacy').value || 'unlisted',
+    hours: Number($('tl-hours').value) || 24,
+    duration_sec: Number($('tl-dur').value) || 45,
+  });
+  syncTimelapseScheduleUI();
+  showToast('Timelapse schedule saved');
+  await refreshAll();
+});
+
+$('btn-upload-dry').addEventListener('click', async () => {
+  const hours = Number($('tl-hours')?.value) || 24;
+  const dur = Number($('tl-dur')?.value) || 45;
+  const res = await rpc.triggerDailyUpload(true, hours, dur, '');
+  showToast(res.message || 'Test MP4 render started', res.ok ? 'info' : 'error');
+  await refreshAll();
+});
+
+$('btn-upload-live').addEventListener('click', async () => {
+  const hours = Number($('tl-hours')?.value) || 24;
+  const dur = Number($('tl-dur')?.value) || 45;
+  const privacy = $('tl-privacy')?.value || 'unlisted';
+  const res = await rpc.triggerDailyUpload(false, hours, dur, privacy);
+  showToast(res.message || 'Heatmap video render & upload started', res.ok ? 'info' : 'error');
+  await refreshAll();
+});
+
+// Chat & Log filters
+document.querySelectorAll<HTMLElement>('#chat-filters .chip-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    chatPlatformFilter = btn.dataset.chatPlat || '';
+    document.querySelectorAll('#chat-filters .chip-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+    renderChat();
+  });
+});
+$('chat-search').addEventListener('input', renderChat);
+
+document.querySelectorAll<HTMLElement>('#log-filters .chip-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    logCategoryFilter = btn.dataset.logCat || '';
+    document.querySelectorAll('#log-filters .chip-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+    void refreshAll();
+  });
+});
+$('log-search').addEventListener('input', renderEvents);
+
+// Delegated actions inside Selected Node Details panel + SVG edge resize observer
+const detailPanel = $('node-detail-panel');
+if (detailPanel) {
+  detailPanel.addEventListener('click', async (ev) => {
+    const actBtn = ev.target.closest('button[data-detail-act]');
+    if (actBtn) {
+      const action = actBtn.dataset.detailAct;
+      const outId = actBtn.dataset.outId;
+      const outName = actBtn.dataset.outName || outId;
+      if (action === 'end-broadcast') {
+        const confirmed = window.confirm(
+          `End the live YouTube broadcast for "${outName}"?\n\nThis stops the encoder and marks the broadcast complete on YouTube. The next Start will create a fresh broadcast.`,
+        );
+        if (!confirmed) return;
+      }
+      const allBtns = detailPanel.querySelectorAll('button[data-detail-act]');
+      allBtns.forEach((b) => { b.disabled = true; });
+      try {
+        const res = await rpc.outputAction(outId, action);
+        showToast(res.message || `${action} ${outName}`, res.ok === false ? 'error' : 'success');
+        await refreshAll();
+      } catch (e: any) {
+        showToast(`Error: ${e.message}`, 'error');
+        allBtns.forEach((b: any) => { b.disabled = false; });
+      }
+      return;
+    }
+    const embedBtn = ev.target.closest('button[data-toggle-detail-embed]');
+    if (embedBtn) {
+      const outId = embedBtn.dataset.toggleDetailEmbed;
+      if (collapsedEmbedOutputIds.has(outId)) {
+        collapsedEmbedOutputIds.delete(outId);
+      } else {
+        collapsedEmbedOutputIds.add(outId);
+      }
+      if (latestStatus) {
+        renderPipelineAndDetails(latestStatus);
+      }
+      return;
+    }
+    const logBtn = ev.target.closest('button[data-toggle-detail-logs]');
+    if (logBtn) {
+      const outId = logBtn.dataset.toggleDetailLogs;
+      if (expandedOutputLogIds.has(outId)) {
+        expandedOutputLogIds.delete(outId);
+      } else {
+        expandedOutputLogIds.add(outId);
+      }
+      if (latestStatus) {
+        renderPipelineAndDetails(latestStatus);
+      }
+    }
+  });
+}
+
+const btnRestartStreamer = $('btn-restart-streamer');
+if (btnRestartStreamer) {
+  btnRestartStreamer.addEventListener('click', async () => {
+    btnRestartStreamer.disabled = true;
+    btnRestartStreamer.textContent = 'Restarting Streamer...';
+    try {
+      const res = await rpc.restartStreamer();
+      showToast(res.message || 'Restarted livemap-streamer', res.ok === false ? 'error' : 'success');
+      await refreshAll();
+    } catch (e: any) {
+      showToast(`Error: ${e.message}`, 'error');
+    } finally {
+      btnRestartStreamer.disabled = false;
+      btnRestartStreamer.textContent = 'Streamer Outdated · Restart';
+    }
+  });
+}
+
+const pipelineGraphEl = $('pipeline-graph');
+if (pipelineGraphEl && typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => requestAnimationFrame(drawPipelineEdges)).observe(pipelineGraphEl);
+}
+window.addEventListener('resize', () => requestAnimationFrame(drawPipelineEdges));
+
+// Boot (honor ?tab=... and ?oauth=... / ?oauth_err=... callback params)
+navigateTo(window.location.pathname, false);
+(() => {
+  const qs = new URLSearchParams(window.location.search);
+  const tab = qs.get('tab');
+  if (window.location.pathname === '/streams' && tab) {
+    setStreamsTab(tab);
+  }
+  const oauthOk = qs.get('oauth');
+  const oauthErr = qs.get('oauth_err');
+  const ch = qs.get('channel');
+  if (oauthOk === 'youtube_ok') {
+    showToast(ch ? `Connected YouTube: ${ch}` : 'Connected YouTube account via OAuth', 'success');
+  } else if (oauthOk === 'twitch_ok') {
+    showToast(ch ? `Connected Twitch: ${ch}` : 'Connected Twitch account via OAuth', 'success');
+  } else if (oauthErr) {
+    showToast(`OAuth error: ${oauthErr}`, 'error');
+  }
+  if (tab || oauthOk || oauthErr) {
+    window.history.replaceState({}, '', window.location.pathname);
+  }
+})();
+void refreshAll();
+// Refresh Status + Live Previews every 1s; refresh chat & logs every 3s
+window.setInterval(() => {
+  pollTick += 1;
+  if (currentRoute === '/') {
+    void refreshAll(pollTick % 3 !== 0);
+  } else if (pollTick % 3 === 0) {
+    void refreshAll(false);
+  }
+}, 1000);

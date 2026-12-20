@@ -1,120 +1,23 @@
 const REPO_BASE = 'https://github.com/sudorandom/livemap.kmcd.dev';
 const TRACK_SOURCE_BASE = `${REPO_BASE}/blob/main/music/tracks`;
 const AUDIO_BASE = '/audio';
+const CATALOG_URL = '/soundtracks.json';
 const VOLUME_STORAGE_KEY = 'livemap.soundtrack.volume';
 
-export const SOUNDTRACKS = [
-  {
-    slug: 'Submarine_Fiber_Pulse',
-    title: 'Submarine Fiber Pulse',
-    genre: 'Deep House / Electronica',
-    styleLabel: 'Deep House',
-    badgeClass: 'is-house',
-    bpm: 122,
-    key: 'Fm',
-    durationSec: 300,
-    sizeLabel: '6.9 MB',
-  },
-  {
-    slug: 'Midnight_Backbone_Suite',
-    title: 'Midnight Backbone Suite',
-    genre: 'Progressive Electronica / Ambient House',
-    styleLabel: 'Ambient House',
-    badgeClass: 'is-house',
-    bpm: 118,
-    key: 'Em',
-    durationSec: 632,
-    sizeLabel: '14 MB',
-  },
-  {
-    slug: 'Solar_Terminator_LoFi',
-    title: 'Solar Terminator Lo-Fi',
-    genre: 'Lo-Fi Synth',
-    styleLabel: 'Lo-Fi Synth',
-    badgeClass: 'is-lofi',
-    bpm: 86,
-    key: 'Cm',
-    durationSec: 304,
-    sizeLabel: '7.0 MB',
-  },
-  {
-    slug: 'Packet_Loss_at_3AM',
-    title: 'Packet Loss at 3AM',
-    genre: 'Ambient Lo-Fi / Downtempo',
-    styleLabel: 'Downtempo',
-    badgeClass: 'is-lofi',
-    bpm: 92,
-    key: 'Gm',
-    durationSec: 305,
-    sizeLabel: '7.0 MB',
-  },
-  {
-    slug: 'Convergence_Wave',
-    title: 'Convergence Wave',
-    genre: 'Progressive Acid House',
-    styleLabel: 'Acid House',
-    badgeClass: 'is-acid',
-    bpm: 124,
-    key: 'Am',
-    durationSec: 303,
-    sizeLabel: '7.0 MB',
-  },
-  {
-    slug: 'Autonomous_System_Zero',
-    title: 'Autonomous System Zero',
-    genre: 'Dark Synth / Electronic',
-    styleLabel: 'Tech Noir',
-    badgeClass: 'is-acid',
-    bpm: 112,
-    key: 'Dm',
-    durationSec: 302,
-    sizeLabel: '6.9 MB',
-  },
-  {
-    slug: 'Zero_Day_Intrusion',
-    title: 'Zero Day Intrusion',
-    genre: 'Dark Synth / Suspense',
-    styleLabel: 'Suspense',
-    badgeClass: 'is-suspense',
-    bpm: 118,
-    key: 'Cm',
-    durationSec: 303,
-    sizeLabel: '6.9 MB',
-  },
-  {
-    slug: 'Route_Hijack_Protocol',
-    title: 'Route Hijack Protocol',
-    genre: 'Dark Synth / Suspense',
-    styleLabel: 'Suspense',
-    badgeClass: 'is-suspense',
-    bpm: 108,
-    key: 'F#m',
-    durationSec: 295,
-    sizeLabel: '6.8 MB',
-  },
-  {
-    slug: 'Silent_Exfiltration',
-    title: 'Silent Exfiltration',
-    genre: 'Dark Synth / Suspense',
-    styleLabel: 'Suspense',
-    badgeClass: 'is-suspense',
-    bpm: 96,
-    key: 'Bm',
-    durationSec: 302,
-    sizeLabel: '6.9 MB',
-  },
-  {
-    slug: 'Blackout_Cascade_Suite',
-    title: 'Blackout Cascade Suite',
-    genre: 'Dark Synth / Suspense',
-    styleLabel: 'Suspense Suite',
-    badgeClass: 'is-suspense',
-    bpm: 114,
-    key: 'Dm',
-    durationSec: 553,
-    sizeLabel: '13 MB',
-  },
-];
+export let SOUNDTRACKS = [];
+
+async function loadSoundtracksCatalog() {
+  const resp = await fetch(CATALOG_URL, { headers: { Accept: 'application/json' } });
+  if (!resp.ok) {
+    throw new Error(`Failed to load soundtrack catalog (${resp.status})`);
+  }
+  const data = await resp.json();
+  const list = Array.isArray(data) ? data : data?.tracks;
+  if (!Array.isArray(list) || list.length === 0) {
+    throw new Error('Soundtrack catalog is empty');
+  }
+  return list;
+}
 
 function trackStreamUrl(track) {
   return `${AUDIO_BASE}/${track.slug}.mp3`;
@@ -200,10 +103,31 @@ function createSvgIcon(kind) {
   return svg;
 }
 
-export function initSoundtrackPlayer() {
+export async function initSoundtrackPlayer() {
   const sectionEl = document.getElementById('soundtracks');
   const tracklistEl = document.getElementById('tracklist');
   if (!sectionEl || !tracklistEl) return;
+
+  // Keep sticky deck offset aligned with actual topbar height
+  const topbar = document.querySelector('.topbar');
+  if (topbar) {
+    const syncTopbarHeight = () => {
+      document.documentElement.style.setProperty('--topbar-height', `${topbar.getBoundingClientRect().height}px`);
+    };
+    syncTopbarHeight();
+    window.addEventListener('resize', syncTopbarHeight, { passive: true });
+  }
+
+  try {
+    SOUNDTRACKS = await loadSoundtracksCatalog();
+  } catch {
+    const statusEl = document.getElementById('deck-status-msg');
+    if (statusEl) {
+      statusEl.textContent = 'Unable to load soundtrack catalog right now.';
+      statusEl.classList.add('is-error');
+    }
+    return;
+  }
 
   const ui = {
     playBtn: document.getElementById('audio-play'),
@@ -447,7 +371,7 @@ export function initSoundtrackPlayer() {
     ui.titleEl.textContent = track.title;
     ui.styleEl.textContent = track.styleLabel;
     ui.styleEl.className = `track-badge ${track.badgeClass}`;
-    ui.metaEl.textContent = `${track.bpm} BPM · ${track.key} · ${formatTime(track.durationSec)} · 192 kbps MP3 (${track.sizeLabel})`;
+    ui.metaEl.textContent = `${formatTime(track.durationSec)} · 192 kbps MP3 (${track.sizeLabel})`;
     ui.sourceLink.href = trackSourceUrl(track);
     ui.downloadLink.href = trackDownloadUrl(track);
     ui.downloadLink.setAttribute('download', `${track.slug}.mp3`);
@@ -513,7 +437,7 @@ export function initSoundtrackPlayer() {
 
       const tech = document.createElement('span');
       tech.className = 'track-tech';
-      tech.textContent = `${track.bpm} BPM · ${track.key}`;
+      tech.textContent = track.sizeLabel || '';
 
       const dur = document.createElement('span');
       dur.className = 'track-dur';

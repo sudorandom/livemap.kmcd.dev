@@ -346,15 +346,19 @@ function demoVulnerabilities(nowMs: number) {
       belowSeven: i === 52 ? Number(offset > 0) : 1 + (i * 7 % 13) % 3,
     })),
     vulnerabilities: [
-      'Example Edge Gateway Authentication Bypass',
-      'Example Mail Server Improper Access Control',
-      'Example Desktop Client Out-of-Bounds Read',
-      'Example Network Console Path Traversal',
-    ].map((name, i) => ({
-      name,
+      { name: 'Example Edge Gateway Authentication Bypass', vendorProject: 'EdgeCore', product: 'Gateway OS', score: 9.4 },
+      { name: 'Example Mail Server Improper Access Control', vendorProject: 'MailGrid', product: 'SMTP Relay', score: 7.5 },
+      { name: 'Example Desktop Client Out-of-Bounds Read', vendorProject: 'DeskSuite', product: 'Workspace', score: 9.8 },
+      { name: 'Example Network Console Path Traversal', vendorProject: 'NetOps', product: 'Console', score: 6.3 },
+      { name: 'Example VPN Concentrator Command Injection', vendorProject: 'TunnelGuard', product: 'SSL-VPN', score: 9.1 },
+      { name: 'Example Load Balancer Deserialization Flaw', vendorProject: 'CloudEdge', product: 'ADC', score: 8.4 },
+    ].map((item, i) => ({
+      name: item.name,
+      vendorProject: item.vendorProject,
+      product: item.product,
       cveId: `DEMO-000${i + 1}`,
-      cvssScore: [9.4, 7.5, 9.8, 6.3][i],
-      dateAdded: new Date(nowMs - (i < 2 ? 0 : 86_400_000)).toISOString().slice(0, 10),
+      cvssScore: item.score,
+      dateAdded: new Date(nowMs - (i < 3 ? 0 : 86_400_000)).toISOString().slice(0, 10),
     })),
   });
 }
@@ -682,11 +686,49 @@ export class DemoStreamRunner {
             })
           : [...prev.rateHistory, { total: totalRate, hunting: huntingRate }].slice(-75);
 
+      const seededMetricHistory =
+        prev.metricHistory.length > 0
+          ? prev.metricHistory
+          : Array.from({ length: 48 }, (_, i) => {
+              const frac = i / 47;
+              const ts = Math.floor(nowMs / 1000) - (47 - i) * 1800;
+              const wave = Math.sin(i * 0.35);
+              const v4 = Math.round(1_082_000 + frac * 4400 + wave * 600);
+              const v6 = Math.round(292_800 + frac * 5800 + Math.cos(i * 0.27) * 320);
+              const rpkiV4Valid = BigInt(Math.round(598_000 + frac * 10_400 + wave * 900));
+              const rpkiV4Invalid = BigInt(Math.round(4_650 - frac * 300 + Math.abs(wave) * 180));
+              const rpkiV4NotFound = BigInt(v4) - rpkiV4Valid - rpkiV4Invalid;
+              const rpkiV6Valid = BigInt(Math.round(181_500 + frac * 4_700 + wave * 400));
+              const rpkiV6Invalid = BigInt(Math.round(1_260 - frac * 70 + Math.abs(wave) * 45));
+              const rpkiV6NotFound = BigInt(v6) - rpkiV6Valid - rpkiV6Invalid;
+              return {
+                timestamp: ts,
+                ipv4Prefixes: v4,
+                ipv6Prefixes: v6,
+                rpkiValidIpv4: rpkiV4Valid,
+                rpkiInvalidIpv4: rpkiV4Invalid,
+                rpkiNotFoundIpv4: rpkiV4NotFound > 0n ? rpkiV4NotFound : 0n,
+                rpkiValidIpv6: rpkiV6Valid,
+                rpkiInvalidIpv6: rpkiV6Invalid,
+                rpkiNotFoundIpv6: rpkiV6NotFound > 0n ? rpkiV6NotFound : 0n,
+                globalVolatilityPct: Number((2.4 + Math.max(0, Math.sin(i * 0.31)) * 1.9 + (i % 7 === 0 ? 0.8 : 0)).toFixed(2)),
+                worstCountryCode: i % 12 < 6 ? 'SD' : 'YE',
+                worstCountryPct: Number((18.5 + Math.sin(i * 0.4) * 5.2).toFixed(1)),
+                bestCountryCode: i % 10 < 5 ? 'IS' : 'CH',
+                bestCountryPct: Number((0.18 + Math.abs(Math.cos(i * 0.3)) * 0.14).toFixed(2)),
+                mitigationPrefixes: Math.max(4, Math.round(11 + Math.sin(i * 0.42) * 6 + (i % 9 === 0 ? 5 : 0))),
+                mitigationAsns: Math.max(2, Math.round(4 + Math.sin(i * 0.42) * 2)),
+                flappingAsns: Math.max(2, Math.round(5 + Math.cos(i * 0.38) * 3)),
+                flappingCycles5m: Math.max(45, Math.round(190 + Math.sin(i * 0.33) * 85)),
+              };
+            });
+
       return {
         ...prev,
         connectionState: 'demo',
         messagesPerSecond: totalRate,
         rateHistory: seededHistory,
+        metricHistory: seededMetricHistory,
         sourceStats: [
           {
             source: 'RIS Live',

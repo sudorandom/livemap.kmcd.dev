@@ -22,12 +22,15 @@ jobs:
       - name: Setup mise
         uses: jdx/mise-action@v2
 
-      - name: Install, check, and build WebGL2 Viewer
+      - name: Install, check, and build WebGL2 Viewer & Dashboard
         shell: bash
         run: |
           just viewer-install
           just viewer-check
           just viewer-build
+          just dashboard-install
+          just dashboard-check
+          just dashboard-build
 
       - name: Package viewer zip
         shell: bash
@@ -41,10 +44,18 @@ jobs:
           path: viewer/dist
           if-no-files-found: error
 
+      - name: Upload dashboard artifact for platform bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-dist
+          path: dashboard/dist
+          if-no-files-found: error
+
       - name: Upload Viewer Release Asset
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             livemap_viewer.zip
 
@@ -64,10 +75,11 @@ jobs:
             rust_target: aarch64-unknown-linux-gnu
             arch_name: linux_arm64
             ext: ""
-          - os: macos-latest
-            rust_target: aarch64-apple-darwin
-            arch_name: darwin_arm64
-            ext: ""
+          # This takes too long and usually never gets a gha worker; disable for now
+          # - os: macos-latest
+          #   rust_target: aarch64-apple-darwin
+          #   arch_name: darwin_arm64
+          #   ext: ""
           - os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             arch_name: windows_amd64
@@ -101,13 +113,24 @@ jobs:
           name: viewer-dist
           path: build/viewer
 
+      - name: Download built Dashboard
+        uses: actions/download-artifact@v4
+        with:
+          name: dashboard-dist
+          path: build/dashboard
+
       - name: Build Rust Backend (livemap)
         shell: bash
         run: |
-          cargo build --release --target ${{ matrix.rust_target }} --bin bgp-collector --bin bgp-indexer
+          mkdir -p viewer/dist dashboard/dist
+          cp -r build/viewer/. viewer/dist/
+          cp -r build/dashboard/. dashboard/dist/
+          cargo build --release --target ${{ matrix.rust_target }} --bin bgp-collector --bin bgp-indexer --bin livemap-coordinator --bin livemap-streamer
           mkdir -p build
           cp target/${{ matrix.rust_target }}/release/bgp-collector${{ matrix.ext }} build/
           cp target/${{ matrix.rust_target }}/release/bgp-indexer${{ matrix.ext }} build/
+          cp target/${{ matrix.rust_target }}/release/livemap-coordinator${{ matrix.ext }} build/
+          cp target/${{ matrix.rust_target }}/release/livemap-streamer${{ matrix.ext }} build/
 
       - name: Download DB-IP Database
         shell: bash
@@ -134,7 +157,7 @@ jobs:
           fi
 
           cd build
-          INCLUDE_FILES="bgp-collector${{ matrix.ext }} bgp-indexer${{ matrix.ext }} dbip-city-lite.mmdb viewer"
+          INCLUDE_FILES="bgp-collector${{ matrix.ext }} bgp-indexer${{ matrix.ext }} livemap-coordinator${{ matrix.ext }} dbip-city-lite.mmdb viewer"
           if [ -f "README.md" ]; then INCLUDE_FILES="$INCLUDE_FILES README.md"; fi
 
           if [ "${{ runner.os }}" == "Windows" ]; then
@@ -147,5 +170,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             livemap_${{ matrix.arch_name }}.*

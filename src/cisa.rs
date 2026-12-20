@@ -27,13 +27,18 @@ struct Entry {
     name: String,
     #[serde(rename = "dateAdded")]
     date_added: String,
+    #[serde(rename = "vendorProject", default)]
+    vendor_project: String,
+    #[serde(default)]
+    product: String,
 }
 
-// Reapply the same calendar window on reads in case midnight passes between refreshes.
+// Reapply the same 7-day calendar window on reads in case midnight passes between refreshes.
+// CISA publishes KEV additions on US federal weekdays, so a 2-day window always goes blank on weekends.
 pub fn retain_recent(items: &mut Vec<KnownExploitedVulnerability>, today: NaiveDate) {
-    let yesterday = today.pred_opt().unwrap_or(today).to_string();
-    let today = today.to_string();
-    items.retain(|item| item.date_added == today || item.date_added == yesterday);
+    let cutoff = (today - Days::new(6)).to_string();
+    let today_s = today.to_string();
+    items.retain(|item| item.date_added >= cutoff && item.date_added <= today_s);
 }
 
 // Exclude the prior anniversary so the interval includes today exactly once.
@@ -59,6 +64,8 @@ fn parse_catalog(data: &[u8], today: NaiveDate) -> Result<Vec<KnownExploitedVuln
             cve_id: entry.cve_id,
             name: entry.name,
             date_added: entry.date_added,
+            vendor_project: entry.vendor_project,
+            product: entry.product,
             ..Default::default()
         });
     }
@@ -72,7 +79,7 @@ fn parse_catalog(data: &[u8], today: NaiveDate) -> Result<Vec<KnownExploitedVuln
     Ok(vulnerabilities)
 }
 
-// The viewer needs individual CVEs only for the two-day ranking. Send the rest as weekly counts.
+// The viewer needs individual CVEs only for the 7-day ranking. Send the rest as weekly counts.
 fn summarize(
     mut vulnerabilities: Vec<KnownExploitedVulnerability>,
     now: DateTime<Utc>,
@@ -268,8 +275,8 @@ mod tests {
     fn uses_calendar_days_and_expires_cached_entries_at_midnight() {
         let now = Utc.with_ymd_and_hms(2026, 1, 1, 23, 59, 59).unwrap();
         let data = br#"{"vulnerabilities":[
-            {"cveID":"CVE-A","vulnerabilityName":"Yesterday","dateAdded":"2025-12-31"},
-            {"cveID":"CVE-C","vulnerabilityName":"Older","dateAdded":"2025-12-30"},
+            {"cveID":"CVE-A","vulnerabilityName":"SixDaysAgo","dateAdded":"2025-12-26"},
+            {"cveID":"CVE-C","vulnerabilityName":"Older","dateAdded":"2025-12-25"},
             {"cveID":"CVE-B","vulnerabilityName":"Today","dateAdded":"2026-01-01"},
             {"cveID":"CVE-D","vulnerabilityName":"Future","dateAdded":"2026-01-02"},
             {"cveID":"CVE-B","vulnerabilityName":"Duplicate","dateAdded":"2025-12-31"}
@@ -280,11 +287,11 @@ mod tests {
         assert_eq!(result.weekly.len(), 53);
         let current = result.weekly.last().unwrap();
         assert_eq!(current.week_start, "2025-12-29");
-        assert_eq!(current.unscored, 3);
+        assert_eq!(current.unscored, 1);
         assert_eq!(result.updated_at, now.timestamp());
         assert_eq!(result.vulnerabilities.len(), 2);
         assert_eq!(result.vulnerabilities[0].name, "Today");
-        assert_eq!(result.vulnerabilities[1].name, "Yesterday");
+        assert_eq!(result.vulnerabilities[1].name, "SixDaysAgo");
         retain_recent(
             &mut result.vulnerabilities,
             now.date_naive().succ_opt().unwrap(),
@@ -335,7 +342,7 @@ mod tests {
         assert_eq!(result.weekly.len(), 54);
         assert_eq!(result.weekly[52].unscored, 2);
         assert_eq!(result.weekly[53].unscored, 1);
-        assert_eq!(result.vulnerabilities.len(), 2);
+        assert_eq!(result.vulnerabilities.len(), 3);
     }
 
     #[test]
