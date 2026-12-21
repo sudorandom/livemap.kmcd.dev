@@ -70,10 +70,19 @@ impl Default for StreamMetadataState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct OutputPlatformHealth {
+    pub status: String,
+    pub detail: String,
+}
+
 pub struct PlatformSync {
     db: CoordinatorDb,
     metadata: Arc<RwLock<StreamMetadataState>>,
     viewer_counts: Arc<RwLock<HashMap<String, u32>>>,
+    platform_health: Arc<RwLock<HashMap<String, OutputPlatformHealth>>>,
+    youtube_quota_blocked_until: Arc<RwLock<Option<std::time::Instant>>>,
+    last_quota_log_at: Arc<RwLock<Option<std::time::Instant>>>,
     collector_url: String,
     http: reqwest::Client,
 }
@@ -87,6 +96,9 @@ impl PlatformSync {
             db,
             metadata: Arc::new(RwLock::new(initial)),
             viewer_counts: Arc::new(RwLock::new(HashMap::new())),
+            platform_health: Arc::new(RwLock::new(HashMap::new())),
+            youtube_quota_blocked_until: Arc::new(RwLock::new(None)),
+            last_quota_log_at: Arc::new(RwLock::new(None)),
             collector_url,
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(12))
@@ -105,6 +117,50 @@ impl PlatformSync {
 
     pub fn get_viewer_counts(&self) -> HashMap<String, u32> {
         self.viewer_counts.read().clone()
+    }
+
+    pub fn get_platform_health(&self) -> HashMap<String, OutputPlatformHealth> {
+        self.platform_health.read().clone()
+    }
+
+    fn is_youtube_quota_error(code: u16, body: &str) -> bool {
+        code == 403 && (body.contains("quotaExceeded") || body.contains("dailyLimitExceeded"))
+    }
+
+    fn is_youtube_quota_blocked(&self) -> bool {
+        self.youtube_quota_blocked_until
+            .read()
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    fn record_youtube_quota_exceeded(&self, context: &str) {
+        let now = std::time::Instant::now();
+        *self.youtube_quota_blocked_until.write() =
+            Some(now + std::time::Duration::from_secs(1800));
+        let should_log = {
+            let mut last = self.last_quota_log_at.write();
+            if last.is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(900)) {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if should_log {
+            self.db.log_event(
+                "stream",
+                "error",
+                "youtube-api",
+                &format!(
+                    "YouTube Data API daily quota exceeded during {context} (resets at midnight Pacific). Visibility/title updates and API health checks are paused."
+                ),
+                &serde_json::json!({ "context": context, "reason": "quotaExceeded" }),
+            );
+        }
+    }
+
+    fn clear_youtube_quota_block(&self) {
+        *self.youtube_quota_blocked_until.write() = None;
     }
 
     pub fn get_metadata(&self) -> StreamMetadataState {
@@ -172,13 +228,59 @@ impl PlatformSync {
         // Initial short delay so startup finishes cleanly before first API poll
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+        let mut tick_count: u64 = 0;
         loop {
             ticker.tick().await;
-            self.poll_live_viewer_counts().await;
+            self.poll_live_viewer_counts(tick_count).await;
+            tick_count = tick_count.wrapping_add(1);
         }
     }
 
-    async fn poll_live_viewer_counts(&self) {
+    /// Zero-quota fallback check using the public YouTube watch page HTML.
+    /// Works even when YouTube Data API daily quota is exhausted.
+    async fn check_youtube_watch_page_health(
+        &self,
+        video_id: &str,
+    ) -> Option<OutputPlatformHealth> {
+        let resp = self
+            .http
+            .get(format!("https://www.youtube.com/watch?v={video_id}"))
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let html = resp.text().await.ok()?;
+        if html.contains("\"status\":\"LIVE_STREAM_OFFLINE\"")
+            || html.contains("\"isUpcoming\":true")
+        {
+            return Some(OutputPlatformHealth {
+                status: "preparing".to_string(),
+                detail: "YouTube reports Preparing Stream / Offline (no live video detected)"
+                    .to_string(),
+            });
+        }
+        if html.contains("\"isLive\":true") {
+            return Some(OutputPlatformHealth {
+                status: "live".to_string(),
+                detail: String::new(),
+            });
+        }
+        if html.contains("\"isLiveContent\":true") && html.contains("\"isLive\":false") {
+            return Some(OutputPlatformHealth {
+                status: "ended".to_string(),
+                detail: "YouTube broadcast is not live".to_string(),
+            });
+        }
+        None
+    }
+
+    async fn poll_live_viewer_counts(&self, tick_count: u64) {
         let outputs = self
             .db
             .get_setting_json::<Vec<crate::coordinator::pipeline::ConfiguredOutput>>(
@@ -187,25 +289,33 @@ impl PlatformSync {
             .unwrap_or_default();
         if outputs.is_empty() {
             self.viewer_counts.write().clear();
+            self.platform_health.write().clear();
             return;
         }
 
         let mut next_counts: HashMap<String, u32> = HashMap::new();
+        let mut next_health: HashMap<String, OutputPlatformHealth> = HashMap::new();
 
         // 1. YouTube: batch all active output broadcast IDs in one `videos?part=liveStreamingDetails` call (1 quota unit)
         let mut yt_id_to_outputs: HashMap<String, Vec<String>> = HashMap::new();
+        let mut yt_outputs_all: Vec<&crate::coordinator::pipeline::ConfiguredOutput> = Vec::new();
         for o in &outputs {
-            if o.kind == crate::coordinator::pipeline::OutputKind::Youtube
-                && let Some(bid) = self
+            if o.kind == crate::coordinator::pipeline::OutputKind::Youtube {
+                yt_outputs_all.push(o);
+                if let Some(bid) = self
                     .db
                     .get_setting_json::<String>(&format!("output_broadcast_id:{}", o.id))
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
-            {
-                yt_id_to_outputs.entry(bid).or_default().push(o.id.clone());
+                {
+                    yt_id_to_outputs.entry(bid).or_default().push(o.id.clone());
+                }
             }
         }
+
+        let mut yt_api_succeeded = false;
         if !yt_id_to_outputs.is_empty()
+            && !self.is_youtube_quota_blocked()
             && let Some(yt_token) =
                 crate::coordinator::oauth::get_valid_youtube_token(&self.db, &self.http).await
         {
@@ -221,33 +331,177 @@ impl PlatformSync {
                 .bearer_auth(&yt_token)
                 .send()
                 .await
-                && resp.status().is_success()
-                && let Ok(json) = resp.json::<Value>().await
-                && let Some(items) = json.get("items").and_then(|v| v.as_array())
             {
-                for item in items {
-                    let Some(vid) = item.get("id").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let lsd = item.get("liveStreamingDetails");
-                    let ended = lsd
-                        .and_then(|d| d.get("actualEndTime"))
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|s| !s.is_empty());
-                    if ended {
-                        continue;
-                    }
-                    let count = lsd
-                        .and_then(|d| d.get("concurrentViewers"))
-                        .and_then(|v| {
-                            v.as_u64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-                        })
-                        .unwrap_or(0) as u32;
-                    if let Some(out_ids) = yt_id_to_outputs.get(vid) {
-                        for oid in out_ids {
-                            next_counts.insert(oid.clone(), count);
+                let status = resp.status();
+                if status.is_success() {
+                    yt_api_succeeded = true;
+                    self.clear_youtube_quota_block();
+                    if let Ok(json) = resp.json::<Value>().await
+                        && let Some(items) = json.get("items").and_then(|v| v.as_array())
+                    {
+                        for item in items {
+                            let Some(vid) = item.get("id").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let lsd = item.get("liveStreamingDetails");
+                            let started = lsd
+                                .and_then(|d| d.get("actualStartTime"))
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| !s.is_empty());
+                            let ended = lsd
+                                .and_then(|d| d.get("actualEndTime"))
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| !s.is_empty());
+                            let health = if ended {
+                                OutputPlatformHealth {
+                                    status: "ended".to_string(),
+                                    detail: "YouTube broadcast has ended".to_string(),
+                                }
+                            } else if started {
+                                OutputPlatformHealth {
+                                    status: "live".to_string(),
+                                    detail: String::new(),
+                                }
+                            } else {
+                                OutputPlatformHealth {
+                                    status: "preparing".to_string(),
+                                    detail: "YouTube Studio is stuck in Preparing Stream (broadcast has not gone live)".to_string(),
+                                }
+                            };
+                            let count = if ended {
+                                0
+                            } else {
+                                lsd.and_then(|d| d.get("concurrentViewers"))
+                                    .and_then(|v| {
+                                        v.as_u64().or_else(|| {
+                                            v.as_str().and_then(|s| s.parse::<u64>().ok())
+                                        })
+                                    })
+                                    .unwrap_or(0) as u32
+                            };
+                            if let Some(out_ids) = yt_id_to_outputs.get(vid) {
+                                for oid in out_ids {
+                                    if !ended {
+                                        next_counts.insert(oid.clone(), count);
+                                    }
+                                    next_health.insert(oid.clone(), health.clone());
+                                }
+                            }
                         }
+                    }
+                } else {
+                    let body = resp.text().await.unwrap_or_default();
+                    if Self::is_youtube_quota_error(status.as_u16(), &body) {
+                        self.record_youtube_quota_exceeded("live status poll");
+                    }
+                }
+            }
+
+            // Every 60s (1 quota unit): also inspect YouTube Studio `liveStreams` ingest health
+            if yt_api_succeeded
+                && tick_count.is_multiple_of(2)
+                && !self.is_youtube_quota_blocked()
+                && let Ok(resp) = self
+                    .http
+                    .get("https://www.googleapis.com/youtube/v3/liveStreams?part=status,cdn&mine=true&maxResults=50")
+                    .bearer_auth(&yt_token)
+                    .send()
+                    .await
+            {
+                let code = resp.status().as_u16();
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<Value>().await
+                        && let Some(items) = json.get("items").and_then(|v| v.as_array())
+                    {
+                        for o in &yt_outputs_all {
+                            let key = self
+                                .db
+                                .get_secret_internal(&format!("output_key:{}", o.id))
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| {
+                                    self.db
+                                        .get_secret_internal("youtube_stream_key")
+                                        .filter(|s| !s.trim().is_empty())
+                                });
+                            let matched = items.iter().find(|it| {
+                                key.as_deref().is_some_and(|k| {
+                                    it.pointer("/cdn/ingestionInfo/streamName")
+                                        .and_then(|v| v.as_str())
+                                        == Some(k.trim())
+                                })
+                            });
+                            let stream_obj = matched.or_else(|| {
+                                if items.len() == 1 {
+                                    items.first()
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(st) = stream_obj {
+                                let stream_status = st
+                                    .pointer("/status/streamStatus")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let health_status = st
+                                    .pointer("/status/healthStatus/status")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let issue = st
+                                    .pointer("/status/healthStatus/configurationIssues/0/description")
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| {
+                                        st.pointer("/status/healthStatus/configurationIssues/0/reason")
+                                            .and_then(|v| v.as_str())
+                                    })
+                                    .unwrap_or("");
+                                if matches!(stream_status, "inactive" | "ready")
+                                    || health_status.eq_ignore_ascii_case("noData")
+                                {
+                                    next_health.insert(
+                                        o.id.clone(),
+                                        OutputPlatformHealth {
+                                            status: "no_data".to_string(),
+                                            detail: format!(
+                                                "YouTube Studio reports no ingest data (streamStatus={stream_status}, health={health_status})"
+                                            ),
+                                        },
+                                    );
+                                } else if stream_status == "error"
+                                    || health_status.eq_ignore_ascii_case("bad")
+                                {
+                                    let detail = if !issue.is_empty() {
+                                        format!("YouTube ingest error: {issue}")
+                                    } else {
+                                        format!(
+                                            "YouTube Studio reports bad ingest health (streamStatus={stream_status}, health={health_status})"
+                                        )
+                                    };
+                                    next_health.insert(
+                                        o.id.clone(),
+                                        OutputPlatformHealth {
+                                            status: "bad".to_string(),
+                                            detail,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let body = resp.text().await.unwrap_or_default();
+                    if Self::is_youtube_quota_error(code, &body) {
+                        self.record_youtube_quota_exceeded("liveStreams health poll");
+                    }
+                }
+            }
+        }
+
+        // Zero-quota fallback when Data API is quota-blocked or unavailable
+        if !yt_api_succeeded && !yt_id_to_outputs.is_empty() {
+            for (vid, out_ids) in &yt_id_to_outputs {
+                if let Some(health) = self.check_youtube_watch_page_health(vid).await {
+                    for oid in out_ids {
+                        next_health.insert(oid.clone(), health.clone());
                     }
                 }
             }
@@ -299,17 +553,32 @@ impl PlatformSync {
                 && resp.status().is_success()
                 && let Ok(json) = resp.json::<Value>().await
             {
-                let count = json
-                    .pointer("/data/0/viewer_count")
+                let live_entry = json.pointer("/data/0");
+                let count = live_entry
+                    .and_then(|e| e.get("viewer_count"))
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0) as u32;
+                let tw_health = if live_entry.is_some() {
+                    OutputPlatformHealth {
+                        status: "live".to_string(),
+                        detail: String::new(),
+                    }
+                } else {
+                    OutputPlatformHealth {
+                        status: "no_data".to_string(),
+                        detail: "Twitch Helix reports channel is offline (no live stream detected)"
+                            .to_string(),
+                    }
+                };
                 for oid in twitch_outputs {
-                    next_counts.insert(oid, count);
+                    next_counts.insert(oid.clone(), count);
+                    next_health.insert(oid, tw_health.clone());
                 }
             }
         }
 
         *self.viewer_counts.write() = next_counts;
+        *self.platform_health.write() = next_health;
     }
 
     async fn check_collector_states(&self) -> (bool, bool) {
@@ -1112,7 +1381,7 @@ impl PlatformSync {
         output_name: &str,
         stream_key: Option<&str>,
         retry_for_startup: bool,
-    ) {
+    ) -> Result<(), String> {
         let privacy = match visibility.trim().to_ascii_lowercase().as_str() {
             "unlisted" => "unlisted",
             "private" => "private",
@@ -1121,20 +1390,22 @@ impl PlatformSync {
         let Some(yt_token) =
             crate::coordinator::oauth::get_valid_youtube_token(&self.db, &self.http).await
         else {
+            let reason = format!(
+                "Cannot sync YouTube visibility ({privacy}) for '{output_name}': YouTube OAuth is not connected"
+            );
             self.db.log_event(
                 "stream",
                 "warn",
                 "youtube-api",
-                &format!(
-                    "Cannot sync YouTube visibility ({privacy}) for '{output_name}': YouTube OAuth is not connected"
-                ),
+                &reason,
                 &serde_json::json!({ "output": output_name, "visibility": privacy }),
             );
-            return;
+            return Err(reason);
         };
 
         let delays: &[u64] = if retry_for_startup { &[0, 8, 12] } else { &[0] };
         let mut last_reason = String::new();
+        let mut is_quota = false;
 
         for (attempt, &delay_secs) in delays.iter().enumerate() {
             if delay_secs > 0 {
@@ -1144,11 +1415,20 @@ impl PlatformSync {
                 .try_sync_youtube_visibility_once(&yt_token, privacy, output_name, stream_key)
                 .await
             {
-                Ok(true) => return,
+                Ok(true) => {
+                    self.clear_youtube_quota_block();
+                    return Ok(());
+                }
                 Ok(false) => {
                     last_reason = "No matching active or upcoming YouTube broadcast found".into();
                 }
                 Err(err) => {
+                    if err.contains("quotaExceeded") || err.contains("dailyLimitExceeded") {
+                        is_quota = true;
+                        self.record_youtube_quota_exceeded("visibility update");
+                        last_reason = "YouTube Data API daily quota exceeded (resets at midnight Pacific). Update visibility in YouTube Studio or wait for reset.".into();
+                        break;
+                    }
                     last_reason = err;
                     if attempt == delays.len() - 1 {
                         break;
@@ -1159,13 +1439,14 @@ impl PlatformSync {
 
         self.db.log_event(
             "stream",
-            "warn",
+            if is_quota { "error" } else { "warn" },
             "youtube-api",
             &format!(
-                "YouTube visibility sync ({privacy}) for '{output_name}' did not complete: {last_reason}"
+                "YouTube visibility sync ({privacy}) for '{output_name}' failed: {last_reason}"
             ),
-            &serde_json::json!({ "output": output_name, "visibility": privacy, "reason": last_reason }),
+            &serde_json::json!({ "output": output_name, "visibility": privacy, "reason": last_reason, "quota_exceeded": is_quota }),
         );
+        Err(last_reason)
     }
 
     async fn try_sync_youtube_visibility_once(

@@ -1039,6 +1039,7 @@ function renderPipelineAndDetails(st) {
         let tone = 'muted';
         let pill = stateKey.toUpperCase();
         let edgeTone = 'muted';
+        const platformIssue = outputPlatformIssue(o);
         if (isRunning && o.in_standby_slate && !o.last_error) {
           tone = 'warn';
           pill = 'STAND BY';
@@ -1046,6 +1047,10 @@ function renderPipelineAndDetails(st) {
         } else if (stateKey === 'error') {
           tone = 'err';
           pill = 'ERROR';
+          edgeTone = 'err';
+        } else if (platformIssue) {
+          tone = platformIssue.tone;
+          pill = platformIssue.pill;
           edgeTone = 'err';
         } else if (isLagging) {
           tone = 'warn';
@@ -1345,28 +1350,33 @@ function renderSelectedNodeDetails(st, ctx) {
       const isNominal = isRunning && !isLagging && !o.last_error;
       const speedNum = Number(o.speed || 0);
       const targetFps = o.target_fps || o.fps || 30;
+      const platformIssue = outputPlatformIssue(o);
       const tone =
         isRunning && o.in_standby_slate && !o.last_error
           ? 'warn'
           : stateKey === 'error'
             ? 'err'
-            : isLagging
-              ? 'warn'
-              : isNominal
-                ? 'ok'
-                : stateKey === 'starting' || stateKey === 'reconnecting'
-                  ? 'warn'
-                  : 'muted';
+            : platformIssue
+              ? platformIssue.tone
+              : isLagging
+                ? 'warn'
+                : isNominal
+                  ? 'ok'
+                  : stateKey === 'starting' || stateKey === 'reconnecting'
+                    ? 'warn'
+                    : 'muted';
       const pill =
-        isRunning && o.in_standby_slate && !o.last_error
-          ? 'STAND BY SLATE'
-          : isLagging
-            ? speedNum > 0 && speedNum < 0.94
-              ? `BEHIND ${speedNum.toFixed(2)}x`
-              : 'LAGGING'
-            : isNominal
-              ? 'NOMINAL'
-              : stateKey.toUpperCase();
+        platformIssue
+          ? platformIssue.pill
+          : isRunning && o.in_standby_slate && !o.last_error
+            ? 'STAND BY SLATE'
+            : isLagging
+              ? speedNum > 0 && speedNum < 0.94
+                ? `BEHIND ${speedNum.toFixed(2)}x`
+                : 'LAGGING'
+              : isNominal
+                ? 'NOMINAL'
+                : stateKey.toUpperCase();
       const speedText = isRunning
         ? speedNum > 0
           ? `${speedNum.toFixed(2)}x`
@@ -1544,6 +1554,7 @@ function renderSelectedNodeDetails(st, ctx) {
             <strong class="detail-row-v mono" title="${escapeHtml(rawDest)}">${escapeHtml(destLabel || 'Configured target')}</strong>
           </div>
         </div>
+        ${platformIssue ? `<div class="output-err mono">${escapeHtml(platformIssue.detail)}</div>` : ''}
         ${ytVisibilityUnenforced ? `<div class="output-warn mono">Visibility (${escapeHtml(vis)}) cannot be enforced over RTMP without YouTube OAuth. <a href="/destinations/accounts" data-route="/destinations/accounts" class="output-live-link">Connect YouTube OAuth &rarr;</a> or set default privacy in YouTube Studio.</div>` : ''}
         ${isLagging ? `<div class="output-warn mono">Stream not keeping up: ${escapeHtml(o.lag_reason || `${o.recent_dropped_frames ?? 0} dropped frames in the last 60s`)}. Viewers may experience buffering.</div>` : ''}
         ${o.last_error ? `<div class="output-err mono">${escapeHtml(o.last_error)}</div>` : ''}
@@ -2357,7 +2368,11 @@ function renderConfiguredOutputsList(outputs) {
             <span class="entity-specs mono">${escapeHtml(o.resolution)} · ${escapeHtml(o.variant)}</span>
             ${needsKey ? `<span class="vis-pill ${visCls}">${escapeHtml(vis)}</span>` : ''}
             ${needsKey ? `<em class="key-badge ${keyBadgeCls}">${keyBadgeLabel}</em>` : ''}
-            ${running ? '<span class="state-pill is-running">NOMINAL</span>' : ''}
+            ${(() => {
+              const pi = outputPlatformIssue(o);
+              if (pi) return `<span class="state-pill is-error">${escapeHtml(pi.pill)}</span>`;
+              return running ? '<span class="state-pill is-running">NOMINAL</span>' : '';
+            })()}
           </div>
           <div class="entity-sub mono">${escapeHtml(cleanTarget)}</div>
         </div>
@@ -2393,7 +2408,7 @@ function renderConfiguredOutputsList(outputs) {
     if (visSel) {
       visSel.addEventListener('change', async () => {
         const res = await rpc.updateOutputVisibility(o.id, visSel.value);
-        showToast(res.message || `Visibility set to ${visSel.value}`);
+        showToast(res.message || `Visibility set to ${visSel.value}`, res.ok === false ? 'error' : 'success');
         await refreshAll();
       });
     }
@@ -2499,6 +2514,40 @@ function markChatSeen() {
   }
 }
 
+function outputPlatformIssue(o: any): { pill: string; tone: 'err' | 'warn'; detail: string } | null {
+  if (String(o?.state || '').toLowerCase() !== 'running') return null;
+  const ps = String(o?.platform_status || '').toLowerCase();
+  if (ps === 'no_data') {
+    return {
+      pill: 'NO DATA',
+      tone: 'err',
+      detail: o.platform_health || 'Platform reports no ingest data from encoder',
+    };
+  }
+  if (ps === 'preparing') {
+    return {
+      pill: 'PREPARING',
+      tone: 'err',
+      detail: o.platform_health || 'Broadcast is stuck in Preparing Stream on platform',
+    };
+  }
+  if (ps === 'bad') {
+    return {
+      pill: 'INGEST ERR',
+      tone: 'err',
+      detail: o.platform_health || 'Platform reports bad ingest health',
+    };
+  }
+  if (ps === 'ended') {
+    return {
+      pill: 'ENDED',
+      tone: 'err',
+      detail: o.platform_health || 'Platform broadcast has ended',
+    };
+  }
+  return null;
+}
+
 let lastUnreadChatCount = 0;
 let coordinatorDisconnected = false;
 let lastFaviconKey = '';
@@ -2512,6 +2561,7 @@ function updateDynamicFavicon() {
   const hasOutputError = outputs.some((o) => {
     const st = String(o?.state || '').toUpperCase();
     if (st === 'ERROR' || st === 'RECONNECTING') return true;
+    if (outputPlatformIssue(o)) return true;
     const speed = Number(o?.encode_speed || 0);
     return st === 'RUNNING' && speed > 0 && speed < 0.92;
   });

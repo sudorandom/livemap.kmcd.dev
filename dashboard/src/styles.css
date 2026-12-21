@@ -372,6 +372,10 @@ a.meta-chip:hover {
   font-weight: 600;
 }
 
+.nav-badge[hidden] {
+  display: none;
+}
+
 .nav-badge {
   display: inline-flex;
   align-items: center;

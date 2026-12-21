@@ -233,6 +233,8 @@ function mapOutput(o: OutputStatus) {
     lag_reason: o.lagReason,
     live_url: o.liveUrl,
     viewer_count: o.viewerCount,
+    platform_status: o.platformStatus,
+    platform_health: o.platformHealth,
   };
 }
 

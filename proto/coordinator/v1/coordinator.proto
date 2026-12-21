@@ -117,6 +117,10 @@ message OutputStatus {
     string lag_reason = 24;
     string live_url = 25;
     uint32 viewer_count = 26;
+    // Live platform-side ingest/broadcast status: "live" | "preparing" | "no_data" | "bad" | "ended" | ""
+    string platform_status = 27;
+    // Human-readable platform health or ingest diagnostic (e.g. YouTube "Preparing Stream" / noData / quota warning).
+    string platform_health = 28;
 }
 
 message SystemStatus {

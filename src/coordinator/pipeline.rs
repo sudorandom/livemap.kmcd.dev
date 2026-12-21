@@ -165,6 +165,10 @@ pub struct OutputRuntimeStatus {
     pub live_url: String,
     #[serde(default)]
     pub viewer_count: u32,
+    #[serde(default)]
+    pub platform_status: String,
+    #[serde(default)]
+    pub platform_health: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1313,6 +1317,8 @@ impl StreamManager {
             lag_reason: String::new(),
             live_url: String::new(),
             viewer_count: 0,
+            platform_status: String::new(),
+            platform_health: String::new(),
         }
     }
 

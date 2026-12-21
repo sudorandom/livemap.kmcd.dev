@@ -280,16 +280,31 @@ impl CoordinatorState {
         let public_hostname = self.public_hostname.read().clone();
         let public_origin = normalize_public_origin(&public_hostname).unwrap_or_default();
         let viewer_counts = self.platform_sync.get_viewer_counts();
+        let platform_health = self.platform_sync.get_platform_health();
+        let now_unix = Utc::now().timestamp();
         let outputs = self
             .streams
             .list_outputs()
             .into_iter()
             .map(|mut o| {
-                o.viewer_count = if o.state == pipeline::RunState::Running {
-                    viewer_counts.get(&o.id).copied().unwrap_or(0)
+                if o.state == pipeline::RunState::Running {
+                    o.viewer_count = viewer_counts.get(&o.id).copied().unwrap_or(0);
+                    if let Some(h) = platform_health.get(&o.id) {
+                        let uptime_sec = now_unix.saturating_sub(o.started_at);
+                        // Allow a 45s ingest warm-up grace window before flagging "preparing" / "no_data".
+                        if matches!(h.status.as_str(), "preparing" | "no_data") && uptime_sec < 45 {
+                            o.platform_status = "starting".to_string();
+                            o.platform_health = String::new();
+                        } else {
+                            o.platform_status = h.status.clone();
+                            o.platform_health = h.detail.clone();
+                        }
+                    }
                 } else {
-                    0
-                };
+                    o.viewer_count = 0;
+                    o.platform_status.clear();
+                    o.platform_health.clear();
+                }
                 output_to_proto(o)
             })
             .collect();
@@ -476,13 +491,14 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                     let ps = self.state.platform_sync.clone();
                     let key = self.state.streams.resolve_output_stream_key(&id);
                     tokio::spawn(async move {
-                        ps.sync_youtube_visibility(
-                            &cfg.visibility,
-                            &cfg.name,
-                            key.as_deref(),
-                            true,
-                        )
-                        .await;
+                        let _ = ps
+                            .sync_youtube_visibility(
+                                &cfg.visibility,
+                                &cfg.name,
+                                key.as_deref(),
+                                true,
+                            )
+                            .await;
                     });
                 }
                 Ok(ServiceResponse::new(Ack {
@@ -709,7 +725,8 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                     let name = cfg.name.clone();
                     let key = self.state.streams.resolve_output_stream_key(&id);
                     tokio::spawn(async move {
-                        ps.sync_youtube_visibility(&vis, &name, key.as_deref(), false)
+                        let _ = ps
+                            .sync_youtube_visibility(&vis, &name, key.as_deref(), false)
                             .await;
                     });
                 }
@@ -852,25 +869,32 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
             .update_output_visibility(&r.id, &r.visibility, "dashboard")
         {
             Some((kind, name, vis)) => {
+                let mut ok = true;
                 let mut msg = format!("Visibility set to {vis} for {name}");
                 if kind == pipeline::OutputKind::Youtube {
                     let keys = self.state.db.get_keys_summary();
                     if !keys.youtube_oauth_set && !keys.youtube_refresh_set {
+                        ok = false;
                         msg = format!(
                             "Saved '{vis}' for {name} locally, but YouTube OAuth is not connected (RTMP cannot enforce privacy without OAuth)"
                         );
+                    } else {
+                        let key = self.state.streams.resolve_output_stream_key(&r.id);
+                        if let Err(err) = self
+                            .state
+                            .platform_sync
+                            .sync_youtube_visibility(&vis, &name, key.as_deref(), false)
+                            .await
+                        {
+                            ok = false;
+                            msg = format!(
+                                "Saved '{vis}' for {name} locally, but YouTube failed: {err}"
+                            );
+                        }
                     }
-                    let ps = self.state.platform_sync.clone();
-                    let vis_copy = vis.clone();
-                    let name_copy = name.clone();
-                    let key = self.state.streams.resolve_output_stream_key(&r.id);
-                    tokio::spawn(async move {
-                        ps.sync_youtube_visibility(&vis_copy, &name_copy, key.as_deref(), false)
-                            .await;
-                    });
                 }
                 Ok(ServiceResponse::new(UpdateOutputVisibilityResponse {
-                    ok: true,
+                    ok,
                     visibility: vis,
                     message: msg,
                     ..Default::default()
@@ -2254,6 +2278,8 @@ fn output_to_proto(o: pipeline::OutputRuntimeStatus) -> OutputStatus {
         lag_reason: o.lag_reason,
         live_url: o.live_url,
         viewer_count: o.viewer_count,
+        platform_status: o.platform_status,
+        platform_health: o.platform_health,
         ..Default::default()
     }
 }
