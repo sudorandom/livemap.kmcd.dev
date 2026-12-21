@@ -1,9 +1,8 @@
 import type { MitigationBreakdown, MitigationCountry } from '../gen/livemap/v1/livemap_pb';
-import type { MetricHistoryItem } from '../grpc/liveMapClient';
+import { countryNameFromCode, type MetricHistoryItem } from '../grpc/liveMapClient';
 import { MetricTrendChart } from './MetricTrendChart';
 
 const V4 = '#dba5ff';
-const V6 = '#76e8ff';
 
 function ComparisonBar({ counts, total }: { counts: number[]; total: number }) {
   return (
@@ -12,7 +11,7 @@ function ComparisonBar({ counts, total }: { counts: number[]; total: number }) {
         <div
           key={i}
           className="transition-[width] duration-300"
-          style={{ width: `${100 * count / total}%`, background: i === 0 ? V4 : V6 }}
+          style={{ width: `${Math.max(4, Math.min(100, (100 * count) / Math.max(1, total)))}%`, background: V4 }}
         />
       ))}
     </div>
@@ -48,19 +47,24 @@ export function MitigationPanel({
     { label: 'Other :666 only', count: breakdown.otherOnly },
     { label: 'Both tags', count: breakdown.both },
   ];
-  const targets = [
-    { label: 'Single IP', v4: breakdown.ipv4Hosts, v6: breakdown.ipv6Hosts },
-    { label: 'Address block', v4: breakdown.ipv4Blocks, v6: breakdown.ipv6Blocks },
-  ];
 
   const activeTargets = activePrefixCount ?? total;
   const singleIpTotal = breakdown.ipv4Hosts + breakdown.ipv6Hosts;
   const blockTotal = breakdown.ipv4Blocks + breakdown.ipv6Blocks;
   const historyPrefixes = metricHistory.map((p) => p.mitigationPrefixes);
-  const topCountries = countries
-    .filter((c) => c.countryCode)
+  const rankedCountries = countries
+    .filter((c) => c.countryCode && c.singleIps + c.addressBlocks > 0)
+    .map((c) => ({
+      code: c.countryCode,
+      name: countryNameFromCode(c.countryCode),
+      total: c.singleIps + c.addressBlocks,
+    }))
+    .sort((a, b) => b.total - a.total);
+  const topTargeted = rankedCountries.slice(0, 4);
+  const maxCountryTargets = topTargeted[0]?.total || 1;
+  const topCountries = topTargeted
     .slice(0, 3)
-    .map((c) => `${c.countryCode} ${c.singleIps + c.addressBlocks}`)
+    .map((c) => `${c.code} ${c.total}`)
     .join(' · ');
 
   return (
@@ -88,31 +92,38 @@ export function MitigationPanel({
         </div>
       </div>
 
-      {/* Column 2: Targets (Single IP vs Address Block, IPv4/IPv6) */}
+      {/* Column 2: Most Targeted Countries */}
       <div className="border-l hud-divider pl-[1.05rem] flex flex-col justify-center min-w-0">
-        <div className="flex items-center justify-between">
+        <div className="flex items-baseline justify-between gap-[0.4rem]">
           <h3 className="font-display font-bold uppercase tracking-[0.06em] text-deck-value text-[#b8cce4]">
-            Prefixes by target
+            Most targeted countries
           </h3>
-          <div className="flex gap-[0.65rem] font-mono-num text-deck-label font-semibold">
-            <span style={{ color: V4 }}>IPv4</span>
-            <span style={{ color: V6 }}>IPv6</span>
-          </div>
+          <span className="font-mono-num text-deck-label text-[#9eb6cf] shrink-0">
+            {rankedCountries.length} active
+          </span>
         </div>
-        <div className="mt-[0.34rem] grid gap-[0.42rem] text-deck-detail">
-          {targets.map(({ label, v4, v6 }) => (
-            <div key={label}>
-              <div className="flex items-center justify-between mb-[0.22rem]">
-                <span>{label}</span>
-                <span className="flex gap-[0.65rem] font-mono-num text-deck-detail font-semibold text-right">
-                  <span className="min-w-[2.1rem]" style={{ color: V4 }}>{v4.toLocaleString('en-US')}</span>
-                  <span className="min-w-[2.1rem]" style={{ color: V6 }}>{v6.toLocaleString('en-US')}</span>
-                </span>
+        {topTargeted.length > 0 ? (
+          <div className="mt-[0.34rem] grid grid-cols-2 gap-x-[0.85rem] gap-y-[0.42rem] text-deck-detail">
+            {topTargeted.map((c) => (
+              <div key={c.code} className="space-y-[0.16rem] min-w-0">
+                <div className="flex items-baseline justify-between gap-[0.35rem]">
+                  <span className="text-[#f4f8fd] font-semibold leading-[1.18] truncate min-w-0">
+                    {c.name}
+                    <span className="font-mono-num text-deck-label text-[#8ea8c4] ml-[0.25rem] whitespace-nowrap">
+                      {c.code}
+                    </span>
+                  </span>
+                  <span className="font-mono-num font-semibold text-[#e7c7ff] shrink-0">
+                    {c.total.toLocaleString('en-US')}
+                  </span>
+                </div>
+                <ComparisonBar counts={[c.total]} total={maxCountryTargets} />
               </div>
-              <ComparisonBar counts={[v4, v6]} total={total} />
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-[0.34rem] text-deck-detail text-[#9eb6cf]">No country breakdown yet.</p>
+        )}
       </div>
 
       {/* Column 3: Active Attack Count Stats + 24h Trend */}
