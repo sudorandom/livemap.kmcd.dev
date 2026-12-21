@@ -1635,11 +1635,13 @@ function renderSelectedNodeDetails(st, ctx) {
 // --- Status Hydration ---
 function renderStatus(st) {
   latestStatus = st;
+  coordinatorDisconnected = false;
   document.body.removeAttribute('data-loading');
   lastConnectedAt = Date.now();
   $('conn-dot').className = 'status-dot';
   if ($('conn-label')) $('conn-label').textContent = 'Connected';
   if ($('conn-banner')) $('conn-banner').hidden = true;
+  updateDynamicFavicon();
 
   const setMeter = (barId: string, pct: number) => {
     const el = $(barId);
@@ -2497,13 +2499,83 @@ function markChatSeen() {
   }
 }
 
+let lastUnreadChatCount = 0;
+let coordinatorDisconnected = false;
+let lastFaviconKey = '';
+
+function updateDynamicFavicon() {
+  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!link) return;
+
+  const outputs: any[] = latestStatus?.outputs || [];
+  const sessions: any[] = latestStatus?.browser?.sessions || [];
+  const hasOutputError = outputs.some((o) => {
+    const st = String(o?.state || '').toUpperCase();
+    if (st === 'ERROR' || st === 'RECONNECTING') return true;
+    const speed = Number(o?.encode_speed || 0);
+    return st === 'RUNNING' && speed > 0 && speed < 0.92;
+  });
+  const hasCollectorErr = Boolean(latestStatus?.collector && !latestStatus.collector.reachable);
+  const hasViewerLag = sessions.some((s) => s?.is_stream && s?.lagging);
+  const hasError = coordinatorDisconnected || hasOutputError || hasCollectorErr || hasViewerLag;
+  const isLive = outputs.some((o) => String(o?.state || '').toUpperCase() === 'RUNNING');
+
+  let key = isLive ? 'live' : 'idle';
+  if (hasError) key = 'error';
+  else if (lastUnreadChatCount > 0) key = `chat:${Math.min(lastUnreadChatCount, 10)}`;
+
+  if (key === lastFaviconKey) return;
+  lastFaviconKey = key;
+
+  let svg: string;
+  if (hasError) {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <rect x="2" y="2" width="60" height="60" rx="14" fill="#26090e" stroke="#ef4444" stroke-width="4" />
+      <circle cx="28" cy="36" r="18" fill="none" stroke="#f87171" stroke-width="3" />
+      <ellipse cx="28" cy="36" rx="8.5" ry="18" fill="none" stroke="#f87171" stroke-width="2.4" opacity="0.85" />
+      <line x1="10.5" y1="36" x2="45.5" y2="36" stroke="#f87171" stroke-width="2.4" opacity="0.85" />
+      <circle cx="46" cy="18" r="16" fill="#26090e" />
+      <circle cx="46" cy="18" r="13.5" fill="#ef4444" />
+      <rect x="43.8" y="9.5" width="4.4" height="10.5" rx="2.2" fill="#ffffff" />
+      <circle cx="46" cy="24.5" r="2.4" fill="#ffffff" />
+    </svg>`;
+  } else if (lastUnreadChatCount > 0) {
+    const label = lastUnreadChatCount > 9 ? '9+' : String(lastUnreadChatCount);
+    const fontSize = lastUnreadChatCount > 9 ? '15' : '18';
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <rect x="2" y="2" width="60" height="60" rx="14" fill="#0b1220" stroke="#293b57" stroke-width="3" />
+      <circle cx="28" cy="36" r="18" fill="none" stroke="#38bdf8" stroke-width="3" />
+      <ellipse cx="28" cy="36" rx="8.5" ry="18" fill="none" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
+      <line x1="10.5" y1="36" x2="45.5" y2="36" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
+      <circle cx="46" cy="18" r="16" fill="#0b1220" />
+      <circle cx="46" cy="18" r="13.5" fill="#f59e0b" />
+      <text x="46" y="23.5" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${fontSize}" font-weight="800" fill="#0b1220">${label}</text>
+    </svg>`;
+  } else {
+    const dotColor = isLive ? '#22c55e' : '#64748b';
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <rect x="2" y="2" width="60" height="60" rx="14" fill="#0b1220" stroke="#293b57" stroke-width="3" />
+      <circle cx="30" cy="34" r="19" fill="none" stroke="#38bdf8" stroke-width="3" />
+      <ellipse cx="30" cy="34" rx="9" ry="19" fill="none" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
+      <line x1="11.5" y1="34" x2="48.5" y2="34" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
+      <path d="M15 24.5 Q30 28.5 45 24.5" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.65" />
+      <path d="M15 43.5 Q30 39.5 45 43.5" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.65" />
+      <circle cx="48" cy="16" r="9.5" fill="#0b1220" />
+      <circle cx="48" cy="16" r="6.5" fill="${dotColor}" />
+    </svg>`;
+  }
+  link.href = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 function updateChatNavBadge() {
   const badge = $('nav-chat-badge');
   if (!badge) return;
-  if (currentRoute === '/chat') {
+  if (currentRoute === '/activity' && activeActivityTab === 'chat') {
     markChatSeen();
+    lastUnreadChatCount = 0;
     badge.hidden = true;
     badge.textContent = '0';
+    updateDynamicFavicon();
     return;
   }
   const seen = loadSeenChatState();
@@ -2516,8 +2588,10 @@ function updateChatNavBadge() {
     if (seen.ts > 0 && mts > 0 && mts < seen.ts) continue;
     unread += 1;
   }
+  lastUnreadChatCount = unread;
   badge.hidden = unread === 0;
   badge.textContent = String(unread);
+  updateDynamicFavicon();
 }
 
 function renderChat() {
@@ -2664,6 +2738,8 @@ async function refreshAll(statusOnly = false) {
       renderEvents();
     }
   } catch {
+    coordinatorDisconnected = true;
+    updateDynamicFavicon();
     $('conn-dot').className = 'status-dot is-err';
     if ($('conn-label')) $('conn-label').textContent = 'Disconnected';
     if ($('conn-banner')) {
