@@ -261,25 +261,11 @@ function escapeHtml(s) {
     .replaceAll('>', '&gt;');
 }
 
-// --- Client-Side 4-Tab Router (with legacy route aliases) ---
-let activeStageTab: 'layout' | 'music' = 'layout';
+// --- Client-Side 5-Tab Router (with legacy route aliases) ---
 let activeActivityTab: 'chat' | 'logs' = 'chat';
 let lastConnectedAt = 0;
 let lastSlideKey = '';
 let lastPlaylistKey = '';
-
-function setStageTab(tab: 'layout' | 'music') {
-  activeStageTab = tab;
-  document.querySelectorAll<HTMLElement>('#stage-subnav .seg-tab').forEach((btn) => {
-    const active = btn.dataset.stageTab === tab;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-  document.querySelectorAll<HTMLElement>('#page-stage .sub-pane').forEach((pane) => {
-    pane.classList.toggle('is-active', pane.dataset.stagePane === tab);
-  });
-  if (tab === 'layout') syncVisualStage();
-}
 
 function setActivityTab(tab: 'chat' | 'logs') {
   activeActivityTab = tab;
@@ -297,10 +283,9 @@ function setActivityTab(tab: 'chat' | 'logs') {
   }
 }
 
-function resolveRoute(raw: string): { page: string; stageTab?: 'layout' | 'music'; actTab?: 'chat' | 'logs' } {
-  if (raw === '/layout') return { page: '/stage', stageTab: 'layout' };
-  if (raw === '/music') return { page: '/stage', stageTab: 'music' };
-  if (raw === '/stage') return { page: '/stage' };
+function resolveRoute(raw: string): { page: string; actTab?: 'chat' | 'logs' } {
+  if (raw === '/layout' || raw === '/stage') return { page: '/stage' };
+  if (raw === '/music' || raw === '/audio') return { page: '/audio' };
   if (raw === '/streams' || raw === '/destinations') return { page: '/destinations' };
   if (raw === '/chat') return { page: '/activity', actTab: 'chat' };
   if (raw === '/logs') return { page: '/activity', actTab: 'logs' };
@@ -326,10 +311,7 @@ function navigateTo(route, push = true) {
     }
   });
   if (resolved.page === '/') requestAnimationFrame(drawPipelineEdges);
-  if (resolved.page === '/stage') {
-    if (resolved.stageTab) setStageTab(resolved.stageTab);
-    else if (activeStageTab === 'layout') syncVisualStage();
-  }
+  if (resolved.page === '/stage') syncVisualStage();
   if (resolved.page === '/activity') {
     if (resolved.actTab) setActivityTab(resolved.actTab);
     else if (activeActivityTab === 'chat') {
@@ -339,9 +321,6 @@ function navigateTo(route, push = true) {
   }
 }
 
-document.querySelectorAll<HTMLElement>('#stage-subnav .seg-tab').forEach((btn) => {
-  btn.addEventListener('click', () => setStageTab(btn.dataset.stageTab === 'music' ? 'music' : 'layout'));
-});
 document.querySelectorAll<HTMLElement>('#activity-subnav .seg-tab').forEach((btn) => {
   btn.addEventListener('click', () => setActivityTab(btn.dataset.actTab === 'logs' ? 'logs' : 'chat'));
 });
@@ -3706,13 +3685,14 @@ document.addEventListener('keydown', (ev) => {
   if (inInput || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === '1') navigateTo('/', true);
   else if (ev.key === '2') navigateTo('/stage', true);
-  else if (ev.key === '3') navigateTo('/destinations', true);
-  else if (ev.key === '4') navigateTo('/activity', true);
+  else if (ev.key === '3') navigateTo('/audio', true);
+  else if (ev.key === '4') navigateTo('/destinations', true);
+  else if (ev.key === '5') navigateTo('/activity', true);
   else if (ev.key === '/' && currentRoute === '/activity') {
     ev.preventDefault();
     const input = activeActivityTab === 'logs' ? $('log-search') : $('chat-search');
     input?.focus();
-  } else if (ev.key === ' ' && currentRoute === '/stage' && activeStageTab === 'music') {
+  } else if (ev.key === ' ' && currentRoute === '/audio') {
     ev.preventDefault();
     $('aud-toggle')?.click();
   }

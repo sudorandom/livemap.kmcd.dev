@@ -42,7 +42,8 @@
 
         <nav class="main-nav" aria-label="Coordinator sections">
           <a href="/" data-route="/" class="nav-tab is-active" aria-current="page">Live Control</a>
-          <a href="/stage" data-route="/stage" class="nav-tab">Stage &amp; Audio</a>
+          <a href="/stage" data-route="/stage" class="nav-tab">Stage</a>
+          <a href="/audio" data-route="/audio" class="nav-tab">Audio</a>
           <a href="/destinations" data-route="/destinations" class="nav-tab">Destinations</a>
           <a href="/activity" data-route="/activity" class="nav-tab">
             Activity
@@ -238,27 +239,16 @@
         </section>
       </section>
 
-      <!-- PAGE 2: STAGE & AUDIO (/stage, aliases /layout & /music) -->
+      <!-- PAGE 2: STAGE (/stage, alias /layout) -->
       <section id="page-stage" class="page" data-page="/stage">
         <div class="page-head">
           <div>
-            <h1>Stage &amp; Audio</h1>
-            <p class="page-sub">Lower-third overlays, Picture-in-Picture composition, and the crossfading soundtrack mixer.</p>
-          </div>
-          <div class="page-head-actions">
-            <div class="segmented-tabs" id="stage-subnav" role="tablist" aria-label="Stage and audio views">
-              <button type="button" class="seg-tab is-active" data-stage-tab="layout" role="tab" aria-selected="true">Visual Stage</button>
-              <button type="button" class="seg-tab" data-stage-tab="music" role="tab" aria-selected="false">
-                Soundtrack
-                <span id="audio-track-count" class="seg-count mono">0</span>
-              </button>
-            </div>
+            <h1>Stage</h1>
+            <p class="page-sub">Lower-third overlays, live program controls, and Picture-in-Picture composition.</p>
           </div>
         </div>
 
-        <!-- SUB-PANE A: VISUAL STAGE & OVERLAYS -->
-        <div class="sub-pane is-active" data-stage-pane="layout">
-          <div class="layout-workspace">
+        <div class="layout-workspace">
             <div class="stage-column">
               <div class="panel stage-card">
                 <div class="stage-toolbar">
@@ -486,11 +476,21 @@
               </section>
             </div>
           </div>
+      </section>
+
+      <!-- PAGE 3: AUDIO (/audio, alias /music) -->
+      <section id="page-audio" class="page" data-page="/audio">
+        <div class="page-head">
+          <div>
+            <h1>Audio</h1>
+            <p class="page-sub">Crossfading soundtrack mixer, playlist controls, and live PCM output level.</p>
+          </div>
+          <div class="page-head-actions">
+            <span class="meta-chip mono"><span id="audio-track-count">0</span> tracks</span>
+          </div>
         </div>
 
-        <!-- SUB-PANE B: SOUNDTRACK MIXER -->
-        <div class="sub-pane" data-stage-pane="music">
-          <div class="soundtrack-panel panel">
+        <div class="soundtrack-panel panel">
             <div class="audio-deck">
               <div class="deck-top">
                 <div class="deck-transport">
@@ -570,10 +570,9 @@
 
             <ol id="aud-playlist" class="tracklist" aria-label="Coordinator playlist"></ol>
           </div>
-        </div>
       </section>
 
-      <!-- PAGE 3: DESTINATIONS & PUBLISHING (/destinations, alias /streams) -->
+      <!-- PAGE 4: DESTINATIONS & PUBLISHING (/destinations, alias /streams) -->
       <section id="page-streams" class="page" data-page="/destinations">
         <div class="page-head">
           <div>
