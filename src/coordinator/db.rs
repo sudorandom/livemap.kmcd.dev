@@ -415,7 +415,7 @@ impl CoordinatorDb {
         };
         if let Ok(mut stmt) = conn.prepare(
             "SELECT id, platform, author, author_badge, text, timestamp, is_command
-             FROM chat_messages ORDER BY timestamp DESC LIMIT ?1",
+             FROM chat_messages ORDER BY timestamp DESC, rowid DESC LIMIT ?1",
         ) && let Ok(mut rows) = stmt.query(params![limit.clamp(1, 200) as i64])
         {
             while let Ok(Some(row)) = rows.next() {
