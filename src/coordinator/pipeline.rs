@@ -794,11 +794,14 @@ impl StreamManager {
             &serde_json::json!({ "old_pid": old_pid, "new_pid": new_pid }),
         );
 
-        // Resume any desired outputs on the fresh streamer
-        let desired: Vec<String> = self
+        // Resume any desired outputs on the fresh streamer, largest resolution first so the
+        // shared Wayland compositor starts at 4K immediately instead of tearing down a 1080p
+        // compositor and killing already-attached wf-recorder processes.
+        let mut desired: Vec<String> = self
             .db
             .get_setting_json::<Vec<String>>("desired_running_outputs")
             .unwrap_or_default();
+        self.sort_output_ids_by_resolution_desc(&mut desired);
         for id in desired {
             let _ = self.start_output(&id, "streamer-restart").await;
         }
@@ -807,6 +810,22 @@ impl StreamManager {
             "Restarted livemap-streamer (PID {})",
             new_pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
         ))
+    }
+
+    fn sort_output_ids_by_resolution_desc(&self, ids: &mut [String]) {
+        let cfgs = self.configs.read();
+        ids.sort_by(|a, b| {
+            let area = |id: &str| -> u64 {
+                cfgs.iter()
+                    .find(|c| c.id == id)
+                    .map(|c| {
+                        let (w, h) = parse_resolution(&c.resolution);
+                        (w as u64) * (h as u64)
+                    })
+                    .unwrap_or(0)
+            };
+            area(b).cmp(&area(a))
+        });
     }
 
     pub async fn sync_from_streamer(&self) {
@@ -1032,6 +1051,7 @@ impl StreamManager {
                 .db
                 .set_setting_json("desired_running_outputs", &desired);
         }
+        self.sort_output_ids_by_resolution_desc(&mut desired);
 
         for id in desired {
             let already_running = self

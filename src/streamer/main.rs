@@ -985,6 +985,8 @@ impl StreamerState {
                     wf_cmd_prefix = format!("{cmd_str} |\n");
                     if let Some(wf_err) = wf_child.stderr.take() {
                         let out_name_wf = req.name.clone();
+                        let out_id_wf = req.id.clone();
+                        let running_wf = self.running.clone();
                         wf_stderr_task = Some(tokio::spawn(async move {
                             let mut reader = tokio::io::BufReader::new(wf_err);
                             let mut buf = Vec::new();
@@ -1002,6 +1004,16 @@ impl StreamerState {
                                         log::debug!("[wf-recorder/{out_name_wf}] {line}");
                                     }
                                 }
+                            }
+                            // If wf-recorder exits (e.g. compositor restarted/crashed), kill the
+                            // paired ffmpeg muxer immediately so it does not keep streaming
+                            // audio-only at 1fps forever.
+                            let mut map = running_wf.lock().await;
+                            if let Some(handle) = map.get_mut(&out_id_wf) {
+                                log::warn!(
+                                    "[streamer] wf-recorder for '{out_name_wf}' exited; terminating paired ffmpeg muxer"
+                                );
+                                let _ = handle.child.start_kill();
                             }
                         }));
                     }
@@ -1077,6 +1089,8 @@ impl StreamerState {
                 "160k".into(),
                 "-ar".into(),
                 "48000".into(),
+                "-flush_packets".into(),
+                "1".into(),
             ]);
         } else {
             // Reserve AMD VCN's single hardware MJPEG decoder (`-hwaccel vaapi`) for >1080p outputs
