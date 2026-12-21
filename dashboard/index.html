@@ -696,9 +696,19 @@
                     <label class="field">
                       <span class="field-label">Resolution</span>
                       <select id="out-res">
-                        <option value="3840x2160">3840x2160 (4K)</option>
-                        <option value="1920x1080">1920x1080 (1080p)</option>
-                        <option value="1080x1920">1080x1920 (Vertical)</option>
+                        <optgroup label="Landscape (16:9)">
+                          <option value="3840x2160">3840x2160 (4K)</option>
+                          <option value="2560x1440">2560x1440 (1440p)</option>
+                          <option value="1920x1080">1920x1080 (1080p)</option>
+                          <option value="1280x720">1280x720 (720p)</option>
+                          <option value="854x480">854x480 (480p)</option>
+                          <option value="640x360">640x360 (360p)</option>
+                        </optgroup>
+                        <optgroup label="Vertical (9:16)">
+                          <option value="1080x1920">1080x1920 (1080p Vertical)</option>
+                          <option value="720x1280">720x1280 (720p Vertical)</option>
+                          <option value="480x854">480x854 (480p Vertical)</option>
+                        </optgroup>
                       </select>
                     </label>
                     <label class="field">
@@ -710,7 +720,7 @@
                     </label>
                     <label class="field">
                       <span class="field-label">Bitrate (kbps)</span>
-                      <input id="out-bitrate" type="number" min="1500" max="50000" value="18000" />
+                      <input id="out-bitrate" type="number" min="400" max="50000" value="18000" />
                     </label>
                   </div>
 

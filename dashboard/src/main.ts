@@ -2110,6 +2110,24 @@ function renderStatus(st) {
   syncVisualStage();
 }
 
+function isVerticalResolution(resolution: string): boolean {
+  const parts = String(resolution || '1920x1080').toLowerCase().split('x').map(Number);
+  return (parts[1] || 0) > (parts[0] || 0);
+}
+
+function resolutionShortLabel(resolution: string): string {
+  const parts = String(resolution || '1920x1080').toLowerCase().split('x').map(Number);
+  const w = parts[0] || 1920;
+  const h = parts[1] || 1080;
+  const maxDim = Math.max(w, h);
+  if (maxDim >= 3840) return '4K';
+  if (maxDim >= 2560) return '1440p';
+  if (maxDim >= 1920) return '1080p';
+  if (maxDim >= 1280) return '720p';
+  if (maxDim >= 854) return '480p';
+  return '360p';
+}
+
 function recommendedBitrateKbps(kind: string, resolution: string, fps: number): number {
   const k = String(kind || 'youtube').toLowerCase();
   const is60 = Number(fps) >= 50;
@@ -2117,28 +2135,37 @@ function recommendedBitrateKbps(kind: string, resolution: string, fps: number): 
   const maxDim = Math.max(parts[0] || 1920, parts[1] || 1080);
 
   if (k === 'twitch') {
-    return maxDim >= 1920 ? 6000 : 4500;
+    if (maxDim >= 1920) return 5500;
+    if (maxDim >= 1280) return is60 ? 4500 : 3500;
+    if (maxDim >= 854) return is60 ? 2200 : 1500;
+    return is60 ? 1200 : 800;
   }
   if (k === 'fake') {
-    return maxDim >= 3840 ? 12000 : 4000;
+    if (maxDim >= 3840) return 12000;
+    if (maxDim >= 1920) return 4000;
+    if (maxDim >= 1280) return 2500;
+    if (maxDim >= 854) return 1200;
+    return 800;
   }
   if (maxDim >= 3840) return is60 ? 35000 : 23500;
   if (maxDim >= 2560) return is60 ? 14000 : 10000;
   if (maxDim >= 1920) return is60 ? 9000 : 6000;
-  return is60 ? 5000 : 3500;
+  if (maxDim >= 1280) return is60 ? 5000 : 3500;
+  if (maxDim >= 854) return is60 ? 2500 : 1500;
+  return is60 ? 1200 : 800;
 }
 
 function defaultOutputNameFor(kind, variant, resolution) {
+  const isVert = variant === 'vertical' || isVerticalResolution(resolution);
+  const resLbl = resolutionShortLabel(resolution);
   if (kind === 'youtube') {
-    if (variant === 'vertical' || resolution === '1080x1920') return 'YouTube Vertical';
-    if (resolution === '1920x1080') return 'YouTube 1080p';
-    return 'YouTube 4K';
+    return isVert ? `YouTube Vertical ${resLbl}` : `YouTube ${resLbl}`;
   }
   if (kind === 'twitch') {
-    return variant === 'vertical' || resolution === '1080x1920' ? 'Twitch Vertical' : 'Twitch 1080p';
+    return isVert ? `Twitch Vertical ${resLbl}` : `Twitch ${resLbl}`;
   }
-  if (kind === 'file') return 'Local Recording';
-  return 'Test Stream';
+  if (kind === 'file') return `Local Recording (${resLbl})`;
+  return `Test Stream (${resLbl})`;
 }
 
 function openAddOutputDrawer(preset?: any) {
@@ -2783,9 +2810,9 @@ $('out-variant').addEventListener('change', () => {
   if (editingOutputId) {
     // When editing an existing output, keep name/URL but smart-adjust resolution and bitrate if switching to/from vertical
     const v = $('out-variant').value;
-    if (v === 'vertical') {
+    if (v === 'vertical' && !isVerticalResolution($('out-res').value)) {
       $('out-res').value = '1080x1920';
-    } else if ($('out-res').value === '1080x1920') {
+    } else if (v !== 'vertical' && isVerticalResolution($('out-res').value)) {
       $('out-res').value = $('out-kind').value === 'twitch' ? '1920x1080' : '3840x2160';
     }
     syncRecommendedBitrate();
