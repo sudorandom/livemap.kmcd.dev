@@ -58,38 +58,45 @@ impl ChatHub {
         inserted
     }
 
-    pub fn format_command_reply(&self, text: &str) -> Option<String> {
+    pub fn format_command_reply(&self, text: &str) -> Option<Vec<String>> {
         let cmd = text.split_whitespace().next()?.to_ascii_lowercase();
         match cmd.as_str() {
-            "!sources" | "!data" => Some(
-                "Live feeds: RIPE NCC RIS Live, RouteViews Kafka BMP, Cloudflare Radar outages, CISA KEV + NVD CVSS, and map.kmcd.dev subsea cables.".to_string(),
-            ),
-            "!map" | "!site" => Some(
-                "Watch & download soundtracks at https://livemap.kmcd.dev | Explore interactive cables & IXPs at https://map.kmcd.dev".to_string(),
-            ),
-            "!github" | "!source" | "!code" => Some(
+            "!sources" | "!data" => Some(vec![
+                "Live Data Sources:".to_string(),
+                "• BGP Routing: RIPE RIS Live (https://ris-live.ripe.net) & RouteViews (https://routeviews.org)".to_string(),
+                "• Outages & Security: Cloudflare Radar (https://radar.cloudflare.com) & CISA KEV (https://www.cisa.gov/known-exploited-vulnerabilities-catalog)".to_string(),
+                "• Subsea Cables & IXPs: https://map.kmcd.dev | Live Map Hub: https://livemap.kmcd.dev".to_string(),
+            ]),
+            "!map" | "!site" => Some(vec![
+                "Watch live & download soundtracks: https://livemap.kmcd.dev".to_string(),
+                "Interactive Internet Map (subsea cables & IXPs): https://map.kmcd.dev".to_string(),
+            ]),
+            "!github" | "!source" | "!code" => Some(vec![
                 "Open source (Rust + WebGL2 + ConnectRPC + Csound 7): https://github.com/sudorandom/livemap.kmcd.dev".to_string(),
-            ),
+            ]),
             "!music" | "!song" | "!track" => {
                 let snap = self.audio.snapshot();
                 if let Some(t) = snap.current_track() {
-                    Some(format!(
-                        "Now playing: {} ({}, {} BPM) - Procedural Csound 7 soundtrack: https://livemap.kmcd.dev/#soundtracks",
+                    Some(vec![format!(
+                        "Now playing: {} ({}, {} BPM) | Free Csound 7 soundtracks: https://livemap.kmcd.dev/#soundtracks",
                         t.title, t.genre, t.bpm
-                    ))
+                    )])
                 } else {
-                    Some("Original Csound 7 soundtracks: https://livemap.kmcd.dev/#soundtracks".to_string())
+                    Some(vec![
+                        "Original procedural Csound 7 soundtracks: https://livemap.kmcd.dev/#soundtracks".to_string(),
+                    ])
                 }
             }
-            "!bgp" => Some(
-                "BGP (Border Gateway Protocol) is how 80,000+ networks exchange reachability across the internet. Red = critical anomaly, Orange = flaps, Purple = path hunting/DDoS blackholing, Blue = routine updates.".to_string(),
-            ),
-            "!rpki" => Some(
-                "RPKI cryptographically validates whether an ASN is authorized to announce an IP prefix (Green = Valid, Red = Invalid, Grey = Unsigned).".to_string(),
-            ),
-            "!help" | "!commands" => Some(
-                "Commands: !sources, !map, !music, !github, !bgp, !rpki".to_string(),
-            ),
+            "!bgp" => Some(vec![
+                "BGP (Border Gateway Protocol) is how 80,000+ networks exchange reachability across the internet.".to_string(),
+                "Colors: Red = critical anomaly | Orange = route flaps | Purple = path hunting / DDoS blackholing | Blue = routine updates.".to_string(),
+            ]),
+            "!rpki" => Some(vec![
+                "RPKI cryptographically validates whether an ASN is authorized to announce an IP prefix: Green = Valid | Red = Invalid | Grey = Unsigned.".to_string(),
+            ]),
+            "!help" | "!commands" => Some(vec![
+                "Commands: !sources | !map | !music | !github | !bgp | !rpki".to_string(),
+            ]),
             _ => None,
         }
     }
@@ -192,23 +199,32 @@ impl ChatHub {
                                     msg.author,
                                     msg.text
                                 );
-                                let reply = if msg.is_command {
+                                let reply_lines = if msg.is_command {
                                     self.format_command_reply(&msg.text)
                                 } else {
                                     None
                                 };
                                 self.push_message(msg);
-                                if let Some(reply_text) = reply {
-                                    if authed {
-                                        if let Err(err) = ws
-                                            .send(Message::Text(
-                                                format!("PRIVMSG #{channel} :{reply_text}").into(),
+                                if let Some(lines) = reply_lines {
+                                    for (idx, reply_line) in lines.iter().enumerate() {
+                                        if idx > 0 {
+                                            tokio::time::sleep(std::time::Duration::from_millis(
+                                                150,
                                             ))
-                                            .await
-                                        {
-                                            log::warn!(
-                                                "[Chat] Failed to send Twitch IRC reply: {err}"
-                                            );
+                                            .await;
+                                        }
+                                        if authed {
+                                            if let Err(err) = ws
+                                                .send(Message::Text(
+                                                    format!("PRIVMSG #{channel} :{reply_line}")
+                                                        .into(),
+                                                ))
+                                                .await
+                                            {
+                                                log::warn!(
+                                                    "[Chat] Failed to send Twitch IRC reply: {err}"
+                                                );
+                                            }
                                         }
                                     }
                                     self.push_message(StoredChatMessage {
@@ -216,7 +232,7 @@ impl ChatHub {
                                         platform: "system".to_string(),
                                         author: "livemap-bot".to_string(),
                                         author_badge: "BOT".to_string(),
-                                        text: reply_text,
+                                        text: lines.join("\n"),
                                         timestamp: Utc::now().timestamp(),
                                         is_command: false,
                                     });
