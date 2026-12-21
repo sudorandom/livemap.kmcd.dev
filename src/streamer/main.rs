@@ -965,6 +965,11 @@ impl StreamerState {
                 return Err("failed to create Wayland video FIFO".to_string());
             }
 
+            // Expand the Linux kernel FIFO buffer from 64 KB (only ~22ms at 23.5 Mbps 4K, smaller
+            // than a single 568 KB keyframe) to 1 MB (~350ms) so brief RTMP TCP jitter never
+            // back-pressures wf-recorder into dropping Wayland frames.
+            expand_fifo_buffer(&vfifo, 1_048_576);
+
             match wayland_capture::spawn_wf_recorder_encoder(
                 runtime_dir,
                 wayland_display,
@@ -1019,19 +1024,16 @@ impl StreamerState {
             }
 
             // Lightweight FFmpeg muxer: copies the already-encoded VA-API H.264 FLV stream verbatim
-            // (`-c:v copy`, low-latency probe without discarding keyframe 0) while muxing our
-            // continuous PCM audio mixer FIFO to RTMP with immediate packet flushing.
+            // (`-c:v copy`) while muxing our continuous PCM audio mixer FIFO to RTMP.
+            // Avoid `-flush_packets 1` and `-fflags +genpts` on RTMPS so GnuTLS can coalesce writes
+            // and wf-recorder's monotonic 33ms FLV timestamps are preserved untouched.
             args.extend([
-                "-fflags".into(),
-                "+genpts".into(),
-                "-flags".into(),
-                "low_delay".into(),
                 "-analyzeduration".into(),
                 "300000".into(),
                 "-probesize".into(),
                 "800000".into(),
                 "-thread_queue_size".into(),
-                "512".into(),
+                "2048".into(),
                 "-f".into(),
                 "flv".into(),
                 "-i".into(),
@@ -1044,7 +1046,7 @@ impl StreamerState {
                     "-probesize".into(),
                     "32768".into(),
                     "-thread_queue_size".into(),
-                    "512".into(),
+                    "1024".into(),
                     "-f".into(),
                     "s16le".into(),
                     "-ar".into(),
@@ -1075,8 +1077,6 @@ impl StreamerState {
                 "160k".into(),
                 "-ar".into(),
                 "48000".into(),
-                "-flush_packets".into(),
-                "1".into(),
             ]);
         } else {
             // Reserve AMD VCN's single hardware MJPEG decoder (`-hwaccel vaapi`) for >1080p outputs
@@ -1427,21 +1427,75 @@ impl StreamerState {
             tokio::spawn(async move {
                 let mut ring: VecDeque<String> = VecDeque::with_capacity(48);
                 let mut drop_window: VecDeque<(i64, u64)> = VecDeque::with_capacity(96);
-                drop_window.push_back((Utc::now().timestamp(), 0));
+                let mut progress_window: VecDeque<(std::time::Instant, u64, f64)> =
+                    VecDeque::with_capacity(64);
+                let mut synth_drop_window: VecDeque<(i64, u64)> = VecDeque::with_capacity(96);
+                let mut synth_dropped_total: u64 = 0;
+                let mut last_sample: Option<(std::time::Instant, u64)> = None;
+                let now_init = Utc::now().timestamp();
+                drop_window.push_back((now_init, 0));
+                synth_drop_window.push_back((now_init, 0));
                 read_ffmpeg_segments(err_stream, |raw_line| {
                     let line = redact_secret(raw_line, secret_copy.as_deref());
-                    if let Some((f, br, drops, speed)) = parse_ffmpeg_progress(&line) {
+                    if let Some(p) = parse_ffmpeg_progress(&line) {
                         let now = Utc::now().timestamp();
+                        let mono = std::time::Instant::now();
                         let mut map = outputs_ref.write();
                         if let Some(st) = map.get_mut(&out_id) {
-                            if f > 0 {
-                                st.fps = f;
+                            let target_fps = st.target_fps.max(1) as f64;
+                            if let Some((prev_t, prev_frame)) = last_sample {
+                                let dt = mono.duration_since(prev_t).as_secs_f64();
+                                if dt >= 0.4 && p.frame >= prev_frame {
+                                    let expected = (dt * target_fps).floor() as u64;
+                                    let actual = p.frame - prev_frame;
+                                    // Count frame deficit when running behind target by >2 frames
+                                    if expected > actual + 2 {
+                                        synth_dropped_total =
+                                            synth_dropped_total.saturating_add(expected - actual);
+                                    }
+                                }
                             }
-                            if br > 0 {
-                                st.bitrate_kbps = br;
+                            if p.frame > 0 {
+                                last_sample = Some((mono, p.frame));
+                                progress_window.push_back((mono, p.frame, p.out_time_secs));
+                                while progress_window.len() >= 2
+                                    && mono.duration_since(progress_window[1].0).as_secs_f64()
+                                        >= 10.0
+                                {
+                                    progress_window.pop_front();
+                                }
                             }
-                            if drops > st.dropped_frames {
-                                st.dropped_frames = drops;
+
+                            let mut effective_fps = p.fps;
+                            let mut effective_speed = p.speed;
+                            if let Some(&(base_t, base_frame, base_time)) = progress_window.front()
+                            {
+                                let dt = mono.duration_since(base_t).as_secs_f64();
+                                if dt >= 4.0 && p.frame > base_frame {
+                                    let inst_fps = (p.frame - base_frame) as f64 / dt;
+                                    effective_fps = inst_fps.round() as u32;
+                                    if p.out_time_secs > base_time {
+                                        let inst_speed =
+                                            ((p.out_time_secs - base_time) / dt) as f32;
+                                        if inst_speed.is_finite() && inst_speed > 0.0 {
+                                            effective_speed = if effective_speed > 0.0 {
+                                                effective_speed.min(inst_speed)
+                                            } else {
+                                                inst_speed
+                                            };
+                                        }
+                                    }
+                                }
+                            }
+
+                            if effective_fps > 0 {
+                                st.fps = effective_fps;
+                            }
+                            if p.bitrate_kbps > 0 {
+                                st.bitrate_kbps = p.bitrate_kbps;
+                            }
+                            if p.dropped > st.dropped_frames {
+                                st.dropped_frames = p.dropped;
                             }
                             let cum = st.dropped_frames;
                             if drop_window.back().is_some_and(|(ts, _)| *ts == now) {
@@ -1451,14 +1505,28 @@ impl StreamerState {
                             } else {
                                 drop_window.push_back((now, cum));
                             }
+                            if synth_drop_window.back().is_some_and(|(ts, _)| *ts == now) {
+                                if let Some(last) = synth_drop_window.back_mut() {
+                                    last.1 = synth_dropped_total;
+                                }
+                            } else {
+                                synth_drop_window.push_back((now, synth_dropped_total));
+                            }
                             let cutoff = now - 60;
                             while drop_window.len() >= 2 && drop_window[1].0 <= cutoff {
                                 drop_window.pop_front();
                             }
+                            while synth_drop_window.len() >= 2 && synth_drop_window[1].0 <= cutoff {
+                                synth_drop_window.pop_front();
+                            }
                             let baseline = drop_window.front().map(|(_, v)| *v).unwrap_or(0);
-                            st.recent_dropped_frames = cum.saturating_sub(baseline);
-                            if speed > 0.0 {
-                                st.speed = speed;
+                            let real_recent = cum.saturating_sub(baseline);
+                            let synth_base =
+                                synth_drop_window.front().map(|(_, v)| *v).unwrap_or(0);
+                            let synth_recent = synth_dropped_total.saturating_sub(synth_base);
+                            st.recent_dropped_frames = real_recent.max(synth_recent);
+                            if effective_speed > 0.0 {
+                                st.speed = effective_speed;
                             }
                         }
                     } else {
@@ -1680,15 +1748,40 @@ fn redact_secret(input: &str, secret: Option<&str>) -> String {
     }
 }
 
-fn parse_ffmpeg_progress(line: &str) -> Option<(u32, u32, u64, f32)> {
+struct FfmpegProgress {
+    frame: u64,
+    fps: u32,
+    bitrate_kbps: u32,
+    dropped: u64,
+    speed: f32,
+    out_time_secs: f64,
+}
+
+fn parse_ffmpeg_time_secs(raw: &str) -> Option<f64> {
+    let mut parts = raw.trim().split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    let total = h * 3600.0 + m * 60.0 + s;
+    if total.is_finite() && total >= 0.0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn parse_ffmpeg_progress(line: &str) -> Option<FfmpegProgress> {
     if !line.contains("fps=") || !line.contains("bitrate=") {
         return None;
     }
+    let frame = extract_metric(line, "frame=")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
     let fps = extract_metric(line, "fps=")
         .and_then(|v| v.parse::<f32>().ok())
         .map(|v| v.round() as u32)
         .unwrap_or(0);
-    let bitrate = extract_metric(line, "bitrate=")
+    let bitrate_kbps = extract_metric(line, "bitrate=")
         .and_then(|v| v.trim_end_matches("kbits/s").parse::<f32>().ok())
         .map(|v| v.round() as u32)
         .unwrap_or(0);
@@ -1699,7 +1792,57 @@ fn parse_ffmpeg_progress(line: &str) -> Option<(u32, u32, u64, f32)> {
         .and_then(|v| v.trim_end_matches('x').parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(0.0);
-    Some((fps, bitrate, dropped, speed))
+    let out_time_secs = extract_metric(line, "time=")
+        .and_then(parse_ffmpeg_time_secs)
+        .unwrap_or(0.0);
+    Some(FfmpegProgress {
+        frame,
+        fps,
+        bitrate_kbps,
+        dropped,
+        speed,
+        out_time_secs,
+    })
+}
+
+/// Expands a Linux named FIFO's kernel pipe buffer (default 64 KB) via `F_SETPIPE_SZ` and keeps
+/// a descriptor open briefly so `wf-recorder` and `ffmpeg` inherit the larger pipe capacity.
+fn expand_fifo_buffer(path: &Path, size_bytes: i32) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        const O_NONBLOCK: i32 = 0o4000;
+        const F_SETPIPE_SZ: i32 = 1031;
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(O_NONBLOCK)
+            .open(path)
+        {
+            let res = unsafe { fcntl(file.as_raw_fd(), F_SETPIPE_SZ, size_bytes) };
+            if res > 0 {
+                log::info!(
+                    "[streamer] Expanded video FIFO {} buffer to {} KB",
+                    path.display(),
+                    res / 1024
+                );
+            }
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                drop(file);
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, size_bytes);
+    }
 }
 
 async fn read_ffmpeg_segments<R: tokio::io::AsyncRead + Unpin>(

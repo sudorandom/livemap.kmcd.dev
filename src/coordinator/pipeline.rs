@@ -3024,9 +3024,10 @@ fn evaluate_output_lag(st: &mut OutputRuntimeStatus, now: i64) {
     if uptime < 12 {
         return;
     }
-    if st.speed > 0.0 && st.speed < 0.985 {
+    let speed_floor = if uptime >= 45 { 0.995 } else { 0.985 };
+    if st.speed > 0.0 && st.speed < speed_floor {
         st.lagging = true;
-        st.lag_reason = format!("Encoding behind real-time ({:.2}x speed)", st.speed);
+        st.lag_reason = format!("Encoding behind real-time ({:.3}x speed)", st.speed);
     } else if st.target_fps > 0 && st.fps > 0 && (st.fps as f32) < (st.target_fps as f32 * 0.95) {
         st.lagging = true;
         st.lag_reason = format!("Encode FPS below target ({}/{} fps)", st.fps, st.target_fps);

@@ -2718,8 +2718,9 @@ function updateDynamicFavicon() {
     const st = String(o?.state || '').toUpperCase();
     if (st === 'ERROR' || st === 'RECONNECTING') return true;
     if (outputPlatformIssue(o)) return true;
+    if (st === 'RUNNING' && Boolean(o?.lagging)) return true;
     const speed = Number(o?.encode_speed || 0);
-    return st === 'RUNNING' && speed > 0 && speed < 0.92;
+    return st === 'RUNNING' && speed > 0 && speed < 0.985;
   });
   const hasCollectorErr = Boolean(latestStatus?.collector && !latestStatus.collector.reachable);
   const hasViewerLag = sessions.some((s) => s?.is_stream && s?.lagging);

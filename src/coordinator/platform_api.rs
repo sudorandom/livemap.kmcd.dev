@@ -484,6 +484,31 @@ impl PlatformSync {
                                             detail,
                                         },
                                     );
+                                } else if stream_status == "active" {
+                                    if !issue.is_empty()
+                                        || health_status.eq_ignore_ascii_case("ok")
+                                    {
+                                        let detail = if !issue.is_empty() {
+                                            format!("YouTube ingest warning: {issue}")
+                                        } else {
+                                            "YouTube Studio reports degraded ingest health (ok)".to_string()
+                                        };
+                                        next_health.insert(
+                                            o.id.clone(),
+                                            OutputPlatformHealth {
+                                                status: "degraded".to_string(),
+                                                detail,
+                                            },
+                                        );
+                                    } else {
+                                        next_health.insert(
+                                            o.id.clone(),
+                                            OutputPlatformHealth {
+                                                status: "live".to_string(),
+                                                detail: String::new(),
+                                            },
+                                        );
+                                    }
                                 }
                             }
                         }

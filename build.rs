@@ -13,16 +13,16 @@ fn collect_files(base: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
         if path.is_dir() {
             println!("cargo:rerun-if-changed={}", path.display());
             collect_files(base, &path, out);
-        } else if path.is_file() {
-            if let Ok(rel) = path.strip_prefix(base) {
-                let rel_str = rel.to_string_lossy().replace('\\', "/");
-                let abs_str = path
-                    .canonicalize()
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .to_string();
-                out.push((rel_str, abs_str));
-            }
+        } else if path.is_file()
+            && let Ok(rel) = path.strip_prefix(base)
+        {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let abs_str = path
+                .canonicalize()
+                .unwrap_or(path)
+                .to_string_lossy()
+                .to_string();
+            out.push((rel_str, abs_str));
         }
     }
 }

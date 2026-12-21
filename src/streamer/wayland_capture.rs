@@ -194,7 +194,7 @@ pub async fn spawn_wayland_capture(
     }
 
     let conf_path = runtime_dir.join("sway.conf");
-    let refresh_hz = fps.max(60);
+    let refresh_hz = fps.max(30);
     let sway_conf = format!(
         "default_border none\ndefault_floating_border none\nseat * hide_cursor 1\noutput HEADLESS-1 resolution {width}x{height}@{refresh_hz}Hz bg #03060c solid_color\n"
     );
@@ -453,9 +453,9 @@ pub fn spawn_wf_recorder_encoder(
         "4.2"
     };
     let bitrate_bps = (bitrate_kbps as u64) * 1000;
-    // Tight VBV buffer (~0.2s of bitrate, min 2 Mbit) plus qmin=20 keeps AMD VA-API IDR
-    // keyframes under ~570 KB at 4K (~220 KB at 1080p) and prevents post-keyframe P-frame starvation.
-    let bufsize_bps = (bitrate_bps / 5).max(2_000_000);
+    // 0.5s VBV buffer (min 2 Mbit) plus qmin=20 gives AMD VA-API enough headroom for 4K IDR
+    // keyframes without starving P-frames or overflowing RTMP buffers.
+    let bufsize_bps = (bitrate_bps / 2).max(2_000_000);
     let filter =
         format!("scale_vaapi=w={width}:h={height}:format=nv12:out_color_matrix=bt709:out_range=tv");
 
