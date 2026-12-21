@@ -2,7 +2,7 @@ import { rpc } from './rpcClient';
 
 const SLIDES = [
   { id: '', label: 'Auto Rotation', dot: '#5fd4ff' },
-  { id: 'states', label: 'BGP States', dot: '#b0b0b0' },
+  { id: 'states', label: 'BGP Events', dot: '#b0b0b0' },
   { id: 'flappiest', label: 'Flappiest', dot: '#ffa033' },
   { id: 'ddos', label: 'DDoS Mitigation', dot: '#d296ff' },
   { id: 'vulnerabilities', label: 'Exploited CVEs', dot: '#ff809e' },
@@ -151,7 +151,7 @@ function showToast(msg: any, explicitKind?: string) {
   }
 
   const item = document.createElement('div') as any;
-  item.className = `toast-item is-${kind}`;
+  item.className = `toast is-${kind}`;
   item.dataset.toastMsg = text;
   item.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   item.innerHTML = `
@@ -164,13 +164,15 @@ function showToast(msg: any, explicitKind?: string) {
     if (item.classList.contains('is-leaving')) return;
     window.clearTimeout(item._timer);
     item.classList.add('is-leaving');
-    window.setTimeout(() => item.remove(), 170);
+    window.setTimeout(() => item.remove(), 140);
   };
 
-  const durationMs = kind === 'error' ? 6000 : 4200;
+  const durationMs = kind === 'error' ? 0 : 4200;
   item._resetTimer = () => {
     window.clearTimeout(item._timer);
-    item._timer = window.setTimeout(dismiss, durationMs);
+    if (durationMs > 0) {
+      item._timer = window.setTimeout(dismiss, durationMs);
+    }
   };
 
   item.querySelector('.toast-close').addEventListener('click', dismiss);
@@ -179,6 +181,39 @@ function showToast(msg: any, explicitKind?: string) {
 
   stack.appendChild(item);
   item._resetTimer();
+}
+
+function confirmAction(title: string, message: string, okLabel = 'Confirm', isDanger = true): Promise<boolean> {
+  const dlg = $('confirm-dialog') as HTMLDialogElement | null;
+  if (!dlg || typeof dlg.showModal !== 'function') {
+    return Promise.resolve(window.confirm(`${title}\n\n${message}`));
+  }
+  $('confirm-dialog-title').textContent = title;
+  $('confirm-dialog-msg').textContent = message;
+  const okBtn = $('confirm-dialog-ok') as HTMLButtonElement;
+  const cancelBtn = $('confirm-dialog-cancel') as HTMLButtonElement;
+  okBtn.textContent = okLabel;
+  okBtn.className = `btn ${isDanger ? 'btn-danger' : 'btn-primary'}`;
+
+  return new Promise((resolve) => {
+    const cleanup = (result: boolean) => {
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      dlg.removeEventListener('cancel', onCancel);
+      if (dlg.open) dlg.close();
+      resolve(result);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = (ev?: Event) => {
+      ev?.preventDefault();
+      cleanup(false);
+    };
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    dlg.addEventListener('cancel', onCancel);
+    dlg.showModal();
+    cancelBtn.focus();
+  });
 }
 
 function fmtBytesGb(bytes) {
@@ -209,30 +244,90 @@ function escapeHtml(s) {
     .replaceAll('>', '&gt;');
 }
 
-// --- Client-Side Multi-Page Router ---
-const ROUTES = new Set(['/', '/layout', '/music', '/streams', '/chat', '/logs']);
+// --- Client-Side 4-Tab Router (with legacy route aliases) ---
+let activeStageTab: 'layout' | 'music' = 'layout';
+let activeActivityTab: 'chat' | 'logs' = 'chat';
+let lastConnectedAt = 0;
+let lastSlideKey = '';
+let lastPlaylistKey = '';
 
-function navigateTo(route, push = true) {
-  const clean = ROUTES.has(route) ? route : '/';
-  currentRoute = clean;
-  if (push && window.location.pathname !== clean) {
-    window.history.pushState({}, '', clean);
-  }
-  document.querySelectorAll<HTMLElement>('.page').forEach((sec) => {
-    sec.classList.toggle('is-active', sec.dataset.page === clean);
+function setStageTab(tab: 'layout' | 'music') {
+  activeStageTab = tab;
+  document.querySelectorAll<HTMLElement>('#stage-subnav .seg-tab').forEach((btn) => {
+    const active = btn.dataset.stageTab === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
   });
-  document.querySelectorAll<HTMLElement>('[data-route]').forEach((el) => {
-    if (el.classList.contains('nav-tab')) {
-      el.classList.toggle('is-active', el.dataset.route === clean);
-    }
+  document.querySelectorAll<HTMLElement>('#page-stage .sub-pane').forEach((pane) => {
+    pane.classList.toggle('is-active', pane.dataset.stagePane === tab);
   });
-  if (clean === '/') requestAnimationFrame(drawPipelineEdges);
-  if (clean === '/layout') syncVisualStage();
-  if (clean === '/chat') {
+  if (tab === 'layout') syncVisualStage();
+}
+
+function setActivityTab(tab: 'chat' | 'logs') {
+  activeActivityTab = tab;
+  document.querySelectorAll<HTMLElement>('#activity-subnav .seg-tab').forEach((btn) => {
+    const active = btn.dataset.actTab === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll<HTMLElement>('#page-activity .sub-pane').forEach((pane) => {
+    pane.classList.toggle('is-active', pane.dataset.actPane === tab);
+  });
+  if (tab === 'chat') {
     markChatSeen();
     updateChatNavBadge();
   }
 }
+
+function resolveRoute(raw: string): { page: string; stageTab?: 'layout' | 'music'; actTab?: 'chat' | 'logs' } {
+  if (raw === '/layout') return { page: '/stage', stageTab: 'layout' };
+  if (raw === '/music') return { page: '/stage', stageTab: 'music' };
+  if (raw === '/stage') return { page: '/stage' };
+  if (raw === '/streams' || raw === '/destinations') return { page: '/destinations' };
+  if (raw === '/chat') return { page: '/activity', actTab: 'chat' };
+  if (raw === '/logs') return { page: '/activity', actTab: 'logs' };
+  if (raw === '/activity') return { page: '/activity' };
+  return { page: '/' };
+}
+
+function navigateTo(route, push = true) {
+  const resolved = resolveRoute(route || '/');
+  currentRoute = resolved.page;
+  if (push && window.location.pathname !== resolved.page) {
+    window.history.pushState({}, '', resolved.page);
+  }
+  document.querySelectorAll<HTMLElement>('.page').forEach((sec) => {
+    sec.classList.toggle('is-active', sec.dataset.page === resolved.page);
+  });
+  document.querySelectorAll<HTMLElement>('[data-route]').forEach((el) => {
+    if (el.classList.contains('nav-tab')) {
+      const isAct = el.dataset.route === resolved.page;
+      el.classList.toggle('is-active', isAct);
+      if (isAct) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    }
+  });
+  if (resolved.page === '/') requestAnimationFrame(drawPipelineEdges);
+  if (resolved.page === '/stage') {
+    if (resolved.stageTab) setStageTab(resolved.stageTab);
+    else if (activeStageTab === 'layout') syncVisualStage();
+  }
+  if (resolved.page === '/activity') {
+    if (resolved.actTab) setActivityTab(resolved.actTab);
+    else if (activeActivityTab === 'chat') {
+      markChatSeen();
+      updateChatNavBadge();
+    }
+  }
+}
+
+document.querySelectorAll<HTMLElement>('#stage-subnav .seg-tab').forEach((btn) => {
+  btn.addEventListener('click', () => setStageTab(btn.dataset.stageTab === 'music' ? 'music' : 'layout'));
+});
+document.querySelectorAll<HTMLElement>('#activity-subnav .seg-tab').forEach((btn) => {
+  btn.addEventListener('click', () => setActivityTab(btn.dataset.actTab === 'logs' ? 'logs' : 'chat'));
+});
 
 document.addEventListener('click', (ev) => {
   const target = ev.target as HTMLElement | null;
@@ -240,7 +335,7 @@ document.addEventListener('click', (ev) => {
   if (!link) return;
   ev.preventDefault();
   navigateTo(link.dataset.route, true);
-  if (link.dataset.route === '/streams' && link.dataset.stab) {
+  if ((link.dataset.route === '/streams' || link.dataset.route === '/destinations') && link.dataset.stab) {
     setStreamsTab(link.dataset.stab);
   }
 });
@@ -301,15 +396,34 @@ function setActiveOverlayLayout(layout: 'normal' | 'vertical') {
   syncVisualStage();
 }
 
+function isStageVertical(): boolean {
+  return activeOverlayLayout === 'vertical' || !!$('chk-vertical-mode')?.checked;
+}
+
 function syncVisualStage() {
   const canvas = $('stage-canvas');
   if (!canvas) return;
   const clean = $('chk-clean-mode').checked;
-  const vertical = activeOverlayLayout === 'vertical' || $('chk-vertical-mode').checked;
+  const vertical = isStageVertical();
   const showTrack = $('chk-track-overlay').checked;
 
   canvas.classList.toggle('is-vertical', vertical);
   $('stage-res-badge').textContent = vertical ? '1080 × 1920 · 9:16 Vertical' : '3840 × 2160 · 16:9 4K';
+
+  const stageImg = $('stage-live-img') as HTMLImageElement | null;
+  if (stageImg) {
+    const pv = vertical ? latestStatus?.preview?.vertical : latestStatus?.preview?.horizontal;
+    if (pv?.available && pv?.captured_at) {
+      const nextSrc = `${vertical ? '/api/preview-vertical.jpg' : '/api/preview.jpg'}?t=${pv.captured_at}`;
+      if (stageImg.dataset.lastSrc !== nextSrc) {
+        stageImg.dataset.lastSrc = nextSrc;
+        stageImg.src = nextSrc;
+      }
+      stageImg.hidden = false;
+    } else {
+      stageImg.hidden = true;
+    }
+  }
 
   $('pv-brand-badge').hidden = clean;
   $('pv-deck').hidden = clean;
@@ -318,7 +432,7 @@ function syncVisualStage() {
   const activeSlideId = latestStatus?.view?.active_slide || '';
   const slideMeta = SLIDES.find((s) => s.id === activeSlideId) || SLIDES[0];
   $('pv-deck-dot').style.backgroundColor = slideMeta.dot;
-  $('pv-deck-title').textContent = (activeSlideId ? slideMeta.label : 'BGP STATE BREAKDOWN').toUpperCase();
+  $('pv-deck-title').textContent = (activeSlideId ? slideMeta.label : 'BGP EVENTS').toUpperCase();
   $('pv-deck-mode').textContent = latestStatus?.view?.auto_cycle ? 'AUTO' : 'PINNED';
 
   const curTrack = latestStatus?.audio?.playlist?.[latestStatus?.audio?.current_index];
@@ -458,7 +572,7 @@ function syncVisualStage() {
   window.addEventListener('pointermove', (ev) => {
     if (!dragging) return;
     const rect = $('stage-canvas').getBoundingClientRect();
-    const vertical = $('chk-vertical-mode').checked;
+    const vertical = isStageVertical();
     const canvasW = vertical ? 1080 : 3840;
     const canvasH = vertical ? 1920 : 2160;
     const w = Number($('pip-w').value) || 960;
@@ -475,30 +589,6 @@ function syncVisualStage() {
     dragging = false;
   });
 })();
-
-// --- Animated Music Deck Equalizer Visualizer ---
-function drawMusicVisualizer() {
-  const canvas = $('deck-visualizer');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const playing = !!latestStatus?.audio?.playing;
-  const t = performance.now() / 220;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const bars = 16;
-  const barW = 5;
-  const gap = 3;
-  for (let i = 0; i < bars; i++) {
-    const amp = playing
-      ? 0.22 + 0.72 * Math.abs(Math.sin(t + i * 0.55) * Math.cos(t * 0.6 + i * 0.31))
-      : 0.14;
-    const h = Math.max(3, Math.round(amp * canvas.height));
-    ctx.fillStyle = i % 3 === 0 ? '#c285ff' : '#5fd4ff';
-    ctx.fillRect(i * (barW + gap), canvas.height - h, barW, h);
-  }
-}
-
-window.setInterval(drawMusicVisualizer, 90);
 
 // --- Horizontal Broadcast Pipeline Graph & Inspector ---
 function normalizeVariantKey(v) {
@@ -694,8 +784,12 @@ function drawPipelineEdges() {
     const a = findPortCenter(edge.fromType, edge.fromId, 'out');
     const b = findPortCenter(edge.toType, edge.toId, 'in');
     if (!a || !b) continue;
-    const dx = Math.max(36, (b.x - a.x) * 0.5);
-    const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+    const spanX = Math.max(8, b.x - a.x);
+    const dx = spanX * 0.46;
+    const d =
+      Math.abs(a.y - b.y) < 3
+        ? `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${a.y.toFixed(1)}`
+        : `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
 
     const base = document.createElementNS(svgNs, 'path');
     base.setAttribute('d', d);
@@ -1527,27 +1621,39 @@ function renderSelectedNodeDetails(st, ctx) {
 // --- Status Hydration ---
 function renderStatus(st) {
   latestStatus = st;
+  document.body.removeAttribute('data-loading');
+  lastConnectedAt = Date.now();
   $('conn-dot').className = 'status-dot';
+  if ($('conn-label')) $('conn-label').textContent = 'Connected';
+  if ($('conn-banner')) $('conn-banner').hidden = true;
+
+  const setMeter = (barId: string, pct: number) => {
+    const el = $(barId);
+    if (!el) return;
+    const clamped = Math.min(100, Math.max(0, pct));
+    el.style.width = `${clamped}%`;
+    el.className = `meter-fill${clamped >= 90 ? ' is-err' : clamped >= 75 ? ' is-warn' : ''}`;
+  };
 
   const sys = st.system || {};
   const hostLine = `${sys.hostname || 'host'} · ${sys.os || ''}`;
-  $('host-meta').textContent = hostLine;
+  if ($('host-meta')) $('host-meta').textContent = hostLine;
   if ($('sys-host-meta')) $('sys-host-meta').textContent = hostLine;
 
   const cpuPct = Math.min(100, Math.max(0, sys.cpu_percent || 0));
   if ($('sys-cpu')) $('sys-cpu').textContent = `${Math.round(cpuPct)}%`;
-  if ($('bar-cpu')) $('bar-cpu').style.width = `${cpuPct}%`;
+  setMeter('bar-cpu', cpuPct);
   if ($('sys-cpu-sub')) $('sys-cpu-sub').textContent = sys.os || 'Host CPU';
   if ($('sys-uptime')) $('sys-uptime').textContent = fmtUptime(sys.uptime_seconds);
 
   const memPct = sys.memory_total_bytes ? (sys.memory_used_bytes / sys.memory_total_bytes) * 100 : 0;
   if ($('sys-mem-pct')) $('sys-mem-pct').textContent = `${Math.round(memPct)}%`;
   if ($('sys-mem')) $('sys-mem').textContent = `${fmtBytesGb(sys.memory_used_bytes)} / ${fmtBytesGb(sys.memory_total_bytes)} GB`;
-  if ($('bar-mem')) $('bar-mem').style.width = `${Math.min(100, memPct)}%`;
+  setMeter('bar-mem', memPct);
 
   const gpuPct = Math.min(100, Math.max(0, sys.gpu_percent || 0));
   if ($('sys-gpu')) $('sys-gpu').textContent = `${Math.round(gpuPct)}%`;
-  if ($('bar-gpu')) $('bar-gpu').style.width = `${gpuPct}%`;
+  setMeter('bar-gpu', gpuPct);
   const tempStr = sys.gpu_temp_c > 0 ? ` · ${sys.gpu_temp_c.toFixed(0)}°C` : '';
   const vramStr = sys.gpu_vram_total_bytes
     ? ` · ${fmtBytesGb(sys.gpu_vram_used_bytes)}/${fmtBytesGb(sys.gpu_vram_total_bytes)}G`
@@ -1695,49 +1801,60 @@ function renderStatus(st) {
   renderPipelineAndDetails(st);
   renderViewerCountPill(outputs);
 
-  // Configured Outputs Management List on /streams
+  // Configured Outputs Management List on /destinations
   renderConfiguredOutputsList(outputs);
 
-  // Layout Panel Buttons
+  const runningOutputs = outputs.filter((o) => String(o.state || '').toLowerCase() === 'running');
+  if ($('btn-bulk-restart')) $('btn-bulk-restart').hidden = runningOutputs.length < 2;
+  if ($('btn-restart-active-outputs')) {
+    $('btn-restart-active-outputs').hidden = runningOutputs.length === 0;
+    $('btn-restart-active-outputs').textContent = `Restart Active Outputs (${runningOutputs.length})`;
+  }
+
+  // Layout Panel Buttons (non-destructive: only rebuild when active slide changes)
+  const slideKey = String(view.active_slide || '');
   const slideWrap = $('slide-buttons');
-  slideWrap.replaceChildren();
-  SLIDES.forEach((s) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = `chip-btn${(view.active_slide || '') === s.id ? ' is-active' : ''}`;
-    b.textContent = s.label;
-    b.addEventListener('click', () =>
-      pushView({
-        ...view,
-        active_slide: s.id,
-        auto_cycle: s.id === '' ? true : false,
-      }),
-    );
-    slideWrap.appendChild(b);
-  });
+  if (slideWrap && (slideKey !== lastSlideKey || !slideWrap.children.length)) {
+    lastSlideKey = slideKey;
+    slideWrap.replaceChildren();
+    SLIDES.forEach((s) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `chip-btn${slideKey === s.id ? ' is-active' : ''}`;
+      b.textContent = s.label;
+      b.addEventListener('click', () =>
+        pushView({
+          ...latestStatus.view,
+          active_slide: s.id,
+          auto_cycle: s.id === '' ? true : false,
+        }),
+      );
+      slideWrap.appendChild(b);
+    });
+  }
   $('btn-cycle-toggle').textContent = view.auto_cycle ? 'Pause Auto-Cycle' : 'Resume Auto-Cycle';
-  $('layout-cycle-pill').textContent = view.auto_cycle ? 'AUTO-CYCLE ON' : 'PAUSED';
-  $('layout-cycle-pill').className = `state-pill ${view.auto_cycle ? 'is-running' : 'is-starting'}`;
+  $('layout-cycle-pill').textContent = view.auto_cycle ? 'Auto-Cycle On' : 'Paused';
+  $('layout-cycle-pill').className = `badge ${view.auto_cycle ? 'is-live' : 'is-warn'}`;
   $('chk-track-overlay').checked = view.show_track_overlay !== false;
   $('chk-clean-mode').checked = !!view.clean_mode;
   $('chk-vertical-mode').checked = !!view.vertical_mode;
   $('sel-lens').value = view.map_lens || 'auto';
 
   updateOverlayTabChrome();
-  $('pip-badge').textContent = st.pip?.enabled ? 'ACTIVE' : 'OFF';
-  $('pip-badge').className = `state-pill ${st.pip?.enabled ? 'is-running' : 'is-stopped'}`;
+  $('pip-badge').textContent = st.pip?.enabled ? 'Active' : 'Off';
+  $('pip-badge').className = `badge ${st.pip?.enabled ? 'is-live' : 'is-neutral'}`;
 
-  // Music Page (livemap.kmcd.dev style)
-  $('audio-track-count').textContent = `${playlist.length} tracks`;
+  // Soundtrack Mixer
+  $('audio-track-count').textContent = String(playlist.length);
   $('aud-toggle-icon').innerHTML = aud.playing
     ? '<rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />'
     : '<polygon points="7 5 20 12 7 19 7 5" />';
   $('aud-shuffle').classList.add('is-active');
   $('aud-shuffle').setAttribute('aria-pressed', 'true');
   $('aud-title').textContent = cur ? cur.title : 'No tracks found in music/out/';
-  const [styleLabel, badgeCls] = STYLE_BADGE[cur?.style] || [cur?.style || 'Ready', 'is-house'];
+  const [styleLabel] = STYLE_BADGE[cur?.style] || [cur?.style || 'Ready', 'is-neutral'];
   $('aud-style-badge').textContent = styleLabel;
-  $('aud-style-badge').className = `track-badge ${badgeCls}`;
+  $('aud-style-badge').className = 'badge is-neutral';
   $('aud-meta').textContent = cur ? cur.genre : 'Add MP3s to music/out/';
   $('aud-next-up').textContent = nxt && nxt.id !== cur?.id ? `Up next: ${nxt.title}` : '';
   $('aud-cur-time').textContent = fmtTime(aud.position_sec);
@@ -1746,41 +1863,58 @@ function renderStatus(st) {
   $('aud-progress-fill').style.width = `${pct}%`;
 
   const volPct = Math.round((aud.volume ?? 0.85) * 100);
-  $('aud-vol').value = String(volPct);
-  $('aud-vol-lbl').textContent = `${volPct}%`;
-  $('aud-fade').value = String(aud.crossfade_ms ?? 3500);
+  if (document.activeElement !== $('aud-vol')) {
+    $('aud-vol').value = String(volPct);
+    $('aud-vol-lbl').textContent = `${volPct}%`;
+  }
+  if (document.activeElement !== $('aud-fade')) {
+    $('aud-fade').value = String(aud.crossfade_ms ?? 3500);
+  }
 
+  const plKey = `${aud.current_index}:${aud.playing ? 1 : 0}:${playlist.map((t) => t.id).join(',')}`;
   const plEl = $('aud-playlist');
-  plEl.replaceChildren();
-  playlist.forEach((t, idx) => {
-    const isCur = idx === aud.current_index;
-    const isPlayingThis = isCur && aud.playing;
-    const [lbl, cls] = STYLE_BADGE[t.style] || [t.style || 'Track', 'is-house'];
-    const li = document.createElement('li');
-    li.className = `track-row${isCur ? ' is-current' : ''}`;
-    li.innerHTML = `
-      <span class="track-play-cell">
-        ${isPlayingThis
-          ? '<span class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>'
-          : String(idx + 1).padStart(2, '0')}
-      </span>
-      <div class="track-info">
-        <span class="track-name">${escapeHtml(t.title)}</span>
-        <span class="track-genre">${escapeHtml(t.genre)}</span>
-      </div>
-      <span class="track-badge ${cls}">${escapeHtml(lbl)}</span>
-      <span class="track-dur">${fmtTime(t.duration_sec)}</span>
-    `;
-    li.addEventListener('click', async () => {
-      if (isCur) {
-        await rpc.controlAudio({ action: 'toggle' });
-      } else {
-        await rpc.controlAudio({ action: 'select_track', track_id: t.id });
-      }
-      await refreshAll();
+  if (plEl && (plKey !== lastPlaylistKey || !plEl.children.length)) {
+    lastPlaylistKey = plKey;
+    plEl.replaceChildren();
+    playlist.forEach((t, idx) => {
+      const isCur = idx === aud.current_index;
+      const isPlayingThis = isCur && aud.playing;
+      const [lbl] = STYLE_BADGE[t.style] || [t.style || 'Track', 'is-neutral'];
+      const li = document.createElement('li');
+      li.className = `track-row${isCur ? ' is-current' : ''}`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'track-row-btn';
+      if (isCur) btn.setAttribute('aria-current', 'true');
+      btn.innerHTML = `
+        <span class="track-play-cell">
+          ${isPlayingThis
+            ? '<span class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>'
+            : String(idx + 1).padStart(2, '0')}
+        </span>
+        <span class="track-info">
+          <span class="track-name">${escapeHtml(t.title)}</span>
+          <span class="track-genre">${escapeHtml(t.genre)}</span>
+        </span>
+        <span class="badge is-neutral">${escapeHtml(lbl)}</span>
+        <span class="track-dur">${fmtTime(t.duration_sec)}</span>
+      `;
+      btn.addEventListener('click', async () => {
+        try {
+          if (isCur) {
+            await rpc.controlAudio({ action: 'toggle' });
+          } else {
+            await rpc.controlAudio({ action: 'select_track', track_id: t.id });
+          }
+          await refreshAll();
+        } catch (e: any) {
+          showToast(`Audio error: ${e?.message || e}`, 'error');
+        }
+      });
+      li.appendChild(btn);
+      plEl.appendChild(li);
     });
-    plEl.appendChild(li);
-  });
+  }
 
   // Account OAuth status badges & /streams rail live counters
   const k = st.keys || {};
@@ -2218,13 +2352,24 @@ function renderConfiguredOutputsList(outputs) {
       openEditOutputDrawer(o);
     });
     li.querySelector('[data-del-out]')?.addEventListener('click', async () => {
-      await rpc.deleteOutput(o.id);
-      if (editingOutputId === o.id) {
-        editingOutputId = null;
-        $('add-output-form').hidden = true;
+      const ok = await confirmAction(
+        `Remove "${o.name}"?`,
+        'This deletes the stream destination and any saved RTMP key for this output.',
+        'Remove Output',
+        true,
+      );
+      if (!ok) return;
+      try {
+        await rpc.deleteOutput(o.id);
+        if (editingOutputId === o.id) {
+          editingOutputId = null;
+          $('add-output-form').hidden = true;
+        }
+        showToast(`Removed ${o.name}`, 'info');
+        await refreshAll();
+      } catch (e: any) {
+        showToast(`Error removing output: ${e?.message || e}`, 'error');
       }
-      showToast(`Removed ${o.name}`);
-      await refreshAll();
     });
     ul.appendChild(li);
   });
@@ -2340,15 +2485,18 @@ function renderChat() {
   });
 
   const ul = $('chat-feed');
+  const wasNearBottom = ul.scrollHeight - ul.scrollTop - ul.clientHeight < 48 || ul.children.length === 0;
+  const prevScrollTop = ul.scrollTop;
   ul.replaceChildren();
   if (!filtered.length) {
     const li = document.createElement('li');
     li.className = 'chat-empty';
     li.innerHTML = `
-      <div class="mono">No matching chat messages yet.</div>
-      <a href="/streams" data-route="/streams" class="btn btn-secondary btn-sm">Configure Twitch Channel / YouTube OAuth</a>
+      <div>No matching chat messages yet.</div>
+      <a href="/destinations" data-route="/destinations" data-stab="accounts" class="btn btn-secondary btn-sm">Configure Twitch / YouTube OAuth</a>
     `;
     ul.appendChild(li);
+    if ($('btn-chat-jump')) $('btn-chat-jump').hidden = true;
     return;
   }
 
@@ -2356,7 +2504,6 @@ function renderChat() {
     const li = document.createElement('li');
     li.className = 'chat-item';
     const plat = (m.platform || 'system').toLowerCase();
-    const cls = plat === 'youtube' ? 'is-youtube' : plat === 'twitch' ? 'is-twitch' : 'is-system';
     const time = new Date((m.timestamp || 0) * 1000).toISOString().slice(11, 19);
     const role = m.author_badge ? ` [${m.author_badge}]` : '';
     li.innerHTML = `
@@ -2366,7 +2513,13 @@ function renderChat() {
     `;
     ul.appendChild(li);
   });
-  ul.scrollTop = ul.scrollHeight;
+  if (wasNearBottom) {
+    ul.scrollTop = ul.scrollHeight;
+    if ($('btn-chat-jump')) $('btn-chat-jump').hidden = true;
+  } else {
+    ul.scrollTop = prevScrollTop;
+    if ($('btn-chat-jump')) $('btn-chat-jump').hidden = false;
+  }
 }
 
 function formatEventDetails(raw) {
@@ -2397,6 +2550,9 @@ function formatEventDetails(raw) {
 function renderEvents() {
   const query = ($('log-search')?.value || '').trim().toLowerCase();
   const tbody = $('event-log-body');
+  // Preserve text selection while user is copying stderr or log lines
+  const sel = window.getSelection();
+  if (sel && sel.toString().length > 0 && tbody.contains(sel.anchorNode)) return;
   tbody.replaceChildren();
   const filtered = latestEvents.filter((e) => {
     if (
@@ -2410,7 +2566,7 @@ function renderEvents() {
     return true;
   });
   if (!filtered.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="mono" style="color:var(--text-muted);text-align:center;padding:2rem">No log entries found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="table-empty">No log entries found.</td></tr>';
     return;
   }
   filtered.slice(0, 120).forEach((e) => {
@@ -2421,10 +2577,10 @@ function renderEvents() {
     const detailText = formatEventDetails(e.details_json);
     const isOpen = expandedLogEventIds.has(e.id);
     tr.innerHTML = `
-      <td class="mono" style="white-space:nowrap;color:var(--text-muted)">${time}</td>
+      <td class="mono log-time">${time}</td>
       <td><span class="level-badge ${lvlCls}">${escapeHtml(level)}</span></td>
       <td class="mono">${escapeHtml(e.category)}</td>
-      <td class="mono" style="color:var(--cyan)">${escapeHtml(e.actor)}</td>
+      <td class="mono log-actor">${escapeHtml(e.actor)}</td>
       <td>
         <div>${escapeHtml(e.message)}</div>
         ${detailText ? `<details class="log-details" ${isOpen ? 'open' : ''}><summary>Inspect details</summary><pre class="log-stderr-box">${escapeHtml(detailText)}</pre></details>` : ''}
@@ -2462,25 +2618,60 @@ async function refreshAll(statusOnly = false) {
     }
   } catch {
     $('conn-dot').className = 'status-dot is-err';
+    if ($('conn-label')) $('conn-label').textContent = 'Disconnected';
+    if ($('conn-banner')) {
+      const ago = lastConnectedAt ? ` (last update ${Math.max(1, Math.round((Date.now() - lastConnectedAt) / 1000))}s ago)` : '';
+      if ($('conn-banner-text')) {
+        $('conn-banner-text').textContent = `Connection to coordinator lost${ago}. Telemetry and stream controls may be stale.`;
+      }
+      $('conn-banner').hidden = false;
+    }
   } finally {
     refreshInFlight = false;
   }
 }
 
-// --- Event Wiring ---
-$('btn-capture-now').addEventListener('click', async () => {
-  showToast('Capturing 16:9 and 9:16 previews...');
-  const meta = await rpc.capturePreview();
-  const okH = meta?.horizontal?.available;
-  const okV = meta?.vertical?.available;
-  showToast(okH || okV ? 'Captured live previews' : (meta?.horizontal?.last_error || 'Capture failed'));
-  await refreshAll();
+$('btn-conn-retry')?.addEventListener('click', () => {
+  void refreshAll(false);
 });
 
-// /streams sub-navigation rail
+$('btn-chat-jump')?.addEventListener('click', () => {
+  const ul = $('chat-feed');
+  if (ul) ul.scrollTop = ul.scrollHeight;
+  if ($('btn-chat-jump')) $('btn-chat-jump').hidden = true;
+});
+
+$('chat-feed')?.addEventListener('scroll', () => {
+  const ul = $('chat-feed');
+  if (!ul || !$('btn-chat-jump')) return;
+  const nearBottom = ul.scrollHeight - ul.scrollTop - ul.clientHeight < 48;
+  if (nearBottom) $('btn-chat-jump').hidden = true;
+});
+
+// --- Event Wiring ---
+$('btn-capture-now').addEventListener('click', async () => {
+  const btn = $('btn-capture-now') as HTMLButtonElement;
+  btn.disabled = true;
+  try {
+    showToast('Capturing 16:9 and 9:16 previews...', 'info');
+    const meta = await rpc.capturePreview();
+    const okH = meta?.horizontal?.available;
+    const okV = meta?.vertical?.available;
+    showToast(okH || okV ? 'Captured live previews' : (meta?.horizontal?.last_error || 'Capture failed'), okH || okV ? 'success' : 'error');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Capture error: ${e?.message || e}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// /destinations sub-navigation rail
 function setStreamsTab(tab: string) {
   document.querySelectorAll<HTMLElement>('#streams-subnav .settings-nav-item').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.stab === tab);
+    const active = btn.dataset.stab === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
   });
   document.querySelectorAll<HTMLElement>('#page-streams .settings-pane').forEach((pane) => {
     pane.classList.toggle('is-active', pane.dataset.spane === tab);
@@ -2605,12 +2796,43 @@ $('btn-net-clear')?.addEventListener('click', async () => {
 
 $('capture-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
-  const mode = $('cap-mode').value;
-  const engine = mode === 'fake' ? 'fake' : $('cap-engine').value;
-  await rpc.updateCaptureConfig(mode, engine);
-  showToast('Capture source saved (restart active streams to apply)');
-  await refreshAll();
+  try {
+    const mode = $('cap-mode').value;
+    const engine = mode === 'fake' ? 'fake' : $('cap-engine').value;
+    await rpc.updateCaptureConfig(mode, engine);
+    showToast('Capture source saved. Click Restart Active Outputs to apply.', 'success');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Failed to save capture source: ${e?.message || e}`, 'error');
+  }
 });
+
+async function restartAllRunningOutputs(triggerBtn?: HTMLButtonElement | null) {
+  const running = (latestStatus?.outputs || []).filter((o: any) => String(o.state || '').toLowerCase() === 'running');
+  if (!running.length) return showToast('No active outputs to restart', 'info');
+  const ok = await confirmAction(
+    `Restart ${running.length} active stream${running.length === 1 ? '' : 's'}?`,
+    `This restarts: ${running.map((o: any) => o.name).join(', ')}. Viewers may see a brief reconnect.`,
+    'Restart Active Outputs',
+    true,
+  );
+  if (!ok) return;
+  if (triggerBtn) triggerBtn.disabled = true;
+  try {
+    for (const o of running) {
+      await rpc.outputAction(o.id, 'restart');
+    }
+    showToast(`Restarted ${running.length} active output${running.length === 1 ? '' : 's'}`, 'success');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Error restarting outputs: ${e?.message || e}`, 'error');
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+$('btn-bulk-restart')?.addEventListener('click', () => restartAllRunningOutputs($('btn-bulk-restart')));
+$('btn-restart-active-outputs')?.addEventListener('click', () => restartAllRunningOutputs($('btn-restart-active-outputs')));
 
 $('cap-mode').addEventListener('change', () => {
   if ($('cap-mode').value === 'browser' && $('cap-engine').value === 'fake') {
@@ -2648,9 +2870,24 @@ $('add-output-form').addEventListener('submit', async (ev) => {
 });
 
 $('btn-switchover').addEventListener('click', async () => {
-  const res = await rpc.triggerBrowserSwitchover();
-  showToast(res.message || 'Switchover started');
-  await refreshAll();
+  const ok = await confirmAction(
+    'Reload capture browser?',
+    'This performs a browser switchover for the off-screen map renderer. Active RTMP encoders stay up, though frames may pause briefly.',
+    'Reload Browser',
+    false,
+  );
+  if (!ok) return;
+  const btn = $('btn-switchover') as HTMLButtonElement;
+  btn.disabled = true;
+  try {
+    const res = await rpc.triggerBrowserSwitchover();
+    showToast(res.message || 'Browser reload started', 'success');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Browser reload failed: ${e?.message || e}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $('btn-cycle-toggle').addEventListener('click', () => {
@@ -2727,7 +2964,7 @@ document.querySelectorAll<HTMLElement>('#ov-swatches .swatch').forEach((btn) => 
 document.querySelectorAll<HTMLElement>('[data-pip-snap]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const corner = btn.dataset.pipSnap;
-    const vertical = $('chk-vertical-mode').checked;
+    const vertical = isStageVertical();
     const canvasW = vertical ? 1080 : 3840;
     const canvasH = vertical ? 1920 : 2160;
     const w = Number($('pip-w').value) || 960;
@@ -2752,39 +2989,52 @@ $('overlay-form').addEventListener('submit', async (ev) => {
   saveCurrentOverlayDraft();
   const mins = Number($('ov-minutes').value) || 0;
   const targetLabel = activeOverlayLayout === 'vertical' ? '9:16 Vertical' : '16:9 Normal';
-  await rpc.setOverlay({
-    visible: true,
-    title: $('ov-title').value,
-    body: $('ov-body').value,
-    position: $('ov-position').value,
-    accent_color: $('ov-color').value,
-    expires_at: mins > 0 ? Math.floor(Date.now() / 1000) + mins * 60 : 0,
-    x_pct: Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0)),
-    y_pct: Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0)),
-    layout: activeOverlayLayout,
-  });
-  showToast(`Overlay pushed to ${targetLabel}`, 'success');
-  await refreshAll();
+  try {
+    await rpc.setOverlay({
+      visible: true,
+      title: $('ov-title').value,
+      body: $('ov-body').value,
+      position: $('ov-position').value,
+      accent_color: $('ov-color').value,
+      expires_at: mins > 0 ? Math.floor(Date.now() / 1000) + mins * 60 : 0,
+      x_pct: Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0)),
+      y_pct: Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0)),
+      layout: activeOverlayLayout,
+    });
+    showToast(`Overlay pushed to ${targetLabel}`, 'success');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Failed to push overlay: ${e?.message || e}`, 'error');
+  }
 });
 
 $('btn-ov-clear').addEventListener('click', async () => {
   const targetLabel = activeOverlayLayout === 'vertical' ? '9:16 Vertical' : '16:9 Normal';
-  await rpc.setOverlay({
-    visible: false,
-    title: '',
-    body: '',
-    position: $('ov-position').value,
-    accent_color: $('ov-color').value,
-    expires_at: 0,
-    x_pct: Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0)),
-    y_pct: Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0)),
-    layout: activeOverlayLayout,
-  });
+  try {
+    await rpc.setOverlay({
+      visible: false,
+      title: '',
+      body: '',
+      position: $('ov-position').value,
+      accent_color: $('ov-color').value,
+      expires_at: 0,
+      x_pct: Math.max(0, Math.min(95, Number($('ov-x-pct')?.value) || 0)),
+      y_pct: Math.max(0, Math.min(95, Number($('ov-y-pct')?.value) || 0)),
+      layout: activeOverlayLayout,
+    });
+    showToast(`${targetLabel} overlay hidden (draft preserved)`, 'info');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Failed to hide overlay: ${e?.message || e}`, 'error');
+  }
+});
+
+$('btn-ov-reset')?.addEventListener('click', () => {
   $('ov-title').value = '';
   $('ov-body').value = '';
   saveCurrentOverlayDraft();
-  showToast(`${targetLabel} overlay hidden`);
-  await refreshAll();
+  syncVisualStage();
+  showToast('Overlay draft cleared', 'info');
 });
 
 $('pip-form').addEventListener('submit', async (ev) => {
@@ -2903,7 +3153,9 @@ $('rot-enabled').addEventListener('change', () => {
 
 function syncPublishingEnabledUI() {
   const enabled = $('sch-enabled').checked;
-  $('sch-controls').classList.toggle('is-disabled-block', !enabled);
+  const ctrl = $('sch-controls') as HTMLElement;
+  ctrl.classList.toggle('is-disabled-block', !enabled);
+  (ctrl as any).inert = !enabled;
   $('btn-pub-digest').disabled = !enabled;
   $('btn-pub-digest').title = enabled ? 'Publish daily recap now' : 'Enable daily recap publishing first';
 }
@@ -2912,8 +3164,10 @@ $('sch-enabled').addEventListener('change', syncPublishingEnabledUI);
 
 function syncTimelapseScheduleUI() {
   const enabled = !!$('tl-enabled')?.checked;
-  if ($('tl-sched-controls')) {
-    $('tl-sched-controls').classList.toggle('is-disabled-block', !enabled);
+  const ctrl = $('tl-sched-controls') as HTMLElement | null;
+  if (ctrl) {
+    ctrl.classList.toggle('is-disabled-block', !enabled);
+    (ctrl as any).inert = !enabled;
   }
 }
 
@@ -3061,6 +3315,13 @@ $('btn-yt-discover').addEventListener('click', async () => {
 });
 
 $('btn-yt-disconnect').addEventListener('click', async () => {
+  const ok = await confirmAction(
+    'Disconnect YouTube account?',
+    'YouTube broadcast automation, chat sync, and OAuth stream-key discovery will stop until you reconnect.',
+    'Disconnect YouTube',
+    true,
+  );
+  if (!ok) return;
   try {
     await rpc.disconnectAccount('youtube');
     showToast('Disconnected YouTube account', 'info');
@@ -3124,6 +3385,13 @@ $('btn-tw-discover').addEventListener('click', async () => {
 });
 
 $('btn-tw-disconnect').addEventListener('click', async () => {
+  const ok = await confirmAction(
+    'Disconnect Twitch account?',
+    'Twitch IRC chat, title sync, and announcements will stop until you reconnect.',
+    'Disconnect Twitch',
+    true,
+  );
+  if (!ok) return;
   try {
     await rpc.disconnectAccount('twitch');
     showToast('Disconnected Twitch account', 'info');
@@ -3197,10 +3465,21 @@ $('btn-gen-digest').addEventListener('click', async () => {
 });
 
 $('btn-pub-digest').addEventListener('click', async () => {
-  const res = await rpc.generateDailyPost(false, true);
-  displayDigestResponse(res);
-  showToast(res.outcome?.published_any ? 'Daily recap published' : 'Publish attempted (check status banner)');
-  await refreshAll();
+  const ok = await confirmAction(
+    'Publish daily recap now?',
+    'This sends today\'s recap live to all enabled destinations (YouTube, Twitch, and webhook).',
+    'Publish Live',
+    false,
+  );
+  if (!ok) return;
+  try {
+    const res = await rpc.generateDailyPost(false, true);
+    displayDigestResponse(res);
+    showToast(res.outcome?.published_any ? 'Daily recap published' : 'Publish attempted (check status banner)', res.outcome?.published_any ? 'success' : 'warn');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Publish failed: ${e?.message || e}`, 'error');
+  }
 });
 
 $('btn-copy-yt').addEventListener('click', async () => {
@@ -3257,9 +3536,20 @@ $('btn-upload-live').addEventListener('click', async () => {
   const hours = Number($('tl-hours')?.value) || 24;
   const dur = Number($('tl-dur')?.value) || 45;
   const privacy = $('tl-privacy')?.value || 'unlisted';
-  const res = await rpc.triggerDailyUpload(false, hours, dur, privacy);
-  showToast(res.message || 'Heatmap video render & upload started', res.ok ? 'info' : 'error');
-  await refreshAll();
+  const ok = await confirmAction(
+    'Render and upload 24h timelapse?',
+    `This renders a ${dur}s MP4 from the last ${hours}h and uploads it to YouTube as "${privacy}".`,
+    'Render & Upload',
+    false,
+  );
+  if (!ok) return;
+  try {
+    const res = await rpc.triggerDailyUpload(false, hours, dur, privacy);
+    showToast(res.message || 'Heatmap video render & upload started', res.ok ? 'info' : 'error');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Upload failed: ${e?.message || e}`, 'error');
+  }
 });
 
 // Chat & Log filters
@@ -3291,8 +3581,21 @@ if (detailPanel) {
       const outId = actBtn.dataset.outId;
       const outName = actBtn.dataset.outName || outId;
       if (action === 'end-broadcast') {
-        const confirmed = window.confirm(
-          `End the live YouTube broadcast for "${outName}"?\n\nThis stops the encoder and marks the broadcast complete on YouTube. The next Start will create a fresh broadcast.`,
+        const confirmed = await confirmAction(
+          `End live broadcast for "${outName}"?`,
+          'This stops the encoder and marks the broadcast complete on YouTube. The next Start will create a new broadcast.',
+          'End Broadcast',
+          true,
+        );
+        if (!confirmed) return;
+      } else if (action === 'stop' || action === 'restart') {
+        const confirmed = await confirmAction(
+          `${action === 'stop' ? 'Stop' : 'Restart'} "${outName}"?`,
+          action === 'stop'
+            ? 'This stops the RTMP encoder for this destination.'
+            : 'This restarts the RTMP encoder. Viewers may see a brief reconnect.',
+          action === 'stop' ? 'Stop Stream' : 'Restart Stream',
+          action === 'stop',
         );
         if (!confirmed) return;
       }
@@ -3360,12 +3663,39 @@ if (pipelineGraphEl && typeof ResizeObserver !== 'undefined') {
 }
 window.addEventListener('resize', () => requestAnimationFrame(drawPipelineEdges));
 
+// Global Operator Keyboard Shortcuts
+document.addEventListener('keydown', (ev) => {
+  const target = ev.target as HTMLElement | null;
+  const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+  if (ev.key === 'Escape') {
+    const drawer = $('add-output-form');
+    if (drawer && !drawer.hidden) {
+      drawer.hidden = true;
+      editingOutputId = null;
+    }
+    return;
+  }
+  if (inInput || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (ev.key === '1') navigateTo('/', true);
+  else if (ev.key === '2') navigateTo('/stage', true);
+  else if (ev.key === '3') navigateTo('/destinations', true);
+  else if (ev.key === '4') navigateTo('/activity', true);
+  else if (ev.key === '/' && currentRoute === '/activity') {
+    ev.preventDefault();
+    const input = activeActivityTab === 'logs' ? $('log-search') : $('chat-search');
+    input?.focus();
+  } else if (ev.key === ' ' && currentRoute === '/stage' && activeStageTab === 'music') {
+    ev.preventDefault();
+    $('aud-toggle')?.click();
+  }
+});
+
 // Boot (honor ?tab=... and ?oauth=... / ?oauth_err=... callback params)
 navigateTo(window.location.pathname, false);
 (() => {
   const qs = new URLSearchParams(window.location.search);
   const tab = qs.get('tab');
-  if (window.location.pathname === '/streams' && tab) {
+  if ((window.location.pathname === '/streams' || window.location.pathname === '/destinations') && tab) {
     setStreamsTab(tab);
   }
   const oauthOk = qs.get('oauth');

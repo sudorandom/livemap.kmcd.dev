@@ -401,6 +401,11 @@ fn binary_fingerprint_for(path: &std::path::Path) -> Option<String> {
     Some(format!("{mtime}:{}", meta.len()))
 }
 
+/// Minimum pause before reconnecting a YouTube RTMP output to the same stream key.
+/// Reconnecting within a few seconds of an unexpected TLS drop or manual stop can wedge
+/// YouTube's ingest edge on "Preparing Stream" while it silently eats incoming packets.
+const YOUTUBE_RECONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub struct StreamManager {
     viewer_url: Arc<RwLock<String>>,
     collector_url: String,
@@ -425,6 +430,7 @@ pub struct StreamManager {
     streamer_http: reqwest::Client,
     streamer_health: Arc<RwLock<StreamerHealthSnapshot>>,
     drop_windows: Arc<RwLock<HashMap<String, DropWindow>>>,
+    last_stopped_at: Arc<RwLock<HashMap<String, std::time::Instant>>>,
 }
 
 impl StreamManager {
@@ -555,6 +561,7 @@ impl StreamManager {
                 .unwrap_or_else(|_| reqwest::Client::new()),
             streamer_health: Arc::new(RwLock::new(StreamerHealthSnapshot::default())),
             drop_windows: Arc::new(RwLock::new(HashMap::new())),
+            last_stopped_at: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -819,6 +826,7 @@ impl StreamManager {
                     continue;
                 };
                 if let Some(st) = rt_map.get_mut(id) {
+                    let prev_active = matches!(st.state, RunState::Running | RunState::Starting);
                     let state_str = item
                         .get("state")
                         .and_then(|v| v.as_str())
@@ -830,6 +838,11 @@ impl StreamManager {
                         "Error" => RunState::Error,
                         _ => RunState::Stopped,
                     };
+                    if prev_active && !matches!(st.state, RunState::Running | RunState::Starting) {
+                        self.last_stopped_at
+                            .write()
+                            .insert(id.to_string(), std::time::Instant::now());
+                    }
                     st.fps = item.get("fps").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                     if let Some(tf) = item.get("target_fps").and_then(|v| v.as_u64())
                         && tf > 0
@@ -1024,6 +1037,27 @@ impl StreamManager {
                 .map(|s| matches!(s.state, RunState::Running | RunState::Starting))
                 .unwrap_or(false);
             if !already_running {
+                let is_youtube = self
+                    .configs
+                    .read()
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.kind == OutputKind::Youtube)
+                    .unwrap_or(false);
+                if is_youtube {
+                    let remaining = self
+                        .last_stopped_at
+                        .read()
+                        .get(&id)
+                        .and_then(|t| YOUTUBE_RECONNECT_COOLDOWN.checked_sub(t.elapsed()));
+                    if let Some(rem) = remaining {
+                        log::info!(
+                            "[Streamer] Delaying auto-resume for YouTube output {id} ({:.0}s cooldown remaining for ingest reset)",
+                            rem.as_secs_f32()
+                        );
+                        continue;
+                    }
+                }
                 log::info!("[Streamer] Auto-resuming desired output {id}");
                 let _ = self.start_output(&id, "auto-resume").await;
             }
@@ -2468,15 +2502,39 @@ impl StreamManager {
             st.lagging = false;
             st.lag_reason.clear();
         }
+        self.last_stopped_at
+            .write()
+            .insert(id.to_string(), std::time::Instant::now());
     }
 
     pub async fn restart_output(&self, id: &str, actor: &str) -> Result<String, String> {
+        let is_youtube = self
+            .configs
+            .read()
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.kind == OutputKind::Youtube)
+            .unwrap_or(false);
         self.stop_output(id, actor).await;
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if is_youtube {
+            {
+                let mut map = self.runtime.write();
+                if let Some(st) = map.get_mut(id) {
+                    st.state = RunState::Starting;
+                    st.last_error = "Waiting 15s for YouTube ingest cooldown...".to_string();
+                }
+            }
+            tokio::time::sleep(YOUTUBE_RECONNECT_COOLDOWN).await;
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
         self.start_output(id, actor).await
     }
 
     fn mark_error(&self, id: &str, msg: &str) {
+        self.last_stopped_at
+            .write()
+            .insert(id.to_string(), std::time::Instant::now());
         let mut map = self.runtime.write();
         if let Some(st) = map.get_mut(id) {
             st.state = RunState::Error;

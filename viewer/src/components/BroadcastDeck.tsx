@@ -73,7 +73,7 @@ const SLIDE_META: Record<
       'Automated alerts spotted in live BGP routing feeds, flagging possible route leaks, hijacks, and sudden prefix drops.',
   },
   states: {
-    title: 'BGP State Breakdown',
+    title: 'BGP Events',
     dot: '#b0b0b0',
     explainer:
       'Blue marks routine updates, purple shows path hunting, orange signals flaps, and red flags breaks. Purple shields show DDoS mitigation.',

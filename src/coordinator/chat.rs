@@ -718,7 +718,7 @@ impl ChatHub {
     /// (deduped persistently via SQLite `announced_items`) plus periodic helpful reminders.
     async fn run_event_announcer_loop(self: Arc<Self>) {
         let periodic_tips = [
-            "Interactive submarine cable & IXP explorer: https://map.kmcd.dev | Stream soundtracks: https://livemap.kmcd.dev/#soundtracks",
+            "Interactive Internet Map: https://map.kmcd.dev | Stream soundtracks: https://livemap.kmcd.dev/#soundtracks",
             "Type !sources to see our live BGP/outage data feeds, or !music to see the current procedural Csound track.",
             "Every pulse on the map is a real-time BGP update from RIPE RIS Live and RouteViews. Source code: https://github.com/sudorandom/livemap.kmcd.dev",
         ];
