@@ -220,6 +220,7 @@ struct AppState {
     activity_ring: RwLock<RollingActivityRing>,
     metric_history: RwLock<Vec<livemap_proto::MetricHistoryPoint>>,
     country_volatility_history: RwLock<HashMap<String, Vec<(i64, f32)>>>,
+    country_prefix_baselines: RwLock<HashMap<String, u32>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2144,6 +2145,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial_metric_history = db.get_metric_history(Utc::now().timestamp() - 86400, 288);
     let initial_country_vol_history =
         db.get_country_volatility_history(Utc::now().timestamp() - 21_600);
+    let mut initial_country_baselines: HashMap<String, u32> = db
+        .get_metadata("country_prefix_baselines_v1")
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    for c in &initial_country_net_stats {
+        let total = c.ipv4_prefixes.saturating_add(c.ipv6_prefixes);
+        if total > 0 {
+            let entry = initial_country_baselines
+                .entry(c.country_code.clone())
+                .or_insert(0);
+            if total > *entry {
+                *entry = total;
+            }
+        }
+    }
 
     let app_state = Arc::new(AppState {
         subscribers: RwLock::new(Vec::new()),
@@ -2186,6 +2202,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         activity_ring: RwLock::new(RollingActivityRing::new()),
         metric_history: RwLock::new(initial_metric_history),
         country_volatility_history: RwLock::new(initial_country_vol_history),
+        country_prefix_baselines: RwLock::new(initial_country_baselines),
     });
 
     cisa::spawn_poller(app_state.cisa_cache.clone());
@@ -2295,12 +2312,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .collect()
                 };
 
+                // Persist 24h per-country prefix baselines so collector restarts never shrink
+                // small-country denominators into fake volatility spikes.
+                let baselines_json: Option<String> = {
+                    let warm = now.saturating_sub(mh_state.ingestion_start_ts) >= 10_800;
+                    let vc = mh_state.top_volatile_countries.read();
+                    if vc.is_empty() {
+                        None
+                    } else {
+                        let mut baselines = mh_state.country_prefix_baselines.write();
+                        for c in vc.iter() {
+                            if c.total_count == 0 {
+                                continue;
+                            }
+                            let entry = baselines.entry(c.country_code.clone()).or_insert(0);
+                            if warm || c.total_count > *entry {
+                                *entry = c.total_count;
+                            }
+                        }
+                        serde_json::to_string(&*baselines).ok()
+                    }
+                };
+
                 let db_c = mh_db.clone();
                 let point_db = point.clone();
                 let cv_rows_db = country_vol_rows.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     db_c.record_metric_history(&point_db);
                     db_c.record_country_volatility_history(now, &cv_rows_db);
+                    if let Some(json) = baselines_json {
+                        db_c.set_metadata("country_prefix_baselines_v1", &json);
+                    }
                 })
                 .await;
 
@@ -2561,6 +2603,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await;
             }
             let mut volatility = country_volatility(&c_mem_stats, anom_cutoff);
+            {
+                let baselines = s_mem_stats.country_prefix_baselines.read();
+                if !baselines.is_empty() {
+                    for entry in &mut volatility {
+                        if let Some(&saved) = baselines.get(&entry.country_code)
+                            && saved > entry.total_count
+                        {
+                            entry.total_count = saved;
+                            entry.percentage =
+                                (entry.event_count as f32 / saved as f32 * 100.0).min(100.0);
+                        }
+                    }
+                    volatility.sort_by(|a, b| {
+                        b.percentage
+                            .total_cmp(&a.percentage)
+                            .then_with(|| b.event_count.cmp(&a.event_count))
+                            .then_with(|| a.country_code.cmp(&b.country_code))
+                    });
+                }
+            }
             // Seed an initial point shortly after startup so sparklines draw immediately
             // rather than waiting for the first 5-minute snapshot tick.
             if tick_count == 2 && !volatility.is_empty() {
@@ -3825,6 +3887,7 @@ mod connect_rpc_tests {
             activity_ring: RwLock::new(RollingActivityRing::new()),
             metric_history: RwLock::new(Vec::new()),
             country_volatility_history: RwLock::new(HashMap::new()),
+            country_prefix_baselines: RwLock::new(HashMap::new()),
         });
         let classifier = Arc::new(Classifier::new(16, None, None));
         (state, classifier)
