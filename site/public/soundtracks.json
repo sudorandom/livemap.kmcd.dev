@@ -1,7 +1,7 @@
 {
   "album": "BGP Live Stream Sessions",
   "artist": "livemap.kmcd.dev",
-  "count": 20,
+  "count": 22,
   "tracks": [
     {
       "slug": "Midnight_Compiler_Loop",
@@ -26,6 +26,18 @@
       "durationSec": 205,
       "sizeLabel": "4.7 MB",
       "source": "Neon_Overpass.csd"
+    },
+    {
+      "slug": "Orbital_Colony_Launch",
+      "title": "Orbital Colony Launch",
+      "genre": "Brave Mecha Lo-Fi",
+      "style": "synthwave",
+      "styleLabel": "Synthwave",
+      "badgeClass": "is-chill",
+      "bpm": 96,
+      "durationSec": 196,
+      "sizeLabel": "4.5 MB",
+      "source": "Orbital_Colony_Launch.csd"
     },
     {
       "slug": "Dark_Mode_Telemetry",
@@ -134,6 +146,18 @@
       "durationSec": 197,
       "sizeLabel": "4.5 MB",
       "source": "Fireside_Routing_Table.csd"
+    },
+    {
+      "slug": "Zero_System_Telemetry",
+      "title": "Zero System Telemetry",
+      "genre": "Gundam Lo-Fi Homage",
+      "style": "chill_beats",
+      "styleLabel": "Chill Beats",
+      "badgeClass": "is-chill",
+      "bpm": 92,
+      "durationSec": 205,
+      "sizeLabel": "4.7 MB",
+      "source": "Zero_System_Telemetry.csd"
     },
     {
       "slug": "Packet_Loss_at_3AM",

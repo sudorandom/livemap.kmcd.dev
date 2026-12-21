@@ -33,6 +33,9 @@ impl ChatHub {
         let h_twitch = hub.clone();
         tokio::spawn(async move { h_twitch.run_twitch_irc_loop().await });
 
+        let h_eventsub = hub.clone();
+        tokio::spawn(async move { h_eventsub.run_twitch_eventsub_loop().await });
+
         let h_yt = hub.clone();
         tokio::spawn(async move { h_yt.run_youtube_chat_loop().await });
 
@@ -193,6 +196,26 @@ impl ChatHub {
                                 log::info!("[Chat] Twitch IRC joined channel: {line}");
                                 continue;
                             }
+                            if let Some((summary_text, details_json)) = parse_twitch_mod_irc(line) {
+                                log::info!("[Chat] Twitch MOD #{channel}: {summary_text}");
+                                self.db.log_event(
+                                    "chat",
+                                    "warn",
+                                    "twitch-mod",
+                                    &summary_text,
+                                    &details_json,
+                                );
+                                self.push_message(StoredChatMessage {
+                                    id: Uuid::new_v4().to_string(),
+                                    platform: "system".to_string(),
+                                    author: "Twitch Mod".to_string(),
+                                    author_badge: "MOD".to_string(),
+                                    text: summary_text,
+                                    timestamp: Utc::now().timestamp(),
+                                    is_command: false,
+                                });
+                                continue;
+                            }
                             if let Some(msg) = parse_twitch_privmsg(line) {
                                 log::info!(
                                     "[Chat] Twitch PRIVMSG #{channel} <{}> {}",
@@ -247,6 +270,195 @@ impl ChatHub {
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    }
+
+    async fn run_twitch_eventsub_loop(self: Arc<Self>) {
+        let mut next_ws_url = "wss://eventsub.wss.twitch.tv/ws".to_string();
+        let mut logged_missing_scope = false;
+
+        loop {
+            let Some(token) =
+                crate::coordinator::oauth::get_valid_twitch_token(&self.db, &self.http).await
+            else {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            };
+            let Some(client_id) = crate::coordinator::oauth::twitch_client_id(&self.db) else {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            };
+            let bearer = token.trim().trim_start_matches("oauth:").to_string();
+
+            // Resolve authenticated broadcaster user_id
+            let user_id = match self
+                .http
+                .get("https://api.twitch.tv/helix/users")
+                .header("Client-Id", &client_id)
+                .bearer_auth(&bearer)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    resp.json::<Value>().await.ok().and_then(|j| {
+                        j.pointer("/data/0/id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
+                }
+                _ => None,
+            };
+            let Some(broadcaster_id) = user_id else {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            };
+
+            match tokio_tungstenite::connect_async(&next_ws_url).await {
+                Ok((mut ws, _)) => {
+                    let mut reconnect_url: Option<String> = None;
+                    let mut scope_forbidden = false;
+
+                    while let Some(frame) = ws.next().await {
+                        let raw = match frame {
+                            Ok(Message::Text(text)) => text,
+                            Ok(Message::Ping(payload)) => {
+                                let _ = ws.send(Message::Pong(payload)).await;
+                                continue;
+                            }
+                            Ok(Message::Close(_)) | Err(_) => break,
+                            _ => continue,
+                        };
+                        let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+                            continue;
+                        };
+                        let msg_type = json
+                            .pointer("/metadata/message_type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        match msg_type {
+                            "session_welcome" => {
+                                if let Some(session_id) =
+                                    json.pointer("/payload/session/id").and_then(|v| v.as_str())
+                                {
+                                    let mut all_ok = true;
+                                    for sub_type in
+                                        ["automod.message.hold", "automod.message.update"]
+                                    {
+                                        let body = serde_json::json!({
+                                            "type": sub_type,
+                                            "version": "2",
+                                            "condition": {
+                                                "broadcaster_user_id": broadcaster_id,
+                                                "moderator_user_id": broadcaster_id,
+                                            },
+                                            "transport": {
+                                                "method": "websocket",
+                                                "session_id": session_id,
+                                            },
+                                        });
+                                        match self
+                                            .http
+                                            .post("https://api.twitch.tv/helix/eventsub/subscriptions")
+                                            .header("Client-Id", &client_id)
+                                            .bearer_auth(&bearer)
+                                            .json(&body)
+                                            .send()
+                                            .await
+                                        {
+                                            Ok(r) if r.status().is_success() => {}
+                                            Ok(r) if r.status().as_u16() == 403 => {
+                                                all_ok = false;
+                                                scope_forbidden = true;
+                                                if !logged_missing_scope {
+                                                    logged_missing_scope = true;
+                                                    self.db.log_event(
+                                                        "chat",
+                                                        "warn",
+                                                        "twitch-automod",
+                                                        "Twitch AutoMod logging needs reconnecting Twitch OAuth once to grant moderator:manage:automod",
+                                                        &serde_json::json!({ "subscription": sub_type }),
+                                                    );
+                                                }
+                                                break;
+                                            }
+                                            Ok(r) => {
+                                                all_ok = false;
+                                                log::warn!(
+                                                    "[Chat] Twitch EventSub {sub_type} failed (HTTP {})",
+                                                    r.status()
+                                                );
+                                            }
+                                            Err(err) => {
+                                                all_ok = false;
+                                                log::warn!(
+                                                    "[Chat] Twitch EventSub {sub_type} error: {err}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if all_ok {
+                                        logged_missing_scope = false;
+                                        log::info!(
+                                            "[Chat] Subscribed to Twitch EventSub AutoMod holds/updates"
+                                        );
+                                    }
+                                    if scope_forbidden {
+                                        break;
+                                    }
+                                }
+                            }
+                            "session_reconnect" => {
+                                if let Some(url) = json
+                                    .pointer("/payload/session/reconnect_url")
+                                    .and_then(|v| v.as_str())
+                                {
+                                    reconnect_url = Some(url.to_string());
+                                    break;
+                                }
+                            }
+                            "notification" => {
+                                if let Some((summary_text, details_json)) =
+                                    format_automod_eventsub_notification(&json)
+                                {
+                                    log::info!("[Chat] Twitch AutoMod: {summary_text}");
+                                    self.db.log_event(
+                                        "chat",
+                                        "warn",
+                                        "twitch-automod",
+                                        &summary_text,
+                                        &details_json,
+                                    );
+                                    self.push_message(StoredChatMessage {
+                                        id: Uuid::new_v4().to_string(),
+                                        platform: "system".to_string(),
+                                        author: "Twitch AutoMod".to_string(),
+                                        author_badge: "MOD".to_string(),
+                                        text: summary_text,
+                                        timestamp: Utc::now().timestamp(),
+                                        is_command: false,
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    if let Some(url) = reconnect_url {
+                        next_ws_url = url;
+                        continue;
+                    }
+                    next_ws_url = "wss://eventsub.wss.twitch.tv/ws".to_string();
+                    if scope_forbidden {
+                        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+                        continue;
+                    }
+                }
+                Err(err) => {
+                    log::warn!("[Chat] Twitch EventSub connect failed: {err}");
+                    next_ws_url = "wss://eventsub.wss.twitch.tv/ws".to_string();
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         }
     }
 
@@ -1052,6 +1264,104 @@ fn parse_innertube_action(action: &Value) -> Option<StoredChatMessage> {
     })
 }
 
+fn parse_irc_tags(line: &str) -> (std::collections::HashMap<&str, &str>, &str) {
+    let mut tags = std::collections::HashMap::new();
+    let Some(rest) = line.strip_prefix('@') else {
+        return (tags, line);
+    };
+    let Some((raw_tags, after)) = rest.split_once(' ') else {
+        return (tags, line);
+    };
+    for kv in raw_tags.split(';') {
+        if let Some((k, v)) = kv.split_once('=') {
+            tags.insert(k, v);
+        }
+    }
+    (tags, after)
+}
+
+fn parse_twitch_mod_irc(line: &str) -> Option<(String, Value)> {
+    let (tags, body) = parse_irc_tags(line);
+    if let Some((_, after)) = body.split_once(" CLEARCHAT #") {
+        let target = after.split_once(" :").map(|(_, u)| u.trim()).unwrap_or("");
+        if target.is_empty() {
+            return Some((
+                "Chat history cleared by moderator".to_string(),
+                serde_json::json!({ "action": "clearchat" }),
+            ));
+        }
+        if let Some(dur) = tags.get("ban-duration").copied().filter(|s| !s.is_empty()) {
+            return Some((
+                format!("Timed out {target} for {dur}s"),
+                serde_json::json!({ "action": "timeout", "user": target, "duration_sec": dur }),
+            ));
+        }
+        return Some((
+            format!("Banned {target} from Twitch chat"),
+            serde_json::json!({ "action": "ban", "user": target }),
+        ));
+    }
+    if let Some((_, after)) = body.split_once(" CLEARMSG #") {
+        let deleted_text = after.split_once(" :").map(|(_, t)| t.trim()).unwrap_or("");
+        let target = tags.get("login").copied().unwrap_or("unknown");
+        return Some((
+            format!("Deleted message from {target}: \"{deleted_text}\""),
+            serde_json::json!({ "action": "delete_msg", "user": target, "text": deleted_text }),
+        ));
+    }
+    None
+}
+
+fn format_automod_eventsub_notification(json: &Value) -> Option<(String, Value)> {
+    let sub_type = json
+        .pointer("/metadata/subscription_type")
+        .and_then(|v| v.as_str())?;
+    let ev = json.pointer("/payload/event")?;
+    let user = ev
+        .get("user_name")
+        .and_then(|v| v.as_str())
+        .or_else(|| ev.get("user_login").and_then(|v| v.as_str()))
+        .unwrap_or("unknown");
+    let text = ev
+        .pointer("/message/text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let reason = ev
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .or_else(|| ev.pointer("/automod/category").and_then(|v| v.as_str()))
+        .unwrap_or("AutoMod");
+
+    match sub_type {
+        "automod.message.hold" => Some((
+            format!("AutoMod held message from {user} ({reason}): \"{text}\""),
+            serde_json::json!({
+                "action": "automod_hold",
+                "user": user,
+                "reason": reason,
+                "text": text,
+            }),
+        )),
+        "automod.message.update" => {
+            let status = ev
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("updated");
+            Some((
+                format!("AutoMod {status} message from {user}: \"{text}\""),
+                serde_json::json!({
+                    "action": "automod_update",
+                    "status": status,
+                    "user": user,
+                    "reason": reason,
+                    "text": text,
+                }),
+            ))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1101,5 +1411,33 @@ mod tests {
         assert_eq!(msg.text, "!music :musical_note:");
         assert!(msg.is_command);
         assert_eq!(msg.timestamp, 1797792000);
+    }
+
+    #[test]
+    fn parses_twitch_mod_irc_and_automod_eventsub() {
+        let timeout_line =
+            "@ban-duration=600;room-id=123 :tmi.twitch.tv CLEARCHAT #sudorandom :spammer1";
+        let (msg, _) = parse_twitch_mod_irc(timeout_line).expect("timeout parsed");
+        assert_eq!(msg, "Timed out spammer1 for 600s");
+
+        let del_line =
+            "@login=noxiii_13;target-msg-id=abc :tmi.twitch.tv CLEARMSG #sudorandom :buy viewers";
+        let (del_msg, _) = parse_twitch_mod_irc(del_line).expect("clearmsg parsed");
+        assert_eq!(del_msg, "Deleted message from noxiii_13: \"buy viewers\"");
+
+        let hold = serde_json::json!({
+            "metadata": { "subscription_type": "automod.message.hold" },
+            "payload": {
+                "event": {
+                    "user_name": "noxiii_13",
+                    "reason": "automod",
+                    "automod": { "category": "smart_detection" },
+                    "message": { "text": "VIEWERS ON THE Stream_Promotion_bot" }
+                }
+            }
+        });
+        let (hold_msg, _) = format_automod_eventsub_notification(&hold).expect("hold parsed");
+        assert!(hold_msg.contains("noxiii_13"));
+        assert!(hold_msg.contains("VIEWERS ON THE Stream_Promotion_bot"));
     }
 }

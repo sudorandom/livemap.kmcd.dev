@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 const YOUTUBE_SCOPES: &str =
     "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl";
-const TWITCH_SCOPES: &str = "chat:read chat:edit channel:manage:broadcast moderator:manage:announcements channel:read:stream_key";
+const TWITCH_SCOPES: &str = "chat:read chat:edit channel:manage:broadcast moderator:manage:announcements moderator:manage:automod channel:read:stream_key";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredChannel {
