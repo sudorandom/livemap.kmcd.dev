@@ -168,6 +168,7 @@ function mapAudio(a?: AudioState) {
     current_index: curIdx,
     next_index: nxtIdx,
     position_sec: a?.positionSec ?? 0,
+    level_db: a?.levelDb ?? -96,
     playlist,
   };
 }

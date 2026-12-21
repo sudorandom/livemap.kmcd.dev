@@ -152,6 +152,8 @@ message AudioState {
     TrackInfo next_track = 6;
     uint32 position_sec = 7;
     repeated TrackInfo playlist = 8;
+    // Live mixed PCM output loudness in dBFS (e.g. -14.2; -96.0 when silent/paused).
+    float level_db = 9;
 }
 
 message ViewState {

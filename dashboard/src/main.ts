@@ -216,6 +216,23 @@ function confirmAction(title: string, message: string, okLabel = 'Confirm', isDa
   });
 }
 
+function fmtVolumeReadout(volPct: number): string {
+  const pct = Math.max(0, Math.round(volPct));
+  if (pct <= 0) return '0% (-∞ dB)';
+  const db = 20 * Math.log10(pct / 100);
+  const sign = db > 0.05 ? '+' : '';
+  return `${pct}% (${sign}${db.toFixed(1)} dB)`;
+}
+
+function fmtLevelDb(levelDb: number | undefined, playing: boolean): { text: string; cls: string } {
+  if (!playing || levelDb === undefined || !Number.isFinite(levelDb) || levelDb <= -90) {
+    return { text: '-∞ dBFS', cls: 'badge is-neutral mono' };
+  }
+  const text = `${levelDb.toFixed(1)} dBFS`;
+  const cls = levelDb >= -3 ? 'badge is-warn mono' : 'badge is-live mono';
+  return { text, cls };
+}
+
 function fmtBytesGb(bytes) {
   if (!bytes) return '0.0';
   return (bytes / 1024 ** 3).toFixed(1);
@@ -1865,7 +1882,13 @@ function renderStatus(st) {
   const volPct = Math.round((aud.volume ?? 0.85) * 100);
   if (document.activeElement !== $('aud-vol')) {
     $('aud-vol').value = String(volPct);
-    $('aud-vol-lbl').textContent = `${volPct}%`;
+    $('aud-vol-lbl').textContent = fmtVolumeReadout(volPct);
+  }
+  const lvlEl = $('aud-level-db');
+  if (lvlEl) {
+    const lvl = fmtLevelDb(aud.level_db, !!aud.playing);
+    lvlEl.textContent = lvl.text;
+    lvlEl.className = lvl.cls;
   }
   if (document.activeElement !== $('aud-fade')) {
     $('aud-fade').value = String(aud.crossfade_ms ?? 3500);
@@ -3072,8 +3095,13 @@ $('aud-mute').addEventListener('click', async () => {
   }
   await refreshAll();
 });
+$('aud-vol').addEventListener('input', (ev) => {
+  $('aud-vol-lbl').textContent = fmtVolumeReadout(Number((ev.target as any).value));
+});
 $('aud-vol').addEventListener('change', async (ev) => {
-  await rpc.controlAudio({ action: 'set_volume', volume: Number((ev.target as any).value) / 100 });
+  const pct = Number((ev.target as any).value);
+  $('aud-vol-lbl').textContent = fmtVolumeReadout(pct);
+  await rpc.controlAudio({ action: 'set_volume', volume: pct / 100 });
   await refreshAll();
 });
 $('aud-fade').addEventListener('change', async (ev) => {

@@ -2281,6 +2281,7 @@ fn audio_to_proto(a: &audio::AudioSnapshot) -> AudioState {
         next_track: MessageField::from(a.next_track().map(track_to_proto)),
         position_sec: a.position_sec,
         playlist: a.playlist.iter().cloned().map(track_to_proto).collect(),
+        level_db: a.level_db,
         ..Default::default()
     }
 }

@@ -37,6 +37,8 @@ pub struct AudioSnapshot {
     pub next_index: usize,
     pub position_sec: u32,
     pub playlist: Vec<TrackMeta>,
+    /// Live mixed PCM output level in dBFS (smoothed RMS; -96.0 when silent/paused).
+    pub level_db: f32,
     /// Monotonic counter incremented on every track change or explicit restart so the
     /// two-deck PCM crossfader always triggers a smooth transition.
     #[serde(skip)]
@@ -190,6 +192,7 @@ impl AudioEngine {
             next_index,
             position_sec: 0,
             playlist,
+            level_db: -96.0,
             track_epoch: 1,
         };
         let state = Arc::new(RwLock::new(initial));
@@ -651,6 +654,28 @@ async fn stop_decoder(slot: &mut Option<tokio::process::Child>) {
     }
 }
 
+fn compute_s16_rms_dbfs(pcm_s16le: &[u8]) -> f32 {
+    if pcm_s16le.len() < 2 {
+        return -96.0;
+    }
+    let mut sum_sq: f64 = 0.0;
+    let mut count: usize = 0;
+    for chunk in pcm_s16le.chunks_exact(2) {
+        let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f64 / 32768.0;
+        sum_sq += s * s;
+        count += 1;
+    }
+    if count == 0 {
+        return -96.0;
+    }
+    let rms = (sum_sq / count as f64).sqrt();
+    if rms <= 1e-5 {
+        -96.0
+    } else {
+        (20.0 * rms.log10()).clamp(-96.0, 0.0) as f32
+    }
+}
+
 /// Continuously mixes decoded 48kHz stereo s16le PCM with true two-deck equal-power
 /// crossfading into `fifo_path` whenever a downstream pipeline opens the FIFO for reading.
 async fn run_pcm_crossfade_writer(
@@ -665,6 +690,7 @@ async fn run_pcm_crossfade_writer(
             .open(&fifo_path)
             .await
         else {
+            state.write().level_db = -96.0;
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             continue;
         };
@@ -673,6 +699,7 @@ async fn run_pcm_crossfade_writer(
         let mut active_proc: Option<tokio::process::Child> = None;
         let mut fading_proc: Option<tokio::process::Child> = None;
         let mut fade = CrossfadeState::inactive();
+        let mut smoothed_db: f32 = -96.0;
 
         loop {
             let (playing, volume, crossfade_ms, track_epoch, track) = {
@@ -687,6 +714,8 @@ async fn run_pcm_crossfade_writer(
             };
 
             let Some(track) = track else {
+                smoothed_db = -96.0;
+                state.write().level_db = -96.0;
                 let silence = vec![0u8; CHUNK_SAMPLES * 2];
                 if out.write_all(&silence).await.is_err() {
                     break;
@@ -753,6 +782,13 @@ async fn run_pcm_crossfade_writer(
             };
 
             let out_s16 = mix_crossfade_chunk(&incoming, outgoing.as_deref(), &mut fade, volume);
+            let chunk_db = compute_s16_rms_dbfs(&out_s16);
+            smoothed_db = if smoothed_db <= -95.0 {
+                chunk_db
+            } else {
+                smoothed_db * 0.72 + chunk_db * 0.28
+            };
+            state.write().level_db = smoothed_db;
 
             if !fade.is_active() && fading_proc.is_some() {
                 stop_decoder(&mut fading_proc).await;
@@ -843,6 +879,7 @@ mod tests {
             next_index: next,
             position_sec: 42,
             playlist: tracks,
+            level_db: -96.0,
             track_epoch: 1,
         };
 

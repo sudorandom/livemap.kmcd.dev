@@ -85,7 +85,10 @@ function fillBaseLand(out: Uint8Array, r: number, g: number, b: number, a: numbe
 // The collector ranks all measured countries by percentage. Keep the original
 // sample minimums and shortlist for callouts, independent of the color layer.
 export function volatilityLeaders(countries: VolatileCountryItem[]): VolatileCountryItem[] {
-  return countries.filter((c) => c.eventCount >= 5 && c.totalCount >= 50).slice(0, 40);
+  return [...countries]
+    .filter((c) => c.eventCount >= 2 && c.totalCount >= 15 && c.percentage > 0)
+    .sort((a, b) => b.percentage - a.percentage || b.eventCount - a.eventCount)
+    .slice(0, 40);
 }
 
 export function buildChoroplethPalette(
@@ -139,14 +142,16 @@ export function buildChoroplethPalette(
     return populated > 0 ? lut : null;
   }
 
-  // Volatility lens
+  // Volatility lens (use the same 2+ events / 15+ prefixes floor as volatilityLeaders
+  // so orange/red countries on the map always match the bottom rankings)
   fillBaseLand(lut, 26, 36, 50, 180);
   let populated = 0;
   for (const c of volatileCountries) {
     const id = COUNTRY_TO_ID[c.countryCode.toUpperCase()];
     if (!id) continue;
+    const effectivePct = c.eventCount >= 2 && c.totalCount >= 15 ? c.percentage : 0;
     // Scale 0..6% anomalous prefix share with a gentle curve so 1-3% spikes glow clearly
-    const norm = Math.pow(Math.min(1, c.percentage / 6.0), 0.72);
+    const norm = Math.pow(Math.min(1, effectivePct / 6.0), 0.72);
     const [r, g, b, a] = sampleRamp(VOLATILITY_STOPS, norm);
     const o = id * 4;
     lut[o] = r;
