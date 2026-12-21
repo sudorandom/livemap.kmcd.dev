@@ -219,6 +219,7 @@ struct AppState {
     city_ips: city_ips::CityIpsCache,
     activity_ring: RwLock<RollingActivityRing>,
     metric_history: RwLock<Vec<livemap_proto::MetricHistoryPoint>>,
+    country_volatility_history: RwLock<HashMap<String, Vec<(i64, f32)>>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2141,6 +2142,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_default();
 
     let initial_metric_history = db.get_metric_history(Utc::now().timestamp() - 86400, 288);
+    let initial_country_vol_history =
+        db.get_country_volatility_history(Utc::now().timestamp() - 21_600);
 
     let app_state = Arc::new(AppState {
         subscribers: RwLock::new(Vec::new()),
@@ -2182,6 +2185,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         city_ips: city_ips::CityIpsCache::new(),
         activity_ring: RwLock::new(RollingActivityRing::new()),
         metric_history: RwLock::new(initial_metric_history),
+        country_volatility_history: RwLock::new(initial_country_vol_history),
     });
 
     cisa::spawn_poller(app_state.cisa_cache.clone());
@@ -2284,12 +2288,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..Default::default()
                 };
 
+                let country_vol_rows: Vec<(String, f32)> = {
+                    let vc = mh_state.top_volatile_countries.read();
+                    vc.iter()
+                        .map(|c| (c.country_code.clone(), c.percentage))
+                        .collect()
+                };
+
                 let db_c = mh_db.clone();
                 let point_db = point.clone();
+                let cv_rows_db = country_vol_rows.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     db_c.record_metric_history(&point_db);
+                    db_c.record_country_volatility_history(now, &cv_rows_db);
                 })
                 .await;
+
+                if !country_vol_rows.is_empty() {
+                    let cv_cutoff = now - 21_600;
+                    let mut cv_hist = mh_state.country_volatility_history.write();
+                    for (code, pct) in country_vol_rows {
+                        let series = cv_hist.entry(code).or_default();
+                        series.push((now, pct));
+                        series.retain(|(ts, _)| *ts >= cv_cutoff);
+                        if series.len() > 72 {
+                            let excess = series.len() - 72;
+                            series.drain(0..excess);
+                        }
+                    }
+                }
 
                 let mut hist = mh_state.metric_history.write();
                 hist.push(point);
@@ -2533,7 +2560,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .await;
             }
-            let volatility = country_volatility(&c_mem_stats, anom_cutoff);
+            let mut volatility = country_volatility(&c_mem_stats, anom_cutoff);
+            // Seed an initial point shortly after startup so sparklines draw immediately
+            // rather than waiting for the first 5-minute snapshot tick.
+            if tick_count == 2 && !volatility.is_empty() {
+                let mut cv_hist = s_mem_stats.country_volatility_history.write();
+                for entry in &volatility {
+                    let series = cv_hist.entry(entry.country_code.clone()).or_default();
+                    if series.is_empty() {
+                        series.push((now, entry.percentage));
+                    }
+                }
+            }
+            {
+                let cv_hist = s_mem_stats.country_volatility_history.read();
+                for entry in volatility.iter_mut().take(30) {
+                    let mut pts: Vec<f32> = cv_hist
+                        .get(&entry.country_code)
+                        .map(|series| series.iter().map(|(_, p)| *p).collect())
+                        .unwrap_or_default();
+                    pts.push(entry.percentage);
+                    entry.history_pct = pts;
+                }
+            }
             *s_mem_stats.top_volatile_countries.write() = volatility;
         }
     });
@@ -3775,6 +3824,7 @@ mod connect_rpc_tests {
             city_ips: city_ips::CityIpsCache::new(),
             activity_ring: RwLock::new(RollingActivityRing::new()),
             metric_history: RwLock::new(Vec::new()),
+            country_volatility_history: RwLock::new(HashMap::new()),
         });
         let classifier = Arc::new(Classifier::new(16, None, None));
         (state, classifier)

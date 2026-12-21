@@ -610,6 +610,80 @@ function hasRpkiData(rpki: RpkiSnapshot): boolean {
   );
 }
 
+/** Compact per-country 6h sparkline so persistent churn vs. sudden new spikes read at a glance. */
+function CountryVolatilitySparkline({
+  values,
+  color,
+  gradId,
+}: {
+  values: number[];
+  color: string;
+  gradId: string;
+}) {
+  const clean = values.map((v) => (Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0));
+  const maxVal = Math.max(1, ...clean);
+  const w = 160;
+  const h = 28;
+  const padX = 2;
+  const padTop = 3;
+  const padBot = 3;
+  const plotW = w - padX * 2;
+  const plotH = h - padTop - padBot;
+
+  const coords = clean.map((v, i) => {
+    const x = padX + (clean.length > 1 ? (i / (clean.length - 1)) * plotW : plotW);
+    const y = padTop + plotH - (v / maxVal) * plotH;
+    return [x, y] as const;
+  });
+  const linePts = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const areaPts = `${padX},${(padTop + plotH).toFixed(1)} ${linePts} ${(padX + plotW).toFixed(1)},${(padTop + plotH).toFixed(1)}`;
+  const [lastX, lastY] = coords[coords.length - 1];
+
+  return (
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      className="h-[1.6rem] w-full block overflow-visible"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.38" />
+          <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      <line
+        x1={padX}
+        y1={padTop + plotH}
+        x2={padX + plotW}
+        y2={padTop + plotH}
+        stroke="#1b2d45"
+        strokeWidth="1"
+      />
+      <line
+        x1={padX}
+        y1={padTop + plotH * 0.5}
+        x2={padX + plotW}
+        y2={padTop + plotH * 0.5}
+        stroke="#152438"
+        strokeWidth="0.75"
+        strokeDasharray="2 3"
+      />
+      <polygon points={areaPts} fill={`url(#${gradId})`} />
+      <polyline
+        points={linePts}
+        fill="none"
+        stroke={color}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <circle cx={lastX} cy={lastY} r="2.2" fill={color} />
+    </svg>
+  );
+}
+
 export function BroadcastDeck({
   telemetry,
   advanceSignal = 0,
@@ -1322,7 +1396,7 @@ export function BroadcastDeck({
 
             {displayedSlide === 'countries' && topCountries.length > 0 && (
               <div className="grid grid-cols-[1.35fr_1fr] gap-x-[1.15rem] items-center h-full">
-                <div className="grid grid-cols-2 gap-x-[1.35rem] gap-y-[0.58rem] items-center content-center">
+                <div className="grid grid-cols-2 gap-x-[1.25rem] gap-y-[0.42rem] items-center content-center">
                   {topCountries.map((c) => {
                     const pct = Math.max(0, Math.min(100, c.percentage));
                     const barWidth = Math.max(8, Math.min(100, (pct / maxCountryPct) * 100));
@@ -1332,9 +1406,11 @@ export function BroadcastDeck({
                       : tone === 'amber'
                         ? 'linear-gradient(90deg, #e05a14 0%, #ff9933 100%)'
                         : 'linear-gradient(90deg, #149c5e 0%, #2ee8a5 100%)';
+                    const lineColor = tone === 'crimson' ? '#ff5c6c' : tone === 'amber' ? '#ff9933' : '#2ee8a5';
                     const valueColor = tone === 'crimson' ? '#ff7a88' : tone === 'amber' ? '#ffad5c' : '#6bffc8';
+                    const hist = c.historyPct && c.historyPct.length >= 2 ? c.historyPct : null;
                     return (
-                      <div key={c.countryCode} className="space-y-[0.22rem] min-w-0">
+                      <div key={c.countryCode} className="space-y-[0.14rem] min-w-0">
                         <div className="flex items-baseline justify-between gap-[0.4rem] text-deck-body">
                           <span className="text-[#f4f8fd] font-semibold leading-[1.18] truncate min-w-0">
                             {countryNameFromCode(c.countryCode)}
@@ -1349,12 +1425,20 @@ export function BroadcastDeck({
                             {formatShortNumber(c.eventCount)} · {pct.toFixed(1)}%
                           </span>
                         </div>
-                        <div className="h-[0.34rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-[width] duration-700"
-                            style={{ width: `${barWidth}%`, background: barGradient }}
+                        {hist ? (
+                          <CountryVolatilitySparkline
+                            values={hist}
+                            color={lineColor}
+                            gradId={`cv-spark-${c.countryCode}`}
                           />
-                        </div>
+                        ) : (
+                          <div className="h-[0.34rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-[width] duration-700"
+                              style={{ width: `${barWidth}%`, background: barGradient }}
+                            />
+                          </div>
+                        )}
                       </div>
                     );
                   })}

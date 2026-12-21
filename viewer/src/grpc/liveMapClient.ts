@@ -102,6 +102,7 @@ export interface VolatileCountryItem {
   countryCode: string;
   eventCount: number;
   percentage: number;
+  historyPct?: number[];
 }
 
 export interface CountryNetworkStatItem {
@@ -494,6 +495,7 @@ export function mapSummaryResponse(
       countryCode: c.countryCode,
       eventCount: c.eventCount,
       percentage: c.percentage,
+      historyPct: c.historyPct,
     })),
     countryNetworkStats:
       resp.countryNetworkStats.length > 0

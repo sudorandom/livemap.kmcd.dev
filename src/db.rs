@@ -184,7 +184,15 @@ impl Db {
                      mitigation_asns INTEGER NOT NULL,
                      flapping_asns INTEGER NOT NULL,
                      flapping_cycles_5m INTEGER NOT NULL
-                 );"
+                 );
+                 CREATE TABLE IF NOT EXISTS country_volatility_history (
+                     ts INTEGER NOT NULL,
+                     country_code TEXT NOT NULL,
+                     percentage REAL NOT NULL,
+                     PRIMARY KEY (ts, country_code)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_country_vol_hist_ts
+                     ON country_volatility_history(ts);"
             );
 
             log::info!("Db::new: Schema batch complete. Running ALTER TABLE migrations...");
@@ -1127,6 +1135,57 @@ impl Db {
         }
         points.reverse();
         points
+    }
+
+    pub fn record_country_volatility_history(&self, ts: i64, rows: &[(String, f32)]) {
+        if rows.is_empty() {
+            return;
+        }
+        if let Ok(mut conn) = self.pool.get()
+            && let Ok(tx) = conn.transaction()
+        {
+            if let Ok(mut stmt) = tx.prepare_cached(
+                "INSERT OR REPLACE INTO country_volatility_history (ts, country_code, percentage)
+                 VALUES (?1, ?2, ?3)",
+            ) {
+                for (code, pct) in rows {
+                    let _ = stmt.execute(params![ts, code, *pct as f64]);
+                }
+            }
+            let prune_cutoff = ts - 21_600;
+            let _ = tx.execute(
+                "DELETE FROM country_volatility_history WHERE ts < ?1",
+                params![prune_cutoff],
+            );
+            let _ = tx.commit();
+        }
+    }
+
+    pub fn get_country_volatility_history(
+        &self,
+        since_ts: i64,
+    ) -> std::collections::HashMap<String, Vec<(i64, f32)>> {
+        let mut out: std::collections::HashMap<String, Vec<(i64, f32)>> =
+            std::collections::HashMap::new();
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare(
+                "SELECT ts, country_code, percentage
+                 FROM country_volatility_history
+                 WHERE ts >= ?1
+                 ORDER BY ts ASC",
+            )
+            && let Ok(mut rows) = stmt.query(params![since_ts])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                let ts = row.get::<_, i64>(0).unwrap_or(0);
+                let code = row.get::<_, String>(1).unwrap_or_default();
+                let pct = row.get::<_, f64>(2).unwrap_or(0.0) as f32;
+                if !code.is_empty() {
+                    out.entry(code).or_default().push((ts, pct));
+                }
+            }
+        }
+        out
     }
 
     pub fn record_activity_frame(&self, frame: &ActivityFrame) {

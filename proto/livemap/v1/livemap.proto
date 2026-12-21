@@ -142,6 +142,8 @@ message CountryInstabilityStats {
     uint32 event_count = 2;
     float percentage = 3;
     uint32 total_count = 4;
+    // Recent per-country volatility % history (oldest first, 5m buckets over 6h + live point)
+    repeated float history_pct = 5;
 }
 
 message CountryNetworkStats {
