@@ -117,38 +117,81 @@ impl ChatHub {
                             "CAP REQ :twitch.tv/tags twitch.tv/commands".into(),
                         ))
                         .await;
-                    if let Some(ref tok) = oauth {
-                        let pass = if tok.starts_with("oauth:") {
-                            tok.clone()
+                    let authed = if let Some(ref tok) = oauth {
+                        let clean_tok = tok.trim();
+                        let pass = if clean_tok.starts_with("oauth:") {
+                            clean_tok.to_string()
                         } else {
-                            format!("oauth:{tok}")
+                            format!("oauth:{clean_tok}")
                         };
                         let _ = ws.send(Message::Text(format!("PASS {pass}").into())).await;
                         let _ = ws
                             .send(Message::Text(format!("NICK {channel}").into()))
                             .await;
+                        true
                     } else {
                         let _ = ws.send(Message::Text("PASS SCHMOOPIIE".into())).await;
                         let _ = ws.send(Message::Text("NICK justinfan42424".into())).await;
-                    }
+                        false
+                    };
                     let _ = ws
                         .send(Message::Text(format!("JOIN #{channel}").into()))
                         .await;
-                    log::info!("[Chat] Connected to Twitch IRC #{channel}");
+                    log::info!(
+                        "[Chat] Connected to Twitch IRC #{channel} (authenticated={authed})"
+                    );
 
-                    while let Some(frame) = ws.next().await {
-                        let Ok(Message::Text(raw)) = frame else {
-                            if frame.is_err() {
+                    'ws_loop: while let Some(frame) = ws.next().await {
+                        let raw = match frame {
+                            Ok(Message::Text(text)) => text,
+                            Ok(Message::Ping(payload)) => {
+                                let _ = ws.send(Message::Pong(payload)).await;
+                                continue;
+                            }
+                            Ok(Message::Close(reason)) => {
+                                log::warn!("[Chat] Twitch IRC closed connection: {reason:?}");
                                 break;
                             }
-                            continue;
+                            Err(err) => {
+                                log::warn!("[Chat] Twitch IRC read error: {err}");
+                                break;
+                            }
+                            _ => continue,
                         };
                         for line in raw.lines() {
                             if let Some(rest) = line.strip_prefix("PING ") {
                                 let _ = ws.send(Message::Text(format!("PONG {rest}").into())).await;
                                 continue;
                             }
+                            if line.contains(" RECONNECT") {
+                                log::info!("[Chat] Twitch IRC requested RECONNECT");
+                                break 'ws_loop;
+                            }
+                            if line.contains(" NOTICE ") {
+                                log::warn!("[Chat] Twitch IRC NOTICE: {line}");
+                                if line.contains("Login authentication failed")
+                                    || line.contains("Improperly formatted auth")
+                                {
+                                    self.db.log_event(
+                                        "chat",
+                                        "error",
+                                        "twitch-irc",
+                                        &format!("Twitch IRC auth failed: {line}"),
+                                        &serde_json::json!({ "channel": channel }),
+                                    );
+                                }
+                                continue;
+                            }
+                            if line.contains(" JOIN #") {
+                                log::info!("[Chat] Twitch IRC joined channel: {line}");
+                                continue;
+                            }
                             if let Some(msg) = parse_twitch_privmsg(line) {
+                                log::info!(
+                                    "[Chat] Twitch PRIVMSG #{channel} <{}> {}",
+                                    msg.author,
+                                    msg.text
+                                );
                                 let reply = if msg.is_command {
                                     self.format_command_reply(&msg.text)
                                 } else {
@@ -156,12 +199,17 @@ impl ChatHub {
                                 };
                                 self.push_message(msg);
                                 if let Some(reply_text) = reply {
-                                    if oauth.is_some() {
-                                        let _ = ws
+                                    if authed {
+                                        if let Err(err) = ws
                                             .send(Message::Text(
                                                 format!("PRIVMSG #{channel} :{reply_text}").into(),
                                             ))
-                                            .await;
+                                            .await
+                                        {
+                                            log::warn!(
+                                                "[Chat] Failed to send Twitch IRC reply: {err}"
+                                            );
+                                        }
                                     }
                                     self.push_message(StoredChatMessage {
                                         id: Uuid::new_v4().to_string(),
@@ -176,9 +224,10 @@ impl ChatHub {
                             }
                         }
                     }
+                    log::info!("[Chat] Twitch IRC loop ended for #{channel}; reconnecting in 10s");
                 }
                 Err(err) => {
-                    log::debug!("[Chat] Twitch IRC reconnect pending: {err}");
+                    log::warn!("[Chat] Twitch IRC connect failed: {err}");
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
