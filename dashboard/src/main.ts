@@ -2229,11 +2229,11 @@ function renderViewerCountPill(outputs: any[]) {
     li.className = 'viewers-pop-row';
     li.innerHTML = `
       <span class="viewers-pop-name${isLive ? '' : ' is-offline'}">
+        <span class="viewers-pop-dot${isLive ? ' is-live' : ''}" aria-hidden="true"></span>
         ${iconHtml}
         <span>${escapeHtml(o.name)}</span>
-        <span class="viewers-pop-state${isLive ? ' is-live' : ''}">${isLive ? 'LIVE' : 'OFF'}</span>
       </span>
-      <span class="viewers-pop-count mono${count === 0 ? ' is-zero' : ''}">${isLive ? count.toLocaleString() : '0'}</span>
+      <span class="viewers-pop-count mono${count === 0 ? ' is-zero' : ''}">${isLive ? count.toLocaleString() : 'Off'}</span>
     `;
     listEl.appendChild(li);
   });

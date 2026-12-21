@@ -973,6 +973,11 @@ void main() {
   vec3 baseMap = texture(u_mapTex, v_uv).rgb;
   vec4 pulseSample = texture(u_pulseTex, v_uv);
   vec3 pulses = pulseSample.rgb * u_pulseDim;
+  // Lift isolated low-energy pulses so single events read clearly on quiet regions,
+  // while smoothly tapering to 1.0x where stacked pulses already have high energy.
+  float pulsePeak = max(max(pulses.r, pulses.g), pulses.b);
+  float soloBoost = mix(2.35, 1.0, smoothstep(0.05, 0.95, pulsePeak));
+  pulses *= soloBoost;
   vec3 bloom = texture(u_bloomTex, v_uv).rgb * u_bloomIntensity * u_pulseDim;
 
   // Dim the base map underneath strong error pulses so crimson/violet alerts look rich & opaque
