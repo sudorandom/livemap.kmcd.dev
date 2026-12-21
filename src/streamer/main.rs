@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
@@ -149,6 +149,7 @@ struct StreamerState {
     preview_h_meta: Arc<RwLock<StreamerPreviewMeta>>,
     preview_v: Arc<RwLock<Option<Vec<u8>>>>,
     preview_v_meta: Arc<RwLock<StreamerPreviewMeta>>,
+    preview_last_viewed: Arc<AtomicI64>,
 }
 
 fn canonical_variant_key(variant: &str, width: u32, height: u32) -> &'static str {
@@ -281,6 +282,7 @@ impl StreamerState {
             preview_h_meta: Arc::new(RwLock::new(StreamerPreviewMeta::default())),
             preview_v: Arc::new(RwLock::new(None)),
             preview_v_meta: Arc::new(RwLock::new(StreamerPreviewMeta::default())),
+            preview_last_viewed: Arc::new(AtomicI64::new(0)),
         })
     }
 
@@ -391,6 +393,7 @@ impl StreamerState {
             fps,
             vaapi_dev,
             in_slate_flag.clone(),
+            self.preview_last_viewed.clone(),
             Arc::new(move |jpeg| {
                 *pv_bytes.write() = Some(jpeg);
                 let mut m = pv_meta.write();
@@ -1457,20 +1460,29 @@ impl StreamerState {
                         let mut map = outputs_ref.write();
                         if let Some(st) = map.get_mut(&out_id) {
                             let target_fps = st.target_fps.max(1) as f64;
-                            if let Some((prev_t, prev_frame)) = last_sample {
-                                let dt = mono.duration_since(prev_t).as_secs_f64();
-                                if dt >= 0.4 && p.frame >= prev_frame {
-                                    let expected = (dt * target_fps).floor() as u64;
-                                    let actual = p.frame - prev_frame;
-                                    // Count frame deficit when running behind target by >2 frames
-                                    if expected > actual + 2 {
-                                        synth_dropped_total =
-                                            synth_dropped_total.saturating_add(expected - actual);
+                            if p.frame > 0 {
+                                match last_sample {
+                                    None => {
+                                        last_sample = Some((mono, p.frame));
+                                    }
+                                    Some((prev_t, prev_frame)) => {
+                                        let dt = mono.duration_since(prev_t).as_secs_f64();
+                                        // Evaluate over 5-second buckets so sub-second FLV pipe
+                                        // burst jitter (e.g. 12 + 18 frames across two 0.5s ticks)
+                                        // averages out instead of falsely accumulating dropped frames.
+                                        if dt >= 5.0 {
+                                            if p.frame >= prev_frame {
+                                                let expected = (dt * target_fps).floor() as u64;
+                                                let actual = p.frame - prev_frame;
+                                                if expected > actual + 3 {
+                                                    synth_dropped_total = synth_dropped_total
+                                                        .saturating_add(expected - actual);
+                                                }
+                                            }
+                                            last_sample = Some((mono, p.frame));
+                                        }
                                     }
                                 }
-                            }
-                            if p.frame > 0 {
-                                last_sample = Some((mono, p.frame));
                                 progress_window.push_back((mono, p.frame, p.out_time_secs));
                                 while progress_window.len() >= 2
                                     && mono.duration_since(progress_window[1].0).as_secs_f64()
@@ -1958,6 +1970,8 @@ async fn api_preview_jpg(
     State(st): State<Arc<StreamerState>>,
     Query(q): Query<OrientationQuery>,
 ) -> impl IntoResponse {
+    st.preview_last_viewed
+        .store(Utc::now().timestamp(), Ordering::Relaxed);
     let vertical = matches!(
         q.orientation
             .as_deref()

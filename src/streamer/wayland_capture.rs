@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
@@ -173,6 +173,7 @@ pub async fn spawn_wayland_capture(
     fps: u32,
     vaapi_dev: String,
     in_slate: Arc<AtomicBool>,
+    preview_last_viewed: Arc<AtomicI64>,
     on_preview: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
     on_slate_state: Arc<dyn Fn(bool) + Send + Sync>,
     on_log: Arc<dyn Fn(String) + Send + Sync>,
@@ -305,14 +306,16 @@ pub async fn spawn_wayland_capture(
         }
     });
 
-    // Lightweight preview capture every 2.5s via `grim` -> JPEG (~0.3% CPU, zero interference)
+    // On-demand, low-resolution preview capture via `grim` -> JPEG.
+    // Takes one warmup frame after startup, then only captures every 10s while a dashboard
+    // client has actively requested `/preview.jpg` within the last 30s (0% overhead when idle).
     let mut prev_shutdown = shutdown_tx.subscribe();
     let prev_rt = runtime_dir.clone();
     let prev_disp = wayland_display.clone();
     let preview_scale = if width.max(height) > 1920 {
-        "0.25"
+        "0.18"
     } else {
-        "0.5"
+        "0.35"
     };
     let preview_task = tokio::spawn(async move {
         if !has_binary("grim") {
@@ -321,15 +324,27 @@ pub async fn spawn_wayland_capture(
         // Brief warmup so Chromium finishes painting initial map frame
         tokio::select! {
             _ = prev_shutdown.changed() => return,
-            _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => {}
         }
-        let mut tick = tokio::time::interval(std::time::Duration::from_millis(2500));
+        if !*prev_shutdown.borrow()
+            && let Some(jpg) = capture_grim_jpeg(&prev_rt, &prev_disp, "HEADLESS-1", preview_scale).await
+        {
+            on_preview(jpg);
+        }
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tick.tick().await; // skip immediate tick right after warmup
         loop {
             tokio::select! {
                 _ = prev_shutdown.changed() => break,
                 _ = tick.tick() => {
                     if *prev_shutdown.borrow() {
                         break;
+                    }
+                    let last = preview_last_viewed.load(Ordering::Relaxed);
+                    let now = chrono::Utc::now().timestamp();
+                    if last == 0 || now.saturating_sub(last) > 30 {
+                        continue;
                     }
                     if let Some(jpg) = capture_grim_jpeg(&prev_rt, &prev_disp, "HEADLESS-1", preview_scale).await {
                         on_preview(jpg);
@@ -357,6 +372,27 @@ async fn capture_grim_jpeg(
     output_name: &str,
     scale: &str,
 ) -> Option<Vec<u8>> {
+    // Prefer native JPEG output from `grim` so we avoid spawning an extra `ffmpeg` transcoder.
+    if let Ok(Ok(jpg_out)) = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        Command::new("grim")
+            .args(["-t", "jpeg", "-q", "75", "-o", output_name, "-s", scale, "-"])
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("WAYLAND_DISPLAY", wayland_display)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output(),
+    )
+    .await
+        && jpg_out.status.success()
+        && jpg_out.stdout.len() > 2
+        && jpg_out.stdout[0] == 0xFF
+        && jpg_out.stdout[1] == 0xD8
+    {
+        return Some(jpg_out.stdout);
+    }
+
     let png_out = tokio::time::timeout(
         std::time::Duration::from_secs(4),
         Command::new("grim")
