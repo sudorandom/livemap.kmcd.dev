@@ -16,7 +16,7 @@ const MIN_CROSSFADE_MS: u32 = 500;
 const DEFAULT_CROSSFADE_MS: u32 = 3500;
 const MAX_CROSSFADE_MS: u32 = 12_000;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TrackMeta {
     pub id: String,
     pub title: String,
@@ -214,6 +214,8 @@ impl AudioEngine {
             ctrl_rx,
             track_changed_tx,
             fifo_path,
+            music_dir.to_path_buf(),
+            csd_dir.to_path_buf(),
         ));
         engine
     }
@@ -436,8 +438,104 @@ pub fn scan_music_library(music_dir: &Path, csd_dir: &Path) -> Vec<TrackMeta> {
     tracks
 }
 
+/// Cheap directory fingerprint of `.mp3` files in `music_dir` and `.csd` files in `csd_dir`
+/// so the background watcher only invokes `scan_music_library` when files change.
+fn music_library_fingerprint(music_dir: &Path, csd_dir: &Path) -> Vec<(String, u64, u64)> {
+    let mut fp = Vec::new();
+    for (dir, ext, prefix) in [(music_dir, "mp3", "m:"), (csd_dir, "csd", "c:")] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some(ext) {
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let (len, mtime) = entry
+                    .metadata()
+                    .map(|m| {
+                        let secs = m
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        (m.len(), secs)
+                    })
+                    .unwrap_or((0, 0));
+                fp.push((format!("{prefix}{name}"), len, mtime));
+            }
+        }
+    }
+    fp.sort();
+    fp
+}
+
+/// Reconciles a freshly scanned playlist with the live `AudioSnapshot` and `ShuffleBag`.
+/// Preserves the currently playing track (without interrupting playback or bumping `track_epoch`)
+/// whenever its `id` still exists in the new playlist.
+fn reconcile_playlist(
+    st: &mut AudioSnapshot,
+    bag: &mut ShuffleBag,
+    new_playlist: Vec<TrackMeta>,
+) -> Option<TrackMeta> {
+    if st.playlist == new_playlist {
+        return None;
+    }
+    let old_len = st.playlist.len();
+    let cur_id = st.current_track().map(|t| t.id);
+    let next_id = st.next_track().map(|t| t.id);
+
+    st.playlist = new_playlist;
+    let new_len = st.playlist.len();
+    log::info!("[Audio] Music library reloaded ({old_len} -> {new_len} tracks)");
+
+    if new_len == 0 {
+        st.current_index = 0;
+        st.next_index = 0;
+        bag.queue.clear();
+        bag.history.clear();
+        return None;
+    }
+
+    let mut track_changed = false;
+    if let Some(id) = cur_id
+        && let Some(idx) = st.playlist.iter().position(|t| t.id == id)
+    {
+        st.current_index = idx;
+    } else {
+        st.current_index = 0;
+        st.position_sec = 0;
+        st.track_epoch = st.track_epoch.wrapping_add(1);
+        track_changed = true;
+    }
+
+    bag.history.clear();
+    bag.refill(new_len, Some(st.current_index));
+
+    if let Some(nid) = next_id
+        && let Some(nidx) = st.playlist.iter().position(|t| t.id == nid)
+        && nidx != st.current_index
+    {
+        st.next_index = nidx;
+        bag.remove_index(nidx);
+    } else {
+        st.next_index = bag.pop_next(new_len, Some(st.current_index));
+    }
+
+    if track_changed {
+        st.current_track()
+    } else {
+        None
+    }
+}
+
 /// Real-time audio playlist coordinator with always-on Fisher-Yates shuffling and true
 /// two-deck equal-power crossfade PCM mixing (on both automatic and manual track switches).
+#[allow(clippy::too_many_arguments)]
 async fn run_audio_mixer(
     state: Arc<RwLock<AudioSnapshot>>,
     mut bag: ShuffleBag,
@@ -445,6 +543,8 @@ async fn run_audio_mixer(
     mut ctrl_rx: mpsc::Receiver<AudioCtrl>,
     track_changed_tx: broadcast::Sender<TrackMeta>,
     fifo_path: PathBuf,
+    music_dir: PathBuf,
+    csd_dir: PathBuf,
 ) {
     #[cfg(unix)]
     {
@@ -472,6 +572,11 @@ async fn run_audio_mixer(
     });
 
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut rescan_tick = tokio::time::interval(std::time::Duration::from_secs(15));
+    rescan_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    rescan_tick.tick().await; // skip immediate first tick (just scanned at startup)
+    let mut last_fp = music_library_fingerprint(&music_dir, &csd_dir);
+
     loop {
         tokio::select! {
             _ = tick.tick() => {
@@ -513,6 +618,30 @@ async fn run_audio_mixer(
                 };
                 if let Some(track) = changed {
                     let _ = track_changed_tx.send(track);
+                }
+            }
+            _ = rescan_tick.tick() => {
+                let m_dir = music_dir.clone();
+                let c_dir = csd_dir.clone();
+                let prev_fp = last_fp.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let fp = music_library_fingerprint(&m_dir, &c_dir);
+                    if fp == prev_fp {
+                        None
+                    } else {
+                        Some((fp, scan_music_library(&m_dir, &c_dir)))
+                    }
+                })
+                .await;
+                if let Ok(Some((new_fp, new_playlist))) = res {
+                    last_fp = new_fp;
+                    let changed = {
+                        let mut st = state.write();
+                        reconcile_playlist(&mut st, &mut bag, new_playlist)
+                    };
+                    if let Some(track) = changed {
+                        let _ = track_changed_tx.send(track);
+                    }
                 }
             }
         }
@@ -1054,5 +1183,51 @@ mod tests {
         let _ = mix_crossfade_chunk(&incoming, Some(&outgoing), &mut fade, 1.0);
         let mid_gain = fade.current_incoming_gain();
         assert!((mid_gain - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.02);
+    }
+
+    #[test]
+    fn reconcile_playlist_preserves_playing_track_across_additions_and_removals() {
+        let mk = |id: &str| TrackMeta {
+            id: id.to_string(),
+            title: id.to_string(),
+            genre: "Synthwave".to_string(),
+            style: "synthwave".to_string(),
+            bpm: 128,
+            duration_sec: 180,
+            file_path: format!("/tmp/{id}.mp3"),
+        };
+        let initial = vec![mk("Alpha"), mk("Beta"), mk("Gamma")];
+        let mut bag = ShuffleBag::new(initial.len(), 7);
+        let mut st = AudioSnapshot {
+            playing: true,
+            volume: 0.85,
+            shuffle: true,
+            crossfade_ms: DEFAULT_CROSSFADE_MS,
+            current_index: 1, // Beta
+            next_index: 2,    // Gamma
+            position_sec: 55,
+            playlist: initial,
+            level_db: -20.0,
+            track_epoch: 3,
+        };
+
+        // Insert a new track alphabetically before Beta: Beta shifts from index 1 -> 2
+        let updated = vec![mk("Alpha"), mk("Aardvark"), mk("Beta"), mk("Gamma")];
+        let changed = reconcile_playlist(&mut st, &mut bag, updated);
+        assert!(changed.is_none(), "active track should not be interrupted");
+        assert_eq!(st.playlist[st.current_index].id, "Beta");
+        assert_eq!(st.current_index, 2);
+        assert_eq!(st.playlist[st.next_index].id, "Gamma");
+        assert_eq!(st.position_sec, 55);
+        assert_eq!(st.track_epoch, 3);
+
+        // Removing the currently playing track triggers a clean switch to a valid track
+        let removed_active = vec![mk("Alpha"), mk("Gamma")];
+        let changed2 = reconcile_playlist(&mut st, &mut bag, removed_active);
+        assert!(changed2.is_some());
+        assert_eq!(st.current_index, 0);
+        assert_eq!(st.position_sec, 0);
+        assert_eq!(st.track_epoch, 4);
+        assert_ne!(st.next_index, st.current_index);
     }
 }
