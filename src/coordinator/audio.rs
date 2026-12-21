@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc};
@@ -269,6 +269,12 @@ pub fn scan_music_library(music_dir: &Path, csd_dir: &Path) -> Vec<TrackMeta> {
     if let Ok(entries) = std::fs::read_dir(csd_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                continue;
+            }
             if p.extension().and_then(|e| e.to_str()) != Some("csd") {
                 continue;
             }
@@ -309,13 +315,16 @@ pub fn scan_music_library(music_dir: &Path, csd_dir: &Path) -> Vec<TrackMeta> {
             .flatten()
             .map(|e| e.path())
             .filter(|p| {
-                matches!(
-                    p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .as_deref(),
-                    Some("mp3" | "wav" | "flac" | "ogg")
-                )
+                !p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.'))
+                    && matches!(
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .as_deref(),
+                        Some("mp3" | "wav" | "flac" | "ogg")
+                    )
             })
             .collect();
         files.sort();
@@ -376,21 +385,27 @@ async fn run_audio_mixer(
     let pcm_state = state.clone();
     let pcm_fifo = fifo_path.clone();
     let pcm_ctrl_tx = ctrl_tx;
+    let pcm_active = Arc::new(AtomicBool::new(false));
+    let pcm_active_writer = pcm_active.clone();
     tokio::spawn(async move {
-        run_pcm_crossfade_writer(pcm_state, pcm_fifo, pcm_ctrl_tx).await;
+        run_pcm_crossfade_writer(pcm_state, pcm_fifo, pcm_ctrl_tx, pcm_active_writer).await;
     });
 
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = tick.tick() => {
+                // When the PCM writer is attached to the FIFO, it owns sample-accurate
+                // `position_sec` and natural crossfade triggers so decoder buffer lead never
+                // races the wall clock. Only use the 1Hz timer when idle (no active stream).
+                if pcm_active.load(Ordering::Relaxed) {
+                    continue;
+                }
                 let changed = {
                     let mut st = state.write();
                     if st.playing && !st.playlist.is_empty() {
                         let dur = st.playlist[st.current_index].duration_sec.max(1);
                         st.position_sec += 1;
-                        // Trigger next track `crossfade_sec` before natural end so the outgoing
-                        // deck still has real audio left to smoothly crossfade out.
                         let fade_lead = ((st.crossfade_ms as f32) / 1000.0).ceil() as u32;
                         let trigger_at = if dur > fade_lead + 4 {
                             dur - fade_lead
@@ -682,8 +697,10 @@ async fn run_pcm_crossfade_writer(
     state: Arc<RwLock<AudioSnapshot>>,
     fifo_path: PathBuf,
     ctrl_tx: mpsc::Sender<AudioCtrl>,
+    pcm_active: Arc<AtomicBool>,
 ) {
     loop {
+        pcm_active.store(false, Ordering::Relaxed);
         // Opening a FIFO for write blocks until a streaming pipeline opens the read end.
         let Ok(mut out) = tokio::fs::OpenOptions::new()
             .write(true)
@@ -695,7 +712,11 @@ async fn run_pcm_crossfade_writer(
             continue;
         };
 
+        pcm_active.store(true, Ordering::Relaxed);
         let mut active_epoch: u64 = 0;
+        let mut active_frames_decoded: u64 = 0;
+        let mut last_reported_sec: u32 = u32::MAX;
+        let mut natural_fade_sent_epoch: u64 = 0;
         let mut active_proc: Option<tokio::process::Child> = None;
         let mut fading_proc: Option<tokio::process::Child> = None;
         let mut fade = CrossfadeState::inactive();
@@ -734,12 +755,18 @@ async fn run_pcm_crossfade_writer(
                     // killing it, so manual switches and natural transitions both crossfade smoothly.
                     fading_proc = active_proc.take();
                     fade.start(crossfade_ms, start_gain);
+                    log::info!(
+                        "[Audio] Crossfading ({crossfade_ms}ms) -> '{}'",
+                        track.title
+                    );
                 } else {
                     stop_decoder(&mut active_proc).await;
                     fade = CrossfadeState::inactive();
                 }
 
                 active_epoch = track_epoch;
+                active_frames_decoded = 0;
+                last_reported_sec = 0;
                 active_proc = spawn_pcm_decoder(&track.file_path);
             }
 
@@ -756,10 +783,34 @@ async fn run_pcm_crossfade_writer(
                 let (buf, empty_eof) = read_pcm_chunk(proc).await;
                 if empty_eof {
                     stop_decoder(&mut active_proc).await;
-                    let _ = ctrl_tx.try_send(AudioCtrl::NaturalEnd(active_epoch));
+                    if natural_fade_sent_epoch != active_epoch {
+                        natural_fade_sent_epoch = active_epoch;
+                        let _ = ctrl_tx.try_send(AudioCtrl::NaturalEnd(active_epoch));
+                    }
                     // Emit silence for one 20ms slice while mixer advances to next shuffled track
                     vec![0.0f32; CHUNK_SAMPLES]
                 } else {
+                    active_frames_decoded += CHUNK_FRAMES as u64;
+                    let decoded_sec = (active_frames_decoded / SAMPLE_RATE as u64) as u32;
+                    if decoded_sec != last_reported_sec {
+                        last_reported_sec = decoded_sec;
+                        let mut st = state.write();
+                        if st.track_epoch == active_epoch {
+                            st.position_sec = decoded_sec;
+                        }
+                    }
+                    // Sample-accurate natural crossfade trigger: advance `crossfade_ms + 1s`
+                    // before the end of the track while `active_proc` still has real audio to fade out.
+                    let dur_frames = (track.duration_sec.max(1) as u64) * (SAMPLE_RATE as u64);
+                    let fade_lead_frames =
+                        ((crossfade_ms as u64) * (SAMPLE_RATE as u64)) / 1000 + SAMPLE_RATE as u64;
+                    if dur_frames > fade_lead_frames + (SAMPLE_RATE as u64 * 4)
+                        && active_frames_decoded >= dur_frames - fade_lead_frames
+                        && natural_fade_sent_epoch != active_epoch
+                    {
+                        natural_fade_sent_epoch = active_epoch;
+                        let _ = ctrl_tx.try_send(AudioCtrl::NaturalEnd(active_epoch));
+                    }
                     buf
                 }
             } else {
