@@ -694,6 +694,25 @@ export function BroadcastDeck({
       .sort((a, b) => b.sharePct - a.sharePct || b.ipv6Prefixes - a.ipv6Prefixes)
       .slice(0, 4);
   }, [countryNetworkStats]);
+  const worstIpv6Countries = useMemo(() => {
+    const topCodes = new Set(topIpv6Countries.map((c) => c.countryCode));
+    const build = (minTotal: number) =>
+      countryNetworkStats
+        .filter((c) => c.countryCode && !topCodes.has(c.countryCode) && c.ipv4Prefixes + c.ipv6Prefixes >= minTotal)
+        .map((c) => {
+          const total = c.ipv4Prefixes + c.ipv6Prefixes;
+          return {
+            countryCode: c.countryCode,
+            ipv6Prefixes: c.ipv6Prefixes,
+            totalPrefixes: total,
+            sharePct: (c.ipv6Prefixes / total) * 100,
+          };
+        })
+        .sort((a, b) => a.sharePct - b.sharePct || b.totalPrefixes - a.totalPrefixes)
+        .slice(0, 4);
+    const large = build(500);
+    return large.length >= 4 ? large : build(100);
+  }, [countryNetworkStats, topIpv6Countries]);
   const hasIpv6 = topIpv6Countries.length > 0 && ipv4PrefixCount + ipv6PrefixCount > 0;
   const hasBackbone =
     regionalBackbone.length > 0 ||
@@ -856,13 +875,6 @@ export function BroadcastDeck({
   const activeLegend = activeMapLens !== 'live' ? LENS_LEGEND[activeMapLens] : null;
 
   // Derived time-series arrays from 24h metricHistory
-  const ipv6HistoryPct = useMemo(
-    () =>
-      metricHistory
-        .filter((p) => p.ipv4Prefixes + p.ipv6Prefixes > 0)
-        .map((p) => (p.ipv6Prefixes / (p.ipv4Prefixes + p.ipv6Prefixes)) * 100),
-    [metricHistory],
-  );
   const rpkiV4HistoryPct = useMemo(
     () =>
       metricHistory
@@ -1406,48 +1418,54 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'ipv6' && (
-              <div className="grid grid-cols-[1.45fr_1fr] gap-x-[1.15rem] items-center h-full">
-                <div className="grid grid-cols-[0.95fr_1.15fr] gap-x-[1.1rem] items-center min-w-0">
-                  <div className="flex flex-col justify-center gap-[0.42rem] min-w-0 border-r border-[#93c5fd]/14 pr-[0.95rem]">
-                    <div className="flex items-baseline justify-between font-mono-num">
-                      <span className="text-deck-value font-bold tracking-[0.04em] text-[#f4f8fd]">
-                        Global IPv6 Share
-                      </span>
-                      <span className="text-deck-title font-bold text-[#76e8ff]">
-                        {globalIpv6Pct.toFixed(1)}%
-                      </span>
-                    </div>
-                    <div className="h-[0.48rem] w-full rounded-full bg-[#091322] overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-[width] duration-700"
-                        style={{
-                          width: `${Math.max(4, Math.min(100, globalIpv6Pct))}%`,
-                          background: 'linear-gradient(90deg, #6b52e8 0%, #76e8ff 100%)',
-                          boxShadow: '0 0 10px rgba(118, 232, 255, 0.35)',
-                        }}
-                      />
-                    </div>
-                    <div className="flex items-baseline justify-between font-mono-num text-deck-label text-[#9eb6cf]">
-                      <span>
-                        <span className="text-[#c8b8ff] font-semibold">
-                          {formatShortNumber(ipv6PrefixCount)}
-                        </span>{' '}
-                        IPv6
-                      </span>
-                      <span>
-                        <span className="text-[#d5e5f5] font-semibold">
-                          {formatShortNumber(ipv4PrefixCount)}
-                        </span>{' '}
-                        IPv4
-                      </span>
-                    </div>
+              <div className="grid grid-cols-[0.88fr_1.06fr_1.06fr] gap-x-[1.05rem] items-center h-full">
+                <div className="flex flex-col justify-center gap-[0.42rem] min-w-0 border-r hud-divider pr-[0.95rem] h-full">
+                  <div className="flex items-baseline justify-between font-mono-num">
+                    <span className="text-deck-value font-bold tracking-[0.04em] text-[#f4f8fd]">
+                      Global IPv6 Share
+                    </span>
+                    <span className="text-deck-title font-bold text-[#76e8ff]">
+                      {globalIpv6Pct.toFixed(1)}%
+                    </span>
                   </div>
+                  <div className="h-[0.48rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-700"
+                      style={{
+                        width: `${Math.max(4, Math.min(100, globalIpv6Pct))}%`,
+                        background: 'linear-gradient(90deg, #6b52e8 0%, #76e8ff 100%)',
+                        boxShadow: '0 0 10px rgba(118, 232, 255, 0.35)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-baseline justify-between font-mono-num text-deck-label text-[#9eb6cf]">
+                    <span>
+                      <span className="text-[#c8b8ff] font-semibold">
+                        {formatShortNumber(ipv6PrefixCount)}
+                      </span>{' '}
+                      IPv6
+                    </span>
+                    <span>
+                      <span className="text-[#d5e5f5] font-semibold">
+                        {formatShortNumber(ipv4PrefixCount)}
+                      </span>{' '}
+                      IPv4
+                    </span>
+                  </div>
+                </div>
 
-                  <div className="grid grid-cols-2 gap-x-[1rem] gap-y-[0.52rem] content-center min-w-0">
+                <div className="flex flex-col justify-center gap-[0.38rem] min-w-0">
+                  <div className="flex items-baseline justify-between font-display text-deck-label font-bold uppercase tracking-[0.06em] text-[#76e8ff]">
+                    <span>Highest Adoption</span>
+                    <span className="font-mono-num font-normal text-[#8ea8c4] normal-case tracking-normal">
+                      prefix share
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-[0.9rem] gap-y-[0.46rem] content-center min-w-0">
                     {topIpv6Countries.map((c) => {
-                      const barW = Math.max(10, Math.min(100, (c.sharePct / maxIpv6CountryPct) * 100));
+                      const barW = Math.max(8, Math.min(100, (c.sharePct / maxIpv6CountryPct) * 100));
                       return (
-                        <div key={c.countryCode} className="space-y-[0.18rem] min-w-0">
+                        <div key={c.countryCode} className="space-y-[0.16rem] min-w-0">
                           <div className="flex items-baseline justify-between gap-[0.35rem] text-deck-detail">
                             <span className="text-[#f4f8fd] font-semibold leading-[1.18] truncate min-w-0">
                               {countryNameFromCode(c.countryCode)}
@@ -1474,17 +1492,42 @@ export function BroadcastDeck({
                   </div>
                 </div>
 
-                <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
-                  <MetricTrendChart
-                    title="IPv6 Share Over Time (24h)"
-                    series={[{ label: 'IPv6', color: '#76e8ff', values: ipv6HistoryPct }]}
-                    unit="%"
-                    decimals={1}
-                    minFloor={0}
-                    maxCeil={50}
-                    footerLeft={`${formatShortNumber(ipv6PrefixCount)} IPv6 prefixes`}
-                    footerRight={`${countryNetworkStats.filter((c) => c.ipv6Prefixes > 0).length} countries`}
-                  />
+                <div className="border-l hud-divider pl-[1.05rem] flex flex-col justify-center gap-[0.38rem] min-w-0 h-full">
+                  <div className="flex items-baseline justify-between font-display text-deck-label font-bold uppercase tracking-[0.06em] text-[#ff9e64]">
+                    <span>Lowest Adoption</span>
+                    <span className="font-mono-num font-normal text-[#8ea8c4] normal-case tracking-normal">
+                      500+ prefixes
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-[0.9rem] gap-y-[0.46rem] content-center min-w-0">
+                    {worstIpv6Countries.map((c) => {
+                      const barW = Math.max(4, Math.min(100, (c.sharePct / maxIpv6CountryPct) * 100));
+                      return (
+                        <div key={c.countryCode} className="space-y-[0.16rem] min-w-0">
+                          <div className="flex items-baseline justify-between gap-[0.35rem] text-deck-detail">
+                            <span className="text-[#f4f8fd] font-semibold leading-[1.18] truncate min-w-0">
+                              {countryNameFromCode(c.countryCode)}
+                              <span className="font-mono-num text-deck-label text-[#8ea8c4] ml-[0.25rem] whitespace-nowrap">
+                                {c.countryCode}
+                              </span>
+                            </span>
+                            <span className="font-mono-num text-deck-detail font-semibold text-[#ff9e64] shrink-0">
+                              {c.sharePct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="h-[0.28rem] w-full rounded-full bg-[#091322] overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-[width] duration-700"
+                              style={{
+                                width: `${barW}%`,
+                                background: 'linear-gradient(90deg, #ff5d5d 0%, #ff9e64 100%)',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
