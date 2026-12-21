@@ -1544,7 +1544,7 @@ export function BroadcastDeck({
                         <div className="text-deck-emphasis font-bold text-[#6ce0ff] leading-tight">
                           {backboneTotals.cables > 0 ? backboneTotals.cables.toLocaleString('en-US') : '609'}
                           <span className="text-deck-label font-normal text-[#9eb6cf] ml-[0.28rem]">
-                            / {backboneTotals.landings > 0 ? backboneTotals.landings.toLocaleString('en-US') : '1,780'} pts
+                            / {backboneTotals.landings > 0 ? backboneTotals.landings.toLocaleString('en-US') : '1,780'} landings
                           </span>
                         </div>
                       </div>
