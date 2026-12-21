@@ -46,7 +46,37 @@ export const COUNTRY_CENTROIDS: Record<string, [number, number]> = {
   UA: [48.4, 31.2], AE: [23.4, 53.8], GB: [55.4, -3.4], US: [39.8, -98.6],
   UY: [-32.5, -55.8], UZ: [41.4, 64.6], VE: [6.4, -66.6], VN: [14.1, 108.3],
   YE: [15.6, 48.5], ZM: [-13.1, 27.8], ZW: [-19.0, 29.2],
+  // City-states, microstates, and small island territories (<65px on country-ids.png)
+  AD: [42.5, 1.5], AG: [17.1, -61.8], AI: [18.2, -63.1], AS: [-14.3, -170.7],
+  AW: [12.5, -70.0], AX: [60.2, 19.9], BB: [13.2, -59.5], BL: [17.9, -62.8],
+  BM: [32.3, -64.8], BQ: [12.2, -68.3], CK: [-21.2, -159.8], CW: [12.2, -69.0],
+  DM: [15.4, -61.4], FO: [62.0, -6.8], GD: [12.1, -61.7], GG: [49.5, -2.6],
+  GI: [36.1, -5.4], GP: [16.3, -61.5], GU: [13.4, 144.8], IM: [54.2, -4.5],
+  IO: [-7.3, 72.4], JE: [49.2, -2.1], KI: [1.4, 173.0], KN: [17.3, -62.7],
+  KY: [19.3, -81.3], LC: [13.9, -61.0], LI: [47.2, 9.6], MC: [43.7, 7.4],
+  MF: [18.1, -63.1], MH: [7.1, 171.2], MO: [22.2, 113.5], MP: [15.2, 145.7],
+  MQ: [14.6, -61.0], MS: [16.7, -62.2], NF: [-29.0, 168.0], NR: [-0.5, 166.9],
+  NU: [-19.1, -169.9], PF: [-17.7, -149.4], PM: [46.9, -56.3], PN: [-25.1, -130.1],
+  PW: [7.5, 134.6], RE: [-21.1, 55.5], SC: [-4.7, 55.5], SH: [-16.0, -5.7],
+  SM: [43.9, 12.5], ST: [0.2, 6.6], SX: [18.0, -63.1], TC: [21.8, -71.8],
+  TO: [-21.2, -175.2], TV: [-8.5, 179.2], VA: [41.9, 12.5], VC: [13.3, -61.2],
+  VG: [18.4, -64.6], VI: [18.3, -64.9], WF: [-13.3, -176.2], WS: [-13.8, -172.1],
+  YT: [-12.8, 45.2],
 };
+
+/**
+ * Countries and territories too small (<65 pixels on the 4096x2048 choropleth mask)
+ * to read clearly as filled land polygons on the global projection. Rendered as
+ * gradient-colored dots on choropleth lenses (Volatility, IPv6, RPKI).
+ */
+export const MICROSTATE_CODES: ReadonlySet<string> = new Set([
+  'AD', 'AG', 'AI', 'AS', 'AW', 'AX', 'BB', 'BH', 'BL', 'BM', 'BN', 'BQ',
+  'CK', 'CV', 'CW', 'DM', 'FM', 'FO', 'GD', 'GG', 'GI', 'GP', 'GU', 'HK',
+  'IM', 'IO', 'JE', 'KI', 'KM', 'KN', 'KY', 'LC', 'LI', 'LU', 'MC', 'MF',
+  'MH', 'MO', 'MP', 'MQ', 'MS', 'MT', 'MU', 'MV', 'NF', 'NR', 'NU', 'PF',
+  'PM', 'PN', 'PW', 'RE', 'SC', 'SG', 'SH', 'SM', 'ST', 'SX', 'TC', 'TO',
+  'TT', 'TV', 'VA', 'VC', 'VG', 'VI', 'WF', 'WS', 'YT',
+]);
 
 /**
  * Projects (lat, lon) through the exact Mollweide + camera transform used by MAP_FRAG

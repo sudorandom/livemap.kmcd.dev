@@ -163,6 +163,68 @@ export function buildChoroplethPalette(
   return populated > 0 ? lut : null;
 }
 
+export interface LensDotSample {
+  code: string;
+  rgb: string;
+  r: number;
+  g: number;
+  b: number;
+  /** True when the country is elevated/noteworthy (e.g. amber/red volatility) and merits a stronger halo. */
+  elevated: boolean;
+}
+
+/**
+ * Computes exact gradient colors for a set of microstate/small-country codes using the
+ * same color stops and thresholds as `buildChoroplethPalette`.
+ */
+export function buildMicrostateLensDots(
+  lens: MapLens,
+  codes: ReadonlySet<string>,
+  countryNetworkStats: CountryNetworkStatItem[],
+  volatileCountries: VolatileCountryItem[],
+): LensDotSample[] {
+  if (lens === 'live' || lens === 'backbone') return [];
+  const out: LensDotSample[] = [];
+
+  if (lens === 'rpki') {
+    for (const c of countryNetworkStats) {
+      const code = c.countryCode.toUpperCase();
+      if (!codes.has(code)) continue;
+      const total = c.rpkiValid + c.rpkiInvalid + c.rpkiNotFound;
+      if (total < 5) continue;
+      const ratio = c.rpkiValid / total;
+      const [r, g, b] = sampleRamp(RPKI_STOPS, ratio);
+      out.push({ code, rgb: `rgb(${r}, ${g}, ${b})`, r, g, b, elevated: ratio >= 0.85 || ratio < 0.25 });
+    }
+    return out;
+  }
+
+  if (lens === 'ipv6') {
+    for (const c of countryNetworkStats) {
+      const code = c.countryCode.toUpperCase();
+      if (!codes.has(code)) continue;
+      const total = c.ipv4Prefixes + c.ipv6Prefixes;
+      if (total < 5) continue;
+      const share = c.ipv6Prefixes / total;
+      const norm = Math.min(1, share / 0.45);
+      const [r, g, b] = sampleRamp(IPV6_STOPS, norm);
+      out.push({ code, rgb: `rgb(${r}, ${g}, ${b})`, r, g, b, elevated: share >= 0.3 });
+    }
+    return out;
+  }
+
+  // Volatility lens
+  for (const c of volatileCountries) {
+    const code = c.countryCode.toUpperCase();
+    if (!codes.has(code)) continue;
+    const effectivePct = c.eventCount >= 2 && c.totalCount >= 15 ? c.percentage : 0;
+    const norm = Math.pow(Math.min(1, effectivePct / 6.0), 0.72);
+    const [r, g, b] = sampleRamp(VOLATILITY_STOPS, norm);
+    out.push({ code, rgb: `rgb(${r}, ${g}, ${b})`, r, g, b, elevated: effectivePct >= 1.0 });
+  }
+  return out;
+}
+
 export const LENS_LEGEND: Record<
   Exclude<MapLens, 'live'>,
   { label: string; lowLabel: string; highLabel: string; gradient: string }

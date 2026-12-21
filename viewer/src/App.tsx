@@ -12,6 +12,7 @@ import { SnapshotView, type SnapshotConfig } from './components/SnapshotView';
 import { TimelapseView, type TimelapseConfig } from './components/TimelapseView';
 import { VerticalBroadcastLayout } from './components/VerticalBroadcastLayout';
 import { VolatilityLabelsOverlay } from './components/VolatilityLabelsOverlay';
+import { MicrostateDotsOverlay } from './components/MicrostateDotsOverlay';
 import { buildChoroplethPalette, type MapLens } from './engine/choropleth';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import {
@@ -652,6 +653,22 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
               visible
               hubs={telemetry.peeringHubs}
               regionalBackbone={telemetry.regionalBackbone}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+          <OverlayLayer
+            active={
+              effectiveMapLens === 'ipv6' ||
+              effectiveMapLens === 'rpki' ||
+              effectiveMapLens === 'volatility'
+            }
+          >
+            <MicrostateDotsOverlay
+              lens={effectiveMapLens}
+              countryStats={telemetry.countryNetworkStats}
+              volatileCountries={telemetry.volatileCountries}
               camera={GLOBAL_CAMERA}
               mapScale={rendererRef.current?.getMapScale() ?? 0.80}
               aspect={aspect}
