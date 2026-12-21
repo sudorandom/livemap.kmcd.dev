@@ -267,7 +267,58 @@ let lastConnectedAt = 0;
 let lastSlideKey = '';
 let lastPlaylistKey = '';
 
-function setActivityTab(tab: 'chat' | 'logs') {
+const CHAT_PLATFORMS = new Set(['youtube', 'twitch', 'system']);
+const LOG_CATEGORIES = new Set(['stream', 'human', 'browser', 'audio', 'digest', 'upload']);
+
+function buildActivityUrl(tab: 'chat' | 'logs'): string {
+  const qs = new URLSearchParams();
+  if (tab === 'chat') {
+    if (chatPlatformFilter && CHAT_PLATFORMS.has(chatPlatformFilter)) {
+      qs.set('platform', chatPlatformFilter);
+    }
+    const q = ($('chat-search')?.value || '').trim();
+    if (q) qs.set('q', q);
+  } else {
+    if (logCategoryFilter && LOG_CATEGORIES.has(logCategoryFilter)) {
+      qs.set('category', logCategoryFilter);
+    }
+    const q = ($('log-search')?.value || '').trim();
+    if (q) qs.set('q', q);
+  }
+  const suffix = qs.toString();
+  return `/activity/${tab}${suffix ? `?${suffix}` : ''}`;
+}
+
+function syncActivityUrl(push = false) {
+  if (currentRoute !== '/activity') return;
+  const nextUrl = buildActivityUrl(activeActivityTab);
+  const currentUrl = `${window.location.pathname}${window.location.search}`;
+  if (currentUrl !== nextUrl) {
+    if (push) window.history.pushState({}, '', nextUrl);
+    else window.history.replaceState({}, '', nextUrl);
+  }
+}
+
+function applyActivityFiltersFromUrl(tab: 'chat' | 'logs') {
+  const qs = new URLSearchParams(window.location.search);
+  if (tab === 'chat') {
+    const plat = (qs.get('platform') || '').toLowerCase();
+    chatPlatformFilter = CHAT_PLATFORMS.has(plat) ? plat : '';
+    document.querySelectorAll<HTMLElement>('#chat-filters .chip-btn').forEach((b) => {
+      b.classList.toggle('is-active', (b.dataset.chatPlat || '') === chatPlatformFilter);
+    });
+    if ($('chat-search')) $('chat-search').value = qs.get('q') || '';
+  } else {
+    const cat = (qs.get('category') || '').toLowerCase();
+    logCategoryFilter = LOG_CATEGORIES.has(cat) ? cat : '';
+    document.querySelectorAll<HTMLElement>('#log-filters .chip-btn').forEach((b) => {
+      b.classList.toggle('is-active', (b.dataset.logCat || '') === logCategoryFilter);
+    });
+    if ($('log-search')) $('log-search').value = qs.get('q') || '';
+  }
+}
+
+function setActivityTab(tab: 'chat' | 'logs', updateUrl = true) {
   activeActivityTab = tab;
   document.querySelectorAll<HTMLElement>('#activity-subnav .seg-tab').forEach((btn) => {
     const active = btn.dataset.actTab === tab;
@@ -277,6 +328,9 @@ function setActivityTab(tab: 'chat' | 'logs') {
   document.querySelectorAll<HTMLElement>('#page-activity .sub-pane').forEach((pane) => {
     pane.classList.toggle('is-active', pane.dataset.actPane === tab);
   });
+  if (updateUrl) {
+    syncActivityUrl(true);
+  }
   if (tab === 'chat') {
     markChatSeen();
     updateChatNavBadge();
@@ -300,9 +354,12 @@ function resolveRoute(raw: string): { page: string; url: string; destTab?: strin
     const tab = DESTINATIONS_TABS.has(sub) ? sub : 'input';
     return { page: '/destinations', url: `/destinations/${tab}`, destTab: tab };
   }
-  if (path === '/chat') return { page: '/activity', url: '/activity', actTab: 'chat' };
-  if (path === '/logs') return { page: '/activity', url: '/activity', actTab: 'logs' };
-  if (path === '/activity') return { page: '/activity', url: '/activity' };
+  if (path === '/chat' || path === '/activity' || path === '/activity/chat') {
+    return { page: '/activity', url: '/activity/chat', actTab: 'chat' };
+  }
+  if (path === '/logs' || path === '/activity/logs') {
+    return { page: '/activity', url: '/activity/logs', actTab: 'logs' };
+  }
   return { page: '/', url: '/' };
 }
 
@@ -310,8 +367,9 @@ function navigateTo(route, push = true) {
   const resolved = resolveRoute(route || '/');
   currentRoute = resolved.page;
   if (push) {
-    if (window.location.pathname !== resolved.url) {
-      window.history.pushState({}, '', resolved.url);
+    const nextUrl = resolved.page === '/activity' ? buildActivityUrl(resolved.actTab || 'chat') : resolved.url;
+    if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+      window.history.pushState({}, '', nextUrl);
     }
   } else if (window.location.pathname !== resolved.url) {
     window.history.replaceState({}, '', `${resolved.url}${window.location.search}`);
@@ -333,19 +391,18 @@ function navigateTo(route, push = true) {
     setStreamsTab(resolved.destTab || 'input', false);
   }
   if (resolved.page === '/activity') {
-    if (resolved.actTab) setActivityTab(resolved.actTab);
-    else if (activeActivityTab === 'chat') {
-      markChatSeen();
-      updateChatNavBadge();
-      requestAnimationFrame(() => {
-        if (chatAutoFollow) scrollChatToBottom(false);
-      });
+    const tab = resolved.actTab || 'chat';
+    if (!push) {
+      applyActivityFiltersFromUrl(tab);
     }
+    setActivityTab(tab, false);
+    if (tab === 'chat') renderChat();
+    else renderEvents();
   }
 }
 
 document.querySelectorAll<HTMLElement>('#activity-subnav .seg-tab').forEach((btn) => {
-  btn.addEventListener('click', () => setActivityTab(btn.dataset.actTab === 'logs' ? 'logs' : 'chat'));
+  btn.addEventListener('click', () => setActivityTab(btn.dataset.actTab === 'logs' ? 'logs' : 'chat', true));
 });
 
 document.addEventListener('click', (ev) => {
@@ -3819,19 +3876,27 @@ document.querySelectorAll<HTMLElement>('#chat-filters .chip-btn').forEach((btn) 
   btn.addEventListener('click', () => {
     chatPlatformFilter = btn.dataset.chatPlat || '';
     document.querySelectorAll('#chat-filters .chip-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+    syncActivityUrl(true);
     renderChat();
   });
 });
-$('chat-search').addEventListener('input', renderChat);
+$('chat-search').addEventListener('input', () => {
+  syncActivityUrl(false);
+  renderChat();
+});
 
 document.querySelectorAll<HTMLElement>('#log-filters .chip-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     logCategoryFilter = btn.dataset.logCat || '';
     document.querySelectorAll('#log-filters .chip-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+    syncActivityUrl(true);
     void refreshAll();
   });
 });
-$('log-search').addEventListener('input', renderEvents);
+$('log-search').addEventListener('input', () => {
+  syncActivityUrl(false);
+  renderEvents();
+});
 
 // Delegated actions inside Selected Node Details panel + SVG edge resize observer
 const detailPanel = $('node-detail-panel');
