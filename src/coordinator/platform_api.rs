@@ -227,7 +227,8 @@ impl PlatformSync {
     async fn run_viewer_count_loop(self: Arc<Self>) {
         // Initial short delay so startup finishes cleanly before first API poll
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+        // 60s poll keeps YouTube Data API usage low (~1,440 units/day for videos.list + ~720 for liveStreams.list)
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
         let mut tick_count: u64 = 0;
         loop {
             ticker.tick().await;

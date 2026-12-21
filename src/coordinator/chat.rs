@@ -289,47 +289,12 @@ impl ChatHub {
                 }
             }
 
-            // Primary path: zero-quota YouTube InnerTube live chat (~3s latency)
+            // Primary path: zero-quota YouTube InnerTube live chat (~3s latency, read-only)
             if let Some(ref mut sess) = innertube_session {
-                let was_bootstrap = sess.is_bootstrap;
                 match self.poll_innertube_chat(sess).await {
                     Ok((messages, delay_ms)) => {
-                        let now_ts = Utc::now().timestamp();
                         for msg in messages {
-                            let is_cmd = msg.is_command;
-                            let msg_text = msg.text.clone();
-                            let msg_ts = msg.timestamp;
-                            let inserted = self.push_message(msg);
-                            // Only reply to fresh live commands (never backlog from initial attach)
-                            if inserted
-                                && !was_bootstrap
-                                && is_cmd
-                                && (now_ts - msg_ts).abs() <= 90
-                                && let Some(reply_text) = self.format_command_reply(&msg_text)
-                            {
-                                if let Some(ref tok) = token
-                                    && let Some(chat_id) = self
-                                        .resolve_live_chat_id_for_reply(
-                                            tok,
-                                            &sess.video_id,
-                                            &mut cached_chat_id,
-                                            &mut quota_blocked_until,
-                                        )
-                                        .await
-                                {
-                                    let _ =
-                                        self.post_youtube_chat(tok, &chat_id, &reply_text).await;
-                                }
-                                self.push_message(StoredChatMessage {
-                                    id: Uuid::new_v4().to_string(),
-                                    platform: "system".to_string(),
-                                    author: "livemap-bot".to_string(),
-                                    author_badge: "BOT".to_string(),
-                                    text: reply_text,
-                                    timestamp: Utc::now().timestamp(),
-                                    is_command: false,
-                                });
-                            }
+                            self.push_message(msg);
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         continue;
@@ -443,7 +408,7 @@ impl ChatHub {
                                 } else {
                                     ""
                                 };
-                                let inserted = self.push_message(StoredChatMessage {
+                                self.push_message(StoredChatMessage {
                                     id,
                                     platform: "youtube".to_string(),
                                     author,
@@ -452,13 +417,6 @@ impl ChatHub {
                                     timestamp: Utc::now().timestamp(),
                                     is_command: is_cmd,
                                 });
-                                if inserted
-                                    && is_cmd
-                                    && let Some(reply_text) = self.format_command_reply(&text)
-                                {
-                                    let _ =
-                                        self.post_youtube_chat(&token, &chat_id, &reply_text).await;
-                                }
                             }
                         }
                         // Quota-safe minimum 75s poll (<= 5,760 units/day at 5 units/call)
@@ -567,48 +525,6 @@ impl ChatHub {
                 None
             }
         }
-    }
-
-    async fn resolve_live_chat_id_for_reply(
-        &self,
-        token: &str,
-        video_id: &str,
-        cached_chat_id: &mut Option<(String, String, std::time::Instant)>,
-        quota_blocked_until: &mut Option<std::time::Instant>,
-    ) -> Option<String> {
-        if let Some((cached_vid, id, fetched_at)) = cached_chat_id.as_ref()
-            && cached_vid == video_id
-            && !id.is_empty()
-            && fetched_at.elapsed() < std::time::Duration::from_secs(1800)
-        {
-            return Some(id.clone());
-        }
-        if quota_blocked_until.is_some_and(|until| std::time::Instant::now() < until) {
-            return None;
-        }
-        let url = format!(
-            "https://www.googleapis.com/youtube/v3/videos?id={video_id}&part=liveStreamingDetails"
-        );
-        let resp = self.http.get(&url).bearer_auth(token).send().await.ok()?;
-        if resp.status().as_u16() == 403 {
-            let body = resp.text().await.unwrap_or_default();
-            if body.contains("quotaExceeded") {
-                *quota_blocked_until =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(1800));
-            }
-            return None;
-        }
-        let json: Value = resp.json().await.ok()?;
-        let chat_id = json
-            .pointer("/items/0/liveStreamingDetails/activeLiveChatId")
-            .and_then(|v| v.as_str())?
-            .to_string();
-        *cached_chat_id = Some((
-            video_id.to_string(),
-            chat_id.clone(),
-            std::time::Instant::now(),
-        ));
-        Some(chat_id)
     }
 
     async fn bootstrap_innertube_chat(&self, video_id: &str) -> Result<InnerTubeSession, String> {
@@ -738,29 +654,6 @@ impl ChatHub {
         } else {
             Ok(Some((vid, chat_id)))
         }
-    }
-
-    async fn post_youtube_chat(
-        &self,
-        token: &str,
-        chat_id: &str,
-        text: &str,
-    ) -> Result<(), reqwest::Error> {
-        let body = serde_json::json!({
-            "snippet": {
-                "liveChatId": chat_id,
-                "type": "textMessageEvent",
-                "textMessageDetails": { "messageText": text }
-            }
-        });
-        let _ = self
-            .http
-            .post("https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet")
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await?;
-        Ok(())
     }
 
     /// Watches collector outages & CVEs and announces newly detected incidents into unified chat
