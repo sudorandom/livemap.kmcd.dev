@@ -18,6 +18,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
+#[path = "../coordinator/audio.rs"]
+mod audio;
 #[path = "../coordinator/cdp_capture.rs"]
 mod cdp_capture;
 mod wayland_capture;
@@ -25,13 +27,17 @@ mod wayland_capture;
 #[derive(Parser, Debug)]
 #[command(
     name = "livemap-streamer",
-    about = "Detached media plane daemon owning FFmpeg RTMP/file encoders and self-healing Chrome CDP captures with Standby Slate fallback"
+    about = "Detached media plane daemon owning FFmpeg RTMP/file encoders, crossfading audio mixer, and self-healing capture"
 )]
 struct Cli {
     #[arg(long, default_value = "127.0.0.1:50053")]
     listen: String,
     #[arg(long, default_value = "/tmp/livemap-coordinator-audio.pcm")]
     coordinator_audio_fifo: PathBuf,
+    #[arg(long, default_value = "music/out")]
+    music_dir: PathBuf,
+    #[arg(long, default_value = "music/tracks")]
+    csd_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +143,7 @@ struct StreamerState {
     running: Arc<AsyncMutex<HashMap<String, RunningOutput>>>,
     shared_sources: Arc<AsyncMutex<HashMap<String, SharedBrowserSource>>>,
     audio_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    audio: Arc<audio::AudioEngine>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     preview_h: Arc<RwLock<Option<Vec<u8>>>>,
     preview_h_meta: Arc<RwLock<StreamerPreviewMeta>>,
@@ -258,6 +265,7 @@ fn detected_vaapi_device() -> Option<&'static str> {
 impl StreamerState {
     fn new(
         audio_tx: broadcast::Sender<Arc<Vec<u8>>>,
+        audio: Arc<audio::AudioEngine>,
         shutdown_tx: tokio::sync::watch::Sender<bool>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -267,6 +275,7 @@ impl StreamerState {
             running: Arc::new(AsyncMutex::new(HashMap::new())),
             shared_sources: Arc::new(AsyncMutex::new(HashMap::new())),
             audio_tx,
+            audio,
             shutdown_tx,
             preview_h: Arc::new(RwLock::new(None)),
             preview_h_meta: Arc::new(RwLock::new(StreamerPreviewMeta::default())),
@@ -1818,13 +1827,31 @@ async fn api_preview_jpg(
     }
 }
 
+async fn api_get_audio(State(st): State<Arc<StreamerState>>) -> Json<audio::AudioSnapshot> {
+    Json(st.audio.snapshot())
+}
+
+async fn api_control_audio(
+    State(st): State<Arc<StreamerState>>,
+    Json(cmd): Json<audio::AudioCtrl>,
+) -> Json<audio::AudioSnapshot> {
+    st.audio.send(cmd).await;
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    Json(st.audio.snapshot())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
+    let audio = Arc::new(audio::AudioEngine::new(
+        &cli.music_dir,
+        &cli.csd_dir,
+        cli.coordinator_audio_fifo.clone(),
+    ));
     let audio_tx = spawn_continuous_audio_hub(cli.coordinator_audio_fifo.clone());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let state = StreamerState::new(audio_tx, shutdown_tx);
+    let state = StreamerState::new(audio_tx, audio, shutdown_tx);
 
     let app = axum::Router::new()
         .route("/health", get(api_health))
@@ -1832,6 +1859,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/outputs", get(api_list_outputs))
         .route("/outputs/{id}/start", post(api_start_output))
         .route("/outputs/{id}/stop", post(api_stop_output))
+        .route("/audio", get(api_get_audio))
+        .route("/audio/control", post(api_control_audio))
         .route("/preview/meta", get(api_preview_meta))
         .route("/preview.jpg", get(api_preview_jpg))
         .with_state(state.clone());

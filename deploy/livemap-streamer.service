@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/livemap
-ExecStart=%h/.local/bin/livemap-streamer --listen 127.0.0.1:50053 --coordinator-audio-fifo /tmp/livemap-coordinator-audio.pcm
+ExecStart=%h/.local/bin/livemap-streamer --listen 127.0.0.1:50053 --coordinator-audio-fifo /tmp/livemap-coordinator-audio.pcm --music-dir %h/livemap/music/out --csd-dir %h/livemap/music/tracks
 Restart=always
 RestartSec=2
 KillMode=mixed

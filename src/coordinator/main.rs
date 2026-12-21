@@ -2566,11 +2566,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let fifo_path = std::env::temp_dir().join("livemap-coordinator-audio.pcm");
-    let audio = Arc::new(audio::AudioEngine::new(
-        &cli.music_dir,
-        &cli.csd_dir,
-        fifo_path,
-    ));
+    let audio = if !cli.streamer_url.trim().is_empty() {
+        Arc::new(audio::AudioEngine::new_remote(
+            cli.streamer_url.clone(),
+            fifo_path,
+        ))
+    } else {
+        Arc::new(audio::AudioEngine::new(
+            &cli.music_dir,
+            &cli.csd_dir,
+            fifo_path,
+        ))
+    };
     let hosted_viewer_ready = get_viewer_asset("index.html").is_some();
     let streams = Arc::new(
         pipeline::StreamManager::new(

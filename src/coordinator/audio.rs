@@ -50,12 +50,13 @@ impl AudioSnapshot {
         self.playlist.get(self.current_index).cloned()
     }
 
+    #[allow(dead_code)]
     pub fn next_track(&self) -> Option<TrackMeta> {
         self.playlist.get(self.next_index).cloned()
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AudioCtrl {
     Play,
     Pause,
@@ -217,14 +218,93 @@ impl AudioEngine {
         engine
     }
 
+    #[allow(dead_code)]
+    pub fn new_remote(streamer_url: String, fifo_path: PathBuf) -> Self {
+        let initial = AudioSnapshot {
+            playing: true,
+            volume: 0.85,
+            shuffle: true,
+            crossfade_ms: DEFAULT_CROSSFADE_MS,
+            current_index: 0,
+            next_index: 0,
+            position_sec: 0,
+            playlist: Vec::new(),
+            level_db: -96.0,
+            track_epoch: 0,
+        };
+        let state = Arc::new(RwLock::new(initial));
+        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<AudioCtrl>(64);
+        let (track_changed_tx, _) = broadcast::channel(32);
+
+        let st_bg = state.clone();
+        let tx_bg = track_changed_tx.clone();
+        let base = streamer_url.trim_end_matches('/').to_string();
+        tokio::spawn(async move {
+            let http = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+            let mut last_track_id = String::new();
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            let apply_remote = |snap: AudioSnapshot,
+                                st: &Arc<RwLock<AudioSnapshot>>,
+                                tx: &broadcast::Sender<TrackMeta>,
+                                last_id: &mut String| {
+                if let Some(cur) = snap.current_track()
+                    && cur.id != *last_id
+                {
+                    *last_id = cur.id.clone();
+                    let _ = tx.send(cur);
+                }
+                *st.write() = snap;
+            };
+
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        if let Ok(resp) = http.get(format!("{base}/audio")).send().await
+                            && resp.status().is_success()
+                            && let Ok(snap) = resp.json::<AudioSnapshot>().await
+                        {
+                            apply_remote(snap, &st_bg, &tx_bg, &mut last_track_id);
+                        }
+                    }
+                    Some(cmd) = ctrl_rx.recv() => {
+                        if let Ok(resp) = http
+                            .post(format!("{base}/audio/control"))
+                            .json(&cmd)
+                            .send()
+                            .await
+                            && resp.status().is_success()
+                            && let Ok(snap) = resp.json::<AudioSnapshot>().await
+                        {
+                            apply_remote(snap, &st_bg, &tx_bg, &mut last_track_id);
+                        }
+                    }
+                }
+            }
+        });
+
+        Self {
+            state,
+            ctrl_tx,
+            track_changed_tx,
+            pcm_fifo_path: fifo_path,
+        }
+    }
+
     pub fn snapshot(&self) -> AudioSnapshot {
         self.state.read().clone()
     }
 
+    #[allow(dead_code)]
     pub fn fifo_path(&self) -> &Path {
         &self.pcm_fifo_path
     }
 
+    #[allow(dead_code)]
     pub fn subscribe_track_changes(&self) -> broadcast::Receiver<TrackMeta> {
         self.track_changed_tx.subscribe()
     }
