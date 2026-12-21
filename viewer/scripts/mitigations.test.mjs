@@ -146,11 +146,12 @@ test('missing or stale breakdowns never imply zero activity', () => {
   assert.match(panelMarkup([], 0, {}), /No recent mitigation signals/);
 });
 
-test('one tagged prefix can occupy a whole bar, with other buckets at zero', () => {
+test('one tagged prefix occupies a full bar and omits zero-count buckets', () => {
   const html = panelMarkup([{ ...marker, prefixCount: 1 }], 1, { standardOnly: 1, ipv6Hosts: 1 });
   const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(html, /width:100%;background:/);
-  assert.match(text, /65535:666 only 1 Other :666 only 0 Both tags 0/);
+  assert.match(text, /65535:666 only 1/);
+  assert.doesNotMatch(text, /Other :666 only|Both tags|0 active|0 block/);
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
@@ -269,7 +270,8 @@ test('country cards join AS names and keep distinct totals from the complete col
   assert.doesNotMatch(html, /Germany|203\.0\.113/);
   const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(text, /Denmark 6 prefixes 4 single IPs · 2 blocks AS64496 Example AS64497 Metro/);
-  assert.match(text, /Unknown country 1 prefix 1 single IP · 0 blocks AS64496 Example/);
+  assert.match(text, /Unknown country 1 prefix 1 single IP AS64496 Example/);
+  assert.doesNotMatch(text, /0 blocks|0 single/);
 });
 
 test('state takes every other turn and all seven available panels get one equal turn', () => {
@@ -298,7 +300,8 @@ test('DDoS country cards show three ranked ASNs, keep totals and fit each list',
   const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(text, /Denmark 9 prefixes 7 single IPs · 2 blocks \+1 more ASN AS104 Metro AS103 Metro AS102 Metro/);
   assert.doesNotMatch(html, /AS101|height:[\d.]+em/);
-  assert.match(text, /South Africa 1 prefix 1 single IP · 0 blocks AS104 Metro/);
+  assert.match(text, /South Africa 1 prefix 1 single IP AS104 Metro/);
+  assert.doesNotMatch(text, /0 blocks|0 single/);
 });
 
 test('short cards move their connector to the actual edge and keep the outside margin', () => {

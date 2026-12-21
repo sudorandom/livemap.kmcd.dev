@@ -46,11 +46,21 @@ export function MitigationPanel({
     { label: '65535:666 only', count: breakdown.standardOnly },
     { label: 'Other :666 only', count: breakdown.otherOnly },
     { label: 'Both tags', count: breakdown.both },
-  ];
+  ].filter((t) => t.count > 0);
 
   const activeTargets = activePrefixCount ?? total;
   const singleIpTotal = breakdown.ipv4Hosts + breakdown.ipv6Hosts;
   const blockTotal = breakdown.ipv4Blocks + breakdown.ipv6Blocks;
+  const targetParts = [
+    singleIpTotal > 0 ? `${singleIpTotal.toLocaleString('en-US')} single-IP` : '',
+    blockTotal > 0 ? `${blockTotal.toLocaleString('en-US')} ${blockTotal === 1 ? 'block' : 'blocks'}` : '',
+  ].filter(Boolean);
+  const hostBlockFooter = [
+    singleIpTotal > 0 ? `${singleIpTotal.toLocaleString('en-US')} ${singleIpTotal === 1 ? 'host' : 'hosts'}` : '',
+    blockTotal > 0 ? `${blockTotal.toLocaleString('en-US')} ${blockTotal === 1 ? 'block' : 'blocks'}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const historyPrefixes = metricHistory.map((p) => p.mitigationPrefixes);
   const rankedCountries = countries
     .filter((c) => c.countryCode && c.singleIps + c.addressBlocks > 0)
@@ -98,9 +108,11 @@ export function MitigationPanel({
           <h3 className="font-display font-bold uppercase tracking-[0.06em] text-deck-value text-[#b8cce4]">
             Most targeted countries
           </h3>
-          <span className="font-mono-num text-deck-label text-[#9eb6cf] shrink-0">
-            {rankedCountries.length} active
-          </span>
+          {rankedCountries.length > 0 && (
+            <span className="font-mono-num text-deck-label text-[#9eb6cf] shrink-0">
+              {rankedCountries.length} active
+            </span>
+          )}
         </div>
         {topTargeted.length > 0 ? (
           <div className="mt-[0.34rem] grid grid-cols-2 gap-x-[0.85rem] gap-y-[0.42rem] text-deck-detail">
@@ -135,8 +147,8 @@ export function MitigationPanel({
             series={[{ label: 'Prefixes', color: '#d296ff', values: historyPrefixes }]}
             decimals={0}
             minFloor={0}
-            footerLeft={`${singleIpTotal} hosts · ${blockTotal} blocks`}
-            footerRight={topCountries || `${countries.length} countries`}
+            footerLeft={hostBlockFooter}
+            footerRight={topCountries || (rankedCountries.length > 0 ? `${rankedCountries.length} ${rankedCountries.length === 1 ? 'country' : 'countries'}` : '')}
           />
         ) : (
           <div className="flex flex-col justify-center gap-[0.32rem] h-full">
@@ -151,9 +163,11 @@ export function MitigationPanel({
                 active {activeTargets === 1 ? 'target' : 'targets'} across {activeAsnCount.toLocaleString('en-US')} {activeAsnCount === 1 ? 'network' : 'networks'}
               </span>
             </div>
-            <div className="font-mono-num text-deck-label text-[#9eb6cf] truncate">
-              {singleIpTotal} single-IP · {blockTotal} block{topCountries ? ` · ${topCountries}` : ''}
-            </div>
+            {(targetParts.length > 0 || topCountries) && (
+              <div className="font-mono-num text-deck-label text-[#9eb6cf] truncate">
+                {[...targetParts, topCountries].filter(Boolean).join(' · ')}
+              </div>
+            )}
           </div>
         )}
       </div>

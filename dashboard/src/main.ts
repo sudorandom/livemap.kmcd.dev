@@ -1771,7 +1771,12 @@ function renderStatus(st) {
 
   if ($('sys-heap-val')) $('sys-heap-val').textContent = `${heapMb} MB`;
   if ($('sys-viewer-fps-sub')) {
-    $('sys-viewer-fps-sub').textContent = `${fpsRounded} FPS · ${streamCount} stream${streamCount === 1 ? '' : 's'} · ${browserCount} tab${browserCount === 1 ? '' : 's'}`;
+    const parts = [
+      `${fpsRounded} FPS`,
+      streamCount > 0 ? `${streamCount} stream${streamCount === 1 ? '' : 's'}` : '',
+      browserCount > 0 ? `${browserCount} tab${browserCount === 1 ? '' : 's'}` : '',
+    ].filter(Boolean);
+    $('sys-viewer-fps-sub').textContent = parts.join(' · ');
   }
   if ($('sys-worker-val')) {
     $('sys-worker-val').textContent = br.streamer_connected

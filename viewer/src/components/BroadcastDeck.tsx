@@ -1092,12 +1092,19 @@ export function BroadcastDeck({
                     {flappingNetworkCount === 1 ? ' network qualifies' : ' networks qualify'}
                   </span>
                 )}
-                {displayedSlide === 'ddos' && (
+                {displayedSlide === 'ddos' && (mitigations.length > 0 || (mitigationPrefixCount ?? 0) > 0) && (
                   <span className="block mb-[0.18rem] text-deck-body leading-tight font-bold text-[#e7c7ff]">
-                    {mitigations.length.toLocaleString('en-US')} {mitigations.length === 1 ? 'ASN' : 'ASNs'}
-                    {mitigationPrefixCount !== undefined &&
-                      ` · ${mitigationPrefixCount.toLocaleString('en-US')} ${mitigationPrefixCount === 1 ? 'prefix' : 'prefixes'}`}
-                    {' · '}last 5 min
+                    {[
+                      mitigations.length > 0
+                        ? `${mitigations.length.toLocaleString('en-US')} ${mitigations.length === 1 ? 'ASN' : 'ASNs'}`
+                        : '',
+                      mitigationPrefixCount !== undefined && mitigationPrefixCount > 0
+                        ? `${mitigationPrefixCount.toLocaleString('en-US')} ${mitigationPrefixCount === 1 ? 'prefix' : 'prefixes'}`
+                        : '',
+                      'last 5 min',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </span>
                 )}
                 {displayedSlide === 'flappiest'

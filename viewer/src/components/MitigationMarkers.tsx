@@ -197,8 +197,9 @@ function countryLabel(country: MitigationCountry, names: Map<number, string>) {
   const { singleIps, addressBlocks, asns } = country;
   const count = singleIps + addressBlocks;
   const prefixes = `${count.toLocaleString('en-US')} ${count === 1 ? 'prefix' : 'prefixes'}`;
-  const hosts = `${singleIps.toLocaleString('en-US')} single ${singleIps === 1 ? 'IP' : 'IPs'}`;
-  const blocks = `${addressBlocks.toLocaleString('en-US')} ${addressBlocks === 1 ? 'block' : 'blocks'}`;
+  const hosts = singleIps > 0 ? `${singleIps.toLocaleString('en-US')} single ${singleIps === 1 ? 'IP' : 'IPs'}` : '';
+  const blocks = addressBlocks > 0 ? `${addressBlocks.toLocaleString('en-US')} ${addressBlocks === 1 ? 'block' : 'blocks'}` : '';
+  const targetSummary = [hosts, blocks].filter(Boolean).join(' · ');
   const networks = asns.slice(0, rows).map((asn) => {
     const name = names.get(asn);
     return { asn: `AS${asn}`, name: name && name !== `AS${asn}` ? name : '' };
@@ -207,17 +208,19 @@ function countryLabel(country: MitigationCountry, names: Map<number, string>) {
   return {
     height,
     label: [title, 'DDoS Mitigation', prefixes, hosts, blocks,
-      ...networks.map(({ asn, name }) => [asn, name].filter(Boolean).join(' '))].join(', '),
+      ...networks.map(({ asn, name }) => [asn, name].filter(Boolean).join(' '))].filter(Boolean).join(', '),
     content: (
       <>
         <div className="flex items-baseline justify-between gap-[0.4em] font-bold">
           <span className="font-display text-white truncate">{title}</span>
           <span className="shrink-0 text-[0.84em] text-[#dfafff]">{prefixes}</span>
         </div>
-        <div className="flex items-baseline justify-between text-[0.8em] font-semibold text-[#dfafff]">
-          <span>{hosts} · {blocks}</span>
-          {remaining > 0 && <span>+{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}</span>}
-        </div>
+        {(targetSummary || remaining > 0) && (
+          <div className="flex items-baseline justify-between text-[0.8em] font-semibold text-[#dfafff]">
+            {targetSummary ? <span>{targetSummary}</span> : <span />}
+            {remaining > 0 && <span>+{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}</span>}
+          </div>
+        )}
         <NetworkRows networks={networks} />
       </>
     ),
