@@ -1909,7 +1909,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Failed to load BGPKIT AS info from cache in background: {}",
                 e
             );
-            let _ = bgpkit.load_asinfo(true, true, true, true);
+            if let Err(e2) = bgpkit.load_asinfo(true, true, true, true) {
+                warn!(
+                    "Full BGPKIT AS info load failed ({}); falling back to core as2org without sibling-orgs",
+                    e2
+                );
+                let _ = bgpkit.load_asinfo(true, false, false, false);
+            }
         }
         let _ = bgpkit.load_bogons();
 

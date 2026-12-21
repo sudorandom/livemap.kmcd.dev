@@ -29,22 +29,23 @@ export function FlappingMarkers({ countries, camera, mapScale, aspect }: Props) 
     const coords = COUNTRY_CENTROIDS[countryCode];
     const point = coords && geoToViewportPercent(...coords, camera, mapScale, aspect);
     const title = countryCode ? countryNameFromCode(countryCode) : 'Unknown country';
-    const networks = `${networkCount.toLocaleString('en-US')} ${networkCount === 1 ? 'network' : 'networks'}`;
     const flaps = `${flapCount.toLocaleString('en-US')} ${flapCount === 1 ? 'flap' : 'flaps'} in 5 min`;
-    const { rows, height } = countryCardLayout(topNetworks.length);
+    const { rows } = countryCardLayout(topNetworks.length);
     const leaders = topNetworks.slice(0, rows).map(({ asn, networkName, flapCount }) => ({
       asn: `AS${asn}`,
       name: networkName === `AS${asn}` ? '' : networkName,
       flaps: flapCount,
     }));
-    const remaining = networkCount - rows;
+    const remaining = networkCount - leaders.length;
+    const height = 2.25 + leaders.length * 0.96 + (remaining > 0 ? 0.9 : 0);
     return {
       id: countryCode || 'unknown', height,
       hasLocation: !!point, xPct: point?.xPct ?? 0, yPct: point?.yPct ?? 0,
-      label: [title, 'Flapping networks', networks, flaps,
+      label: [title, 'Flapping networks', flaps,
         ...leaders.map(({ asn, name, flaps }) =>
           [asn, name, `${flaps.toLocaleString('en-US')} ${flaps === 1 ? 'flap' : 'flaps'}`].filter(Boolean).join(' ')),
-      ].join(', '),
+        remaining > 0 ? `+${remaining} more ${remaining === 1 ? 'ASN' : 'ASNs'}` : '',
+      ].filter(Boolean).join(', '),
       pin: (
         <svg viewBox="0 0 24 24" className="block w-full drop-shadow-[0_0_4px_#ff9833]">
           <circle cx="12" cy="12" r="9" stroke="#ffb454" strokeWidth="2" fill="#2b1809" />
@@ -55,13 +56,14 @@ export function FlappingMarkers({ countries, camera, mapScale, aspect }: Props) 
         <>
           <div className="flex items-baseline justify-between gap-[0.4em] font-bold">
             <span className="font-display text-white truncate">{title}</span>
-            <span className="shrink-0 text-[0.86em] text-[#ffca7a]">{networks}</span>
-          </div>
-          <div className="flex items-baseline justify-between text-[0.8em] font-semibold text-[#ffca7a]">
-            <span>{flaps}</span>
-            {remaining > 0 && <span>+{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}</span>}
+            <span className="shrink-0 text-[0.82em] font-semibold text-[#ffca7a]">{flaps}</span>
           </div>
           <NetworkRows networks={leaders} />
+          {remaining > 0 && (
+            <div className="mt-[0.15em] text-[0.76em] font-semibold text-[#ffca7a]/85">
+              +{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}
+            </div>
+          )}
         </>
       ),
     };
