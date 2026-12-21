@@ -44,7 +44,7 @@ test('the automatic rotation distinguishes calm measurements from missing data',
   assert.notDeepEqual(color('DK'), color('FR'));
 });
 
-test('low volatility still ranks while small samples only affect the color layer', () => {
+test('volatility map colors and leaderboard share the same minimum sample floor and rank by percentage', () => {
   const { panel, labels, color } = render([
     { countryCode: 'US', totalCount: 20, eventCount: 5, percentage: 25 },
     { countryCode: 'DE', totalCount: 1000, eventCount: 5, percentage: 0.5 },
@@ -52,10 +52,11 @@ test('low volatility still ranks while small samples only affect the color layer
     quiet,
   ]);
   assert.match(panel, /Regional Volatility/);
-  assert.match(panel, /Germany/);
+  assert.match(panel, /United States.*Germany/);
+  assert.match(labels, /United States/i);
   assert.match(labels, /Germany/i);
-  assert.doesNotMatch(panel + labels, /United States|France|Denmark/i);
-  assert.notDeepEqual(color('FR'), color('DK'));
+  assert.doesNotMatch(panel + labels, /France|Denmark/i);
+  assert.deepEqual(color('FR'), color('DK'));
   assert.notDeepEqual(color('US'), color('DE'));
 });
 

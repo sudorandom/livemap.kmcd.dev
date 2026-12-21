@@ -73,10 +73,10 @@ const country = {
 
 test('the map includes qualifying networks beyond the top three', () => {
   const html = mapMarkup({ flappingCountries: [country], flappingNetworkCount: 6 });
-  assert.match(html, /Denmark, Flapping networks, 6 networks, 1,234 flaps in 5 min, AS64496 Metro Transit 1,000 flaps/);
+  assert.match(html, /Denmark, Flapping networks, 1,234 flaps in 5 min, AS64496 Metro Transit 1,000 flaps/);
   const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-  assert.match(text, /\+3 more ASNs AS64496 Metro Transit 1,000/);
-  assert.match(text, /AS64498 Transit 70/);
+  assert.match(text, /AS64496 Metro Transit 1,000/);
+  assert.match(text, /AS64498 Transit 70 \+3 more ASNs/);
   assert.doesNotMatch(html, /AS64499|AS64500/);
   const leader = html.match(/<polyline points="([^"]+)" stroke="#ffb454"/);
   assert.equal(leader[1].split(' ').length, 4);
@@ -88,7 +88,7 @@ test('one unknown network gets a card without an invented pin or connector', () 
     ...country, countryCode: '', networkCount: 1, flapCount: 5,
     topNetworks: [{ asn: 64496, networkName: 'AS64496', flapCount: 5 }],
   }] });
-  assert.match(html, /Unknown country, Flapping networks, 1 network, 5 flaps in 5 min, AS64496/);
+  assert.match(html, /Unknown country, Flapping networks, 5 flaps in 5 min, AS64496/);
   assert.doesNotMatch(html, /polyline|circle|AS64496, AS64496|NaN/);
 });
 

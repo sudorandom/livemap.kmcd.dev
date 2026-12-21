@@ -98,8 +98,13 @@ test('a compact shield avoids an alert connector', () => {
   assert.equal(html, '');
 });
 
-function panelMarkup(mitigations, mitigationPrefixCount, mitigationBreakdown) {
-  const summary = create(GetSummaryResponseSchema, { mitigations, mitigationPrefixCount, mitigationBreakdown });
+function panelMarkup(mitigations, mitigationPrefixCount, mitigationBreakdown, mitigationCountries = []) {
+  const summary = create(GetSummaryResponseSchema, {
+    mitigations,
+    mitigationPrefixCount,
+    mitigationBreakdown,
+    mitigationCountries,
+  });
   const telemetry = mapSummaryResponse(summary, createInitialTelemetry('', false), Date.now());
   globalThis.window = { location: { search: '?slide=ddos' } };
   try {
@@ -114,16 +119,23 @@ const breakdown = {
   ipv4Hosts: 5, ipv4Blocks: 2, ipv6Hosts: 2, ipv6Blocks: 1,
 };
 
-test('the panel compares tags and targets across all five-minute prefixes without repeating ASNs', () => {
+test('the panel compares tags and most targeted countries across all five-minute prefixes without repeating ASNs', () => {
   const items = Array.from({ length: 10 }, (_, i) => ({ ...marker, asn: 64496 + i, prefixCount: 1 }));
-  const html = panelMarkup(items, 10, breakdown);
+  const countries = [
+    { countryCode: 'US', singleIps: 4, addressBlocks: 2, asns: [64496, 64497], expiresAt: marker.expiresAt },
+    { countryCode: 'DE', singleIps: 3, addressBlocks: 1, asns: [64498], expiresAt: marker.expiresAt },
+  ];
+  const html = panelMarkup(items, 10, breakdown, countries);
   const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(text, /10 ASNs · 10 prefixes · last 5 min/);
   assert.match(text, /65535:666 only 6 Other :666 only 3 Both tags 1/);
-  assert.match(text, /IPv4 IPv6 Single IP 5 2 Address block 2 1/);
+  assert.match(text, /Most targeted countries/);
+  assert.match(text, /United States US 6/);
+  assert.match(text, /Germany DE 4/);
   assert.doesNotMatch(text, /AS64496|Example/);
-  const bars = [...html.slice(html.indexOf('Prefixes by blackhole tag')).matchAll(/width:([\d.]+)%;background:/g)];
-  assert.deepEqual(bars.map((bar) => Number(bar[1])), [60, 30, 10, 50, 20, 20, 10]);
+  const tagSection = html.slice(html.indexOf('Prefixes by blackhole tag'), html.indexOf('Most targeted countries'));
+  const bars = [...tagSection.matchAll(/width:([\d.]+)%;background:/g)];
+  assert.deepEqual(bars.map((bar) => Number(bar[1])), [60, 30, 10]);
 });
 
 test('missing or stale breakdowns never imply zero activity', () => {
@@ -136,8 +148,9 @@ test('missing or stale breakdowns never imply zero activity', () => {
 
 test('one tagged prefix can occupy a whole bar, with other buckets at zero', () => {
   const html = panelMarkup([{ ...marker, prefixCount: 1 }], 1, { standardOnly: 1, ipv6Hosts: 1 });
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(html, /width:100%;background:/);
-  assert.match(html, /width:0%;background:/);
+  assert.match(text, /65535:666 only 1 Other :666 only 0 Both tags 0/);
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
