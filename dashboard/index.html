@@ -70,7 +70,7 @@
           </div>
           <div class="page-head-actions">
             <button id="btn-restart-streamer" type="button" class="btn btn-amber" hidden title="A newer livemap-streamer binary is on disk; restart to apply and resume streams">Streamer Outdated · Restart</button>
-            <a id="browser-health-pill" href="/destinations" data-route="/destinations" data-stab="input" class="meta-chip mono" title="Configure video capture input">Engine: auto</a>
+            <a id="browser-health-pill" href="/destinations/input" data-route="/destinations/input" class="meta-chip mono" title="Configure video capture input">Engine: auto</a>
             <button id="btn-switchover" type="button" class="btn btn-secondary" title="Gracefully reload the off-screen capture browser without dropping RTMP">Reload Browser</button>
           </div>
         </div>
@@ -85,7 +85,7 @@
             </div>
             <div class="inline-actions">
               <button id="btn-bulk-restart" type="button" class="btn btn-secondary btn-sm" hidden>Restart All</button>
-              <a href="/destinations" data-route="/destinations" data-stab="outputs" class="btn btn-secondary btn-sm">Configure Outputs</a>
+              <a href="/destinations/outputs" data-route="/destinations/outputs" class="btn btn-secondary btn-sm">Configure Outputs</a>
             </div>
           </div>
           <div id="pipeline-graph" class="pipeline-graph">
@@ -584,11 +584,11 @@
         <div class="settings-layout">
           <aside class="settings-rail" aria-label="Destinations sections">
             <nav class="settings-nav" id="streams-subnav" role="tablist" aria-orientation="vertical">
-              <button type="button" class="settings-nav-item" data-stab="input" role="tab" aria-selected="false">
+              <button type="button" class="settings-nav-item is-active" data-stab="input" role="tab" aria-selected="true">
                 <span class="settings-nav-label">Video Input</span>
                 <span id="stab-input-pill" class="badge is-neutral mono">LIVE</span>
               </button>
-              <button type="button" class="settings-nav-item is-active" data-stab="outputs" role="tab" aria-selected="true">
+              <button type="button" class="settings-nav-item" data-stab="outputs" role="tab" aria-selected="false">
                 <span class="settings-nav-label">Stream Outputs</span>
                 <span id="stab-outputs-count" class="badge is-neutral mono">0</span>
               </button>
@@ -609,7 +609,7 @@
 
           <div class="settings-content">
             <!-- TAB 0: VIDEO INPUT -->
-            <div class="settings-pane" data-spane="input">
+            <div class="settings-pane is-active" data-spane="input">
               <section class="panel settings-card" aria-labelledby="capture-src-h">
                 <div class="settings-card-head">
                   <div>
@@ -651,7 +651,7 @@
             </div>
 
             <!-- TAB 1: STREAM OUTPUTS -->
-            <div class="settings-pane is-active" data-spane="outputs">
+            <div class="settings-pane" data-spane="outputs">
               <section class="panel settings-card" aria-labelledby="cfg-outputs-h">
                 <div class="settings-card-head">
                   <div>

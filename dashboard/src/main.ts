@@ -283,21 +283,35 @@ function setActivityTab(tab: 'chat' | 'logs') {
   }
 }
 
-function resolveRoute(raw: string): { page: string; actTab?: 'chat' | 'logs' } {
-  if (raw === '/layout' || raw === '/stage') return { page: '/stage' };
-  if (raw === '/music' || raw === '/audio') return { page: '/audio' };
-  if (raw === '/streams' || raw === '/destinations') return { page: '/destinations' };
-  if (raw === '/chat') return { page: '/activity', actTab: 'chat' };
-  if (raw === '/logs') return { page: '/activity', actTab: 'logs' };
-  if (raw === '/activity') return { page: '/activity' };
-  return { page: '/' };
+const DESTINATIONS_TABS = new Set(['input', 'outputs', 'metadata', 'accounts', 'recaps']);
+
+function resolveRoute(raw: string): { page: string; url: string; destTab?: string; actTab?: 'chat' | 'logs' } {
+  const path = (raw || '/').replace(/\/+$/, '') || '/';
+  if (path === '/layout' || path === '/stage') return { page: '/stage', url: '/stage' };
+  if (path === '/music' || path === '/audio') return { page: '/audio', url: '/audio' };
+  if (path === '/streams' || path === '/destinations') {
+    return { page: '/destinations', url: '/destinations/input', destTab: 'input' };
+  }
+  if (path.startsWith('/destinations/') || path.startsWith('/streams/')) {
+    const sub = path.split('/')[2] || '';
+    const tab = DESTINATIONS_TABS.has(sub) ? sub : 'input';
+    return { page: '/destinations', url: `/destinations/${tab}`, destTab: tab };
+  }
+  if (path === '/chat') return { page: '/activity', url: '/activity', actTab: 'chat' };
+  if (path === '/logs') return { page: '/activity', url: '/activity', actTab: 'logs' };
+  if (path === '/activity') return { page: '/activity', url: '/activity' };
+  return { page: '/', url: '/' };
 }
 
 function navigateTo(route, push = true) {
   const resolved = resolveRoute(route || '/');
   currentRoute = resolved.page;
-  if (push && window.location.pathname !== resolved.page) {
-    window.history.pushState({}, '', resolved.page);
+  if (push) {
+    if (window.location.pathname !== resolved.url) {
+      window.history.pushState({}, '', resolved.url);
+    }
+  } else if (window.location.pathname !== resolved.url) {
+    window.history.replaceState({}, '', `${resolved.url}${window.location.search}`);
   }
   document.querySelectorAll<HTMLElement>('.page').forEach((sec) => {
     sec.classList.toggle('is-active', sec.dataset.page === resolved.page);
@@ -312,6 +326,9 @@ function navigateTo(route, push = true) {
   });
   if (resolved.page === '/') requestAnimationFrame(drawPipelineEdges);
   if (resolved.page === '/stage') syncVisualStage();
+  if (resolved.page === '/destinations') {
+    setStreamsTab(resolved.destTab || 'input', false);
+  }
   if (resolved.page === '/activity') {
     if (resolved.actTab) setActivityTab(resolved.actTab);
     else if (activeActivityTab === 'chat') {
@@ -330,10 +347,11 @@ document.addEventListener('click', (ev) => {
   const link = target?.closest<HTMLElement>('a[data-route]');
   if (!link) return;
   ev.preventDefault();
-  navigateTo(link.dataset.route, true);
-  if ((link.dataset.route === '/streams' || link.dataset.route === '/destinations') && link.dataset.stab) {
-    setStreamsTab(link.dataset.stab);
-  }
+  const targetRoute =
+    (link.dataset.route === '/streams' || link.dataset.route === '/destinations') && link.dataset.stab
+      ? `/destinations/${link.dataset.stab}`
+      : link.dataset.route;
+  navigateTo(targetRoute, true);
 });
 
 window.addEventListener('popstate', () => {
@@ -998,7 +1016,7 @@ function renderPipelineAndDetails(st) {
       empty.className = 'pnode-empty mono';
       empty.innerHTML = `
         <span>No broadcasts configured</span>
-        <a href="/streams" data-route="/streams" class="btn btn-primary btn-sm">+ Add Output</a>
+        <a href="/destinations/outputs" data-route="/destinations/outputs" class="btn btn-primary btn-sm">+ Add Output</a>
       `;
       bcastWrap.appendChild(empty);
     } else {
@@ -1455,7 +1473,7 @@ function renderSelectedNodeDetails(st, ctx) {
           <button type="button" class="btn btn-danger btn-sm" data-detail-act="stop" data-out-id="${escapeHtml(o.id)}" data-out-name="${escapeHtml(o.name)}" title="Stop encoder (keeps YouTube broadcast reusable)">${iconStop}<span>Stop</span></button>
         `
         : needsKey && !o.key_configured && !oauthCanKey
-          ? `<a href="/streams" data-route="/streams" class="btn btn-amber btn-sm">${iconKey}<span>Add Stream Key</span></a>`
+          ? `<a href="/destinations/outputs" data-route="/destinations/outputs" class="btn btn-amber btn-sm">${iconKey}<span>Add Stream Key</span></a>`
           : `<button type="button" class="btn btn-primary btn-sm" data-detail-act="start" data-out-id="${escapeHtml(o.id)}" data-out-name="${escapeHtml(o.name)}" title="Start stream">${iconPlay}<span>Start</span></button>`;
 
       const endBroadcastBtn =
@@ -1490,7 +1508,7 @@ function renderSelectedNodeDetails(st, ctx) {
             ${embedCandidate ? `<button type="button" class="btn btn-secondary btn-sm" data-toggle-detail-embed="${escapeHtml(o.id)}">${iconPlayer}<span>${embedOpen ? 'Hide Player' : 'Player'}</span></button>` : ''}
             ${watchUrl ? `<a href="${watchUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">${iconExternal}<span>${watchLabelClean}</span></a>` : ''}
             ${hasDebugLogs ? `<button type="button" class="btn btn-secondary btn-sm" data-toggle-detail-logs="${escapeHtml(o.id)}">${iconLogs}<span>${logOpen ? 'Hide Logs' : 'Logs'}</span></button>` : ''}
-            <a href="/streams" data-route="/streams" class="btn btn-secondary btn-sm">${iconEdit}<span>Edit</span></a>
+            <a href="/destinations/outputs" data-route="/destinations/outputs" class="btn btn-secondary btn-sm">${iconEdit}<span>Edit</span></a>
           </div>
         </div>
       `;
@@ -1526,7 +1544,7 @@ function renderSelectedNodeDetails(st, ctx) {
             <strong class="detail-row-v mono" title="${escapeHtml(rawDest)}">${escapeHtml(destLabel || 'Configured target')}</strong>
           </div>
         </div>
-        ${ytVisibilityUnenforced ? `<div class="output-warn mono">Visibility (${escapeHtml(vis)}) cannot be enforced over RTMP without YouTube OAuth. <a href="/streams" data-route="/streams" data-stab="accounts" class="output-live-link">Connect YouTube OAuth &rarr;</a> or set default privacy in YouTube Studio.</div>` : ''}
+        ${ytVisibilityUnenforced ? `<div class="output-warn mono">Visibility (${escapeHtml(vis)}) cannot be enforced over RTMP without YouTube OAuth. <a href="/destinations/accounts" data-route="/destinations/accounts" class="output-live-link">Connect YouTube OAuth &rarr;</a> or set default privacy in YouTube Studio.</div>` : ''}
         ${isLagging ? `<div class="output-warn mono">Stream not keeping up: ${escapeHtml(o.lag_reason || `${o.recent_dropped_frames ?? 0} dropped frames in the last 60s`)}. Viewers may experience buffering.</div>` : ''}
         ${o.last_error ? `<div class="output-err mono">${escapeHtml(o.last_error)}</div>` : ''}
       `;
@@ -2495,7 +2513,7 @@ function renderChat() {
     li.className = 'chat-empty';
     li.innerHTML = `
       <div>No matching chat messages yet.</div>
-      <a href="/destinations" data-route="/destinations" data-stab="accounts" class="btn btn-secondary btn-sm">Configure Twitch / YouTube OAuth</a>
+      <a href="/destinations/accounts" data-route="/destinations/accounts" class="btn btn-secondary btn-sm">Configure Twitch / YouTube OAuth</a>
     `;
     ul.appendChild(li);
     if ($('btn-chat-jump')) $('btn-chat-jump').hidden = true;
@@ -2669,19 +2687,26 @@ $('btn-capture-now').addEventListener('click', async () => {
 });
 
 // /destinations sub-navigation rail
-function setStreamsTab(tab: string) {
+function setStreamsTab(tab: string, updateUrl = true) {
+  const safeTab = DESTINATIONS_TABS.has(tab) ? tab : 'input';
   document.querySelectorAll<HTMLElement>('#streams-subnav .settings-nav-item').forEach((btn) => {
-    const active = btn.dataset.stab === tab;
+    const active = btn.dataset.stab === safeTab;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
   });
   document.querySelectorAll<HTMLElement>('#page-streams .settings-pane').forEach((pane) => {
-    pane.classList.toggle('is-active', pane.dataset.spane === tab);
+    pane.classList.toggle('is-active', pane.dataset.spane === safeTab);
   });
+  if (updateUrl) {
+    const nextUrl = `/destinations/${safeTab}`;
+    if (window.location.pathname !== nextUrl) {
+      window.history.pushState({}, '', nextUrl);
+    }
+  }
 }
 
 document.querySelectorAll<HTMLElement>('#streams-subnav .settings-nav-item').forEach((btn) => {
-  btn.addEventListener('click', () => setStreamsTab(btn.dataset.stab || ''));
+  btn.addEventListener('click', () => setStreamsTab(btn.dataset.stab || 'input', true));
 });
 
 $('btn-toggle-add-output').addEventListener('click', () => {
@@ -3699,13 +3724,14 @@ document.addEventListener('keydown', (ev) => {
 });
 
 // Boot (honor ?tab=... and ?oauth=... / ?oauth_err=... callback params)
-navigateTo(window.location.pathname, false);
 (() => {
   const qs = new URLSearchParams(window.location.search);
   const tab = qs.get('tab');
-  if ((window.location.pathname === '/streams' || window.location.pathname === '/destinations') && tab) {
-    setStreamsTab(tab);
-  }
+  const initialPath =
+    (window.location.pathname === '/streams' || window.location.pathname === '/destinations') && tab && DESTINATIONS_TABS.has(tab)
+      ? `/destinations/${tab}`
+      : window.location.pathname;
+  navigateTo(initialPath, false);
   const oauthOk = qs.get('oauth');
   const oauthErr = qs.get('oauth_err');
   const ch = qs.get('channel');
