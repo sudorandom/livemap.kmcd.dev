@@ -2850,6 +2850,25 @@ textarea {
   max-width: 100%;
 }
 
+.pipeline-col-subhead {
+  margin-top: 10px;
+}
+
+.node-detail-audio[hidden] {
+  display: none;
+}
+
+.node-detail-audio .soundtrack-panel {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.detail-split[hidden] {
+  display: none;
+}
+
 .chat-feed-wrap {
   position: relative;
 }

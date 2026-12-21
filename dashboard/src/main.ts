@@ -342,10 +342,10 @@ function setActivityTab(tab: 'chat' | 'logs', updateUrl = true) {
 
 const DESTINATIONS_TABS = new Set(['input', 'outputs', 'metadata', 'accounts', 'recaps']);
 
-function resolveRoute(raw: string): { page: string; url: string; destTab?: string; actTab?: 'chat' | 'logs' } {
+function resolveRoute(raw: string): { page: string; url: string; destTab?: string; actTab?: 'chat' | 'logs'; selectAudio?: boolean } {
   const path = (raw || '/').replace(/\/+$/, '') || '/';
   if (path === '/layout' || path === '/stage') return { page: '/stage', url: '/stage' };
-  if (path === '/music' || path === '/audio') return { page: '/audio', url: '/audio' };
+  if (path === '/music' || path === '/audio') return { page: '/', url: '/', selectAudio: true };
   if (path === '/streams' || path === '/destinations') {
     return { page: '/destinations', url: '/destinations/input', destTab: 'input' };
   }
@@ -385,7 +385,13 @@ function navigateTo(route, push = true) {
       else el.removeAttribute('aria-current');
     }
   });
-  if (resolved.page === '/') requestAnimationFrame(drawPipelineEdges);
+  if (resolved.page === '/') {
+    if (resolved.selectAudio) {
+      selectedPipelineNode = { type: 'audio', id: 'audio' };
+      if (latestStatus) renderStatus(latestStatus);
+    }
+    requestAnimationFrame(drawPipelineEdges);
+  }
   if (resolved.page === '/stage') syncVisualStage();
   if (resolved.page === '/destinations') {
     setStreamsTab(resolved.destTab || 'input', false);
@@ -1042,6 +1048,38 @@ function renderPipelineAndDetails(st) {
     });
   }
 
+  // --- Column 2 (lower section): Audio Feed ---
+  const audioWrap = $('graph-col-audio');
+  const aud = st.audio || {};
+  const audPlaylist = aud.playlist || [];
+  const audCur = audPlaylist[aud.current_index] || null;
+  const audVolPct = Math.round((aud.volume ?? 0.85) * 100);
+  const audMuted = audVolPct <= 0;
+  const audPlaying = !!aud.playing;
+  const audLevel = fmtLevelDb(aud.level_db, audPlaying && !audMuted);
+  const audTone = !audPlaying ? 'muted' : audMuted ? 'warn' : 'ok';
+  const audPill = !audPlaying ? 'PAUSED' : audMuted ? 'MUTED' : 'PLAYING';
+  const audSub = audCur
+    ? `${audCur.title} · ${audLevel.text} · ${audVolPct}%`
+    : `${audPlaylist.length} tracks`;
+  const audioIcon = `<span class="pnode-plat" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>`;
+  if (audioWrap) {
+    audioWrap.replaceChildren(
+      makePipelineNodeButton({
+        type: 'audio',
+        id: 'audio',
+        title: 'Soundtrack Mixer',
+        prefixHtml: audioIcon,
+        pill: audPill,
+        tone: audTone,
+        sub: audSub,
+        portIn: false,
+        portOut: true,
+        selected: isSelected('audio', 'audio'),
+      }),
+    );
+  }
+
   // --- Column 3: Broadcasts (one node per configured output) ---
   const bcastWrap = $('graph-col-broadcasts');
   if ($('graph-broadcasts-count')) $('graph-broadcasts-count').textContent = String(outputs.length);
@@ -1170,6 +1208,21 @@ function renderPipelineAndDetails(st) {
           tone: edgeTone,
           highlighted: isSelected('viewer', outVariant) || isSelected('broadcast', o.id),
         });
+        if (kindTag !== 'fake') {
+          const audioEdgeTone = isRunning && audPlaying && !audMuted
+            ? 'live'
+            : isRunning && audMuted
+              ? 'warn'
+              : 'muted';
+          edgeSpecs.push({
+            fromType: 'audio',
+            fromId: 'audio',
+            toType: 'broadcast',
+            toId: o.id,
+            tone: audioEdgeTone,
+            highlighted: isSelected('audio', 'audio') || isSelected('broadcast', o.id),
+          });
+        }
       });
     }
   }
@@ -1401,6 +1454,23 @@ function renderSelectedNodeDetails(st, ctx) {
       ${vs.vLagReason ? `<div class="output-warn mono">Rendering not keeping up: ${escapeHtml(vs.vLagReason)}.</div>` : ''}
       ${chipsHtml}
       ${vs.vErr ? `<div class="service-error mono">${escapeHtml(vs.vErr)}</div>` : ''}
+    `;
+  } else if (selectedPipelineNode.type === 'audio') {
+    const aud = st.audio || {};
+    const playlist = aud.playlist || [];
+    const volPct = Math.round((aud.volume ?? 0.85) * 100);
+    const muted = volPct <= 0;
+    const playing = !!aud.playing;
+    const tone = !playing ? 'muted' : muted ? 'warn' : 'ok';
+    const pill = !playing ? 'PAUSED' : muted ? 'MUTED' : 'PLAYING';
+    const fadeSec = ((aud.crossfade_ms || 3500) / 1000).toFixed(1);
+    headHtml = `
+      <div class="node-detail-title-group">
+        <span class="node-detail-kicker">Audio Feed</span>
+        <strong class="node-detail-title">Soundtrack Mixer</strong>
+        <span class="pnode-pill is-${tone}">${pill}</span>
+        <span class="node-detail-meta mono">${playlist.length} tracks · ${fadeSec}s crossfade</span>
+      </div>
     `;
   } else if (selectedPipelineNode.type === 'broadcast') {
     const o = outputs.find((item) => item.id === selectedPipelineNode.id);
@@ -1635,11 +1705,17 @@ function renderSelectedNodeDetails(st, ctx) {
   }
 
   const hasMedia = !!previewOrientation || !!embedSpec;
-  if (stageEl) {
-    stageEl.hidden = !hasMedia;
+  const isAudioNode = selectedPipelineNode.type === 'audio';
+  const audioPanelEl = $('node-detail-audio');
+  if (audioPanelEl) {
+    audioPanelEl.hidden = !isAudioNode;
   }
   if (splitEl) {
+    splitEl.hidden = isAudioNode;
     splitEl.classList.toggle('has-media', hasMedia);
+  }
+  if (stageEl) {
+    stageEl.hidden = !hasMedia || isAudioNode;
   }
 
   // Live Stream Preview drawer: shown only when a Viewer node is selected in the pipeline graph
@@ -1952,7 +2028,7 @@ function renderStatus(st) {
   $('pip-badge').className = `badge ${st.pip?.enabled ? 'is-live' : 'is-neutral'}`;
 
   // Soundtrack Mixer
-  $('audio-track-count').textContent = String(playlist.length);
+  if ($('audio-track-count')) $('audio-track-count').textContent = String(playlist.length);
   $('aud-toggle-icon').innerHTML = aud.playing
     ? '<rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />'
     : '<polygon points="7 5 20 12 7 19 7 5" />';
@@ -4022,14 +4098,13 @@ document.addEventListener('keydown', (ev) => {
   if (inInput || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === '1') navigateTo('/', true);
   else if (ev.key === '2') navigateTo('/stage', true);
-  else if (ev.key === '3') navigateTo('/audio', true);
-  else if (ev.key === '4') navigateTo('/destinations', true);
-  else if (ev.key === '5') navigateTo('/activity', true);
+  else if (ev.key === '3') navigateTo('/destinations', true);
+  else if (ev.key === '4') navigateTo('/activity', true);
   else if (ev.key === '/' && currentRoute === '/activity') {
     ev.preventDefault();
     const input = activeActivityTab === 'logs' ? $('log-search') : $('chat-search');
     input?.focus();
-  } else if (ev.key === ' ' && currentRoute === '/audio') {
+  } else if (ev.key === ' ' && currentRoute === '/' && selectedPipelineNode?.type === 'audio') {
     ev.preventDefault();
     $('aud-toggle')?.click();
   }

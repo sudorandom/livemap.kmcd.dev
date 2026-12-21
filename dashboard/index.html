@@ -44,7 +44,6 @@
         <nav class="main-nav" aria-label="Coordinator sections">
           <a href="/" data-route="/" class="nav-tab is-active" aria-current="page">Live Control</a>
           <a href="/stage" data-route="/stage" class="nav-tab">Stage</a>
-          <a href="/audio" data-route="/audio" class="nav-tab">Audio</a>
           <a href="/destinations" data-route="/destinations" class="nav-tab">Destinations</a>
           <a href="/activity" data-route="/activity" class="nav-tab">
             Activity
@@ -104,6 +103,11 @@
                 <span id="graph-viewers-count" class="pipeline-col-count mono">2</span>
               </div>
               <div id="graph-col-viewers" class="pipeline-col-nodes"></div>
+              <div class="pipeline-col-head pipeline-col-subhead">
+                <span class="pipeline-col-title">Audio</span>
+                <span id="graph-audio-count" class="pipeline-col-count mono">1</span>
+              </div>
+              <div id="graph-col-audio" class="pipeline-col-nodes"></div>
             </div>
             <div class="pipeline-col">
               <div class="pipeline-col-head">
@@ -152,6 +156,88 @@
               <div id="node-detail-embed" class="node-detail-embed" hidden></div>
             </div>
             <aside id="node-detail-body" class="detail-side node-detail-body" aria-label="Selected node details"></aside>
+          </div>
+          <div id="node-detail-audio" class="node-detail-audio" hidden>
+            <div class="soundtrack-panel">
+              <div class="audio-deck">
+                <div class="deck-top">
+                  <div class="deck-transport">
+                    <button id="aud-prev" type="button" class="deck-icon-btn" aria-label="Previous track" title="Previous">
+                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <rect x="4" y="5" width="2.5" height="14" rx="1" />
+                        <polygon points="19 5 9 12 19 19 19 5" />
+                      </svg>
+                    </button>
+                    <button id="aud-toggle" type="button" class="deck-play-btn" aria-label="Play or pause">
+                      <svg id="aud-toggle-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <polygon points="7 5 20 12 7 19 7 5" />
+                      </svg>
+                    </button>
+                    <button id="aud-next" type="button" class="deck-icon-btn" aria-label="Next track" title="Next">
+                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <polygon points="5 5 15 12 5 19 5 5" />
+                        <rect x="17.5" y="5" width="2.5" height="14" rx="1" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  <div class="deck-now-playing">
+                    <div class="deck-title-row">
+                      <span id="aud-title" class="deck-track-title">Loading playlist...</span>
+                      <span id="aud-style-badge" class="badge is-neutral">Ready</span>
+                      <span id="aud-level-db" class="badge is-neutral mono" title="Live mixed PCM output level (RMS dBFS)">-∞ dBFS</span>
+                    </div>
+                    <div class="deck-meta-row">
+                      <span id="aud-meta" class="deck-track-meta">0:00 / 0:00</span>
+                      <span id="aud-next-up" class="deck-next-up"></span>
+                    </div>
+                  </div>
+
+                  <div class="deck-secondary-controls">
+                    <button id="aud-shuffle" type="button" class="deck-toggle-btn is-active" aria-pressed="true" aria-label="Shuffle always on (click to re-roll up next)" title="Shuffle always on (click to re-roll up next)">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="16 3 21 3 21 8" />
+                        <line x1="4" y1="20" x2="21" y2="3" />
+                        <polyline points="21 16 21 21 16 21" />
+                        <line x1="15" y1="15" x2="21" y2="21" />
+                        <line x1="4" y1="4" x2="9" y2="9" />
+                      </svg>
+                    </button>
+                    <div class="volume-control">
+                      <button id="aud-mute" type="button" class="deck-toggle-btn" aria-label="Mute audio" title="Mute">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                        </svg>
+                      </button>
+                      <input id="aud-vol" type="range" class="volume-slider" min="0" max="150" value="85" aria-label="Mixer volume" />
+                      <span id="aud-vol-lbl" class="mono vol-readout">85% (-1.4 dB)</span>
+                    </div>
+                    <label class="fade-control">
+                      <span>Crossfade</span>
+                      <select id="aud-fade" aria-label="Crossfade duration">
+                        <option value="1500">1.5s</option>
+                        <option value="2500">2.5s</option>
+                        <option value="3500" selected>3.5s</option>
+                        <option value="5000">5.0s</option>
+                        <option value="7000">7.0s</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="deck-scrub-row" aria-label="Track playback progress (read-only)">
+                  <span id="aud-cur-time" class="time-readout mono">0:00</span>
+                  <div class="seek-track-ro" aria-hidden="true">
+                    <div id="aud-progress-fill" class="seek-progress"></div>
+                  </div>
+                  <span id="aud-dur-time" class="time-readout mono">0:00</span>
+                </div>
+              </div>
+
+              <ol id="aud-playlist" class="tracklist" aria-label="Coordinator playlist"></ol>
+            </div>
           </div>
           <pre id="node-detail-logs" class="output-log-drawer" hidden></pre>
         </section>
@@ -486,101 +572,7 @@
           </div>
       </section>
 
-      <!-- PAGE 3: AUDIO (/audio, alias /music) -->
-      <section id="page-audio" class="page" data-page="/audio">
-        <div class="page-head">
-          <div>
-            <h1>Audio</h1>
-            <p class="page-sub">Crossfading soundtrack mixer, playlist controls, and live PCM output level.</p>
-          </div>
-          <div class="page-head-actions">
-            <span class="meta-chip mono"><span id="audio-track-count">0</span> tracks</span>
-          </div>
-        </div>
-
-        <div class="soundtrack-panel panel">
-            <div class="audio-deck">
-              <div class="deck-top">
-                <div class="deck-transport">
-                  <button id="aud-prev" type="button" class="deck-icon-btn" aria-label="Previous track" title="Previous">
-                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <rect x="4" y="5" width="2.5" height="14" rx="1" />
-                      <polygon points="19 5 9 12 19 19 19 5" />
-                    </svg>
-                  </button>
-                  <button id="aud-toggle" type="button" class="deck-play-btn" aria-label="Play or pause">
-                    <svg id="aud-toggle-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <polygon points="7 5 20 12 7 19 7 5" />
-                    </svg>
-                  </button>
-                  <button id="aud-next" type="button" class="deck-icon-btn" aria-label="Next track" title="Next">
-                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <polygon points="5 5 15 12 5 19 5 5" />
-                      <rect x="17.5" y="5" width="2.5" height="14" rx="1" />
-                    </svg>
-                  </button>
-                </div>
-
-                <div class="deck-now-playing">
-                  <div class="deck-title-row">
-                    <span id="aud-title" class="deck-track-title">Loading playlist...</span>
-                    <span id="aud-style-badge" class="badge is-neutral">Ready</span>
-                    <span id="aud-level-db" class="badge is-neutral mono" title="Live mixed PCM output level (RMS dBFS)">-∞ dBFS</span>
-                  </div>
-                  <div class="deck-meta-row">
-                    <span id="aud-meta" class="deck-track-meta">0:00 / 0:00</span>
-                    <span id="aud-next-up" class="deck-next-up"></span>
-                  </div>
-                </div>
-
-                <div class="deck-secondary-controls">
-                  <button id="aud-shuffle" type="button" class="deck-toggle-btn is-active" aria-pressed="true" aria-label="Shuffle always on (click to re-roll up next)" title="Shuffle always on (click to re-roll up next)">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <polyline points="16 3 21 3 21 8" />
-                      <line x1="4" y1="20" x2="21" y2="3" />
-                      <polyline points="21 16 21 21 16 21" />
-                      <line x1="15" y1="15" x2="21" y2="21" />
-                      <line x1="4" y1="4" x2="9" y2="9" />
-                    </svg>
-                  </button>
-                  <div class="volume-control">
-                    <button id="aud-mute" type="button" class="deck-toggle-btn" aria-label="Mute audio" title="Mute">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-                      </svg>
-                    </button>
-                    <input id="aud-vol" type="range" class="volume-slider" min="0" max="150" value="85" aria-label="Mixer volume" />
-                    <span id="aud-vol-lbl" class="mono vol-readout">85% (-1.4 dB)</span>
-                  </div>
-                  <label class="fade-control">
-                    <span>Crossfade</span>
-                    <select id="aud-fade" aria-label="Crossfade duration">
-                      <option value="1500">1.5s</option>
-                      <option value="2500">2.5s</option>
-                      <option value="3500" selected>3.5s</option>
-                      <option value="5000">5.0s</option>
-                      <option value="7000">7.0s</option>
-                    </select>
-                  </label>
-                </div>
-              </div>
-
-              <div class="deck-scrub-row" aria-label="Track playback progress (read-only)">
-                <span id="aud-cur-time" class="time-readout mono">0:00</span>
-                <div class="seek-track-ro" aria-hidden="true">
-                  <div id="aud-progress-fill" class="seek-progress"></div>
-                </div>
-                <span id="aud-dur-time" class="time-readout mono">0:00</span>
-              </div>
-            </div>
-
-            <ol id="aud-playlist" class="tracklist" aria-label="Coordinator playlist"></ol>
-          </div>
-      </section>
-
-      <!-- PAGE 4: DESTINATIONS & PUBLISHING (/destinations, alias /streams) -->
+      <!-- PAGE 3: DESTINATIONS & PUBLISHING (/destinations, alias /streams) -->
       <section id="page-streams" class="page" data-page="/destinations">
         <div class="page-head">
           <div>
