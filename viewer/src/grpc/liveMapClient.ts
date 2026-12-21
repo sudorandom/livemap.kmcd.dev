@@ -339,9 +339,16 @@ export function extractCountryCode(code: string): string {
   return dashIdx > 0 ? trimmed.slice(0, dashIdx) : trimmed;
 }
 
+const COUNTRY_NAME_OVERRIDES: Record<string, string> = {
+  PS: 'Palestine',
+};
+
 export function countryNameFromCode(code: string): string {
   if (!code) return 'Unknown';
   const base = extractCountryCode(code);
+  if (COUNTRY_NAME_OVERRIDES[base]) {
+    return COUNTRY_NAME_OVERRIDES[base];
+  }
   try {
     return REGION_DISPLAY?.of(base) ?? base;
   } catch {
