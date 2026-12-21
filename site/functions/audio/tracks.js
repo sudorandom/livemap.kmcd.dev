@@ -13,7 +13,7 @@ export const ALLOWED_TRACKS = new Set([
   'Kernel_Panic_Sequence.mp3',
   'Midnight_Compiler_Loop.mp3',
   'Neon_Overpass.mp3',
-  'Orbital_Colony_Launch.mp3',
+  'Orbital_Telemetry_Lock.mp3',
   'Packet_Loss_at_3AM.mp3',
   'Phosphor_Horizon.mp3',
   'Resonance_Drift.mp3',
@@ -22,5 +22,4 @@ export const ALLOWED_TRACKS = new Set([
   'Silent_Exfiltration.mp3',
   'Submarine_Fiber_Pulse.mp3',
   'Zero_Day_Intrusion.mp3',
-  'Zero_System_Telemetry.mp3',
 ]);
