@@ -1541,7 +1541,9 @@ function renderSelectedNodeDetails(st, ctx) {
       const dropsVal = isRunning
         ? totalDrops > 0
           ? `${recentDrops}/min · ${totalDrops} total`
-          : '0 drops/min'
+          : recentDrops > 0
+            ? `${recentDrops} drops/min`
+            : '0 drops/min'
         : needsKey && !o.key_configured && !oauthCanKey
           ? 'Key missing'
           : needsKey && !o.key_configured && oauthCanKey

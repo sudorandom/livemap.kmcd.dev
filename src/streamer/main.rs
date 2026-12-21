@@ -1508,8 +1508,9 @@ impl StreamerState {
                             if p.bitrate_kbps > 0 {
                                 st.bitrate_kbps = p.bitrate_kbps;
                             }
-                            if p.dropped > st.dropped_frames {
-                                st.dropped_frames = p.dropped;
+                            let effective_cum = p.dropped.max(synth_dropped_total);
+                            if effective_cum > st.dropped_frames {
+                                st.dropped_frames = effective_cum;
                             }
                             let cum = st.dropped_frames;
                             if drop_window.back().is_some_and(|(ts, _)| *ts == now) {
