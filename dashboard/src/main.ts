@@ -280,6 +280,9 @@ function setActivityTab(tab: 'chat' | 'logs') {
   if (tab === 'chat') {
     markChatSeen();
     updateChatNavBadge();
+    requestAnimationFrame(() => {
+      if (chatAutoFollow) scrollChatToBottom(false);
+    });
   }
 }
 
@@ -334,6 +337,9 @@ function navigateTo(route, push = true) {
     else if (activeActivityTab === 'chat') {
       markChatSeen();
       updateChatNavBadge();
+      requestAnimationFrame(() => {
+        if (chatAutoFollow) scrollChatToBottom(false);
+      });
     }
   }
 }
@@ -2644,6 +2650,44 @@ function updateChatNavBadge() {
   updateDynamicFavicon();
 }
 
+let chatAutoFollow = true;
+let chatPausedNewCount = 0;
+let chatInitialized = false;
+let chatKnownIds = new Set<string>();
+let chatSuppressScroll = false;
+
+function updateChatJumpPill() {
+  const btn = $('btn-chat-jump');
+  if (!btn) return;
+  if (chatAutoFollow) {
+    btn.hidden = true;
+    btn.classList.remove('has-new');
+    return;
+  }
+  btn.hidden = false;
+  if (chatPausedNewCount > 0) {
+    btn.textContent = `${chatPausedNewCount} new message${chatPausedNewCount === 1 ? '' : 's'} · Jump to latest ↓`;
+    btn.classList.add('has-new');
+  } else {
+    btn.textContent = 'Chat paused · Jump to latest ↓';
+    btn.classList.remove('has-new');
+  }
+}
+
+function scrollChatToBottom(smooth = false) {
+  const ul = $('chat-feed');
+  if (!ul || ul.clientHeight === 0) return;
+  chatSuppressScroll = true;
+  if (smooth) {
+    ul.scrollTo({ top: ul.scrollHeight, behavior: 'smooth' });
+  } else {
+    ul.scrollTop = ul.scrollHeight;
+  }
+  requestAnimationFrame(() => {
+    chatSuppressScroll = false;
+  });
+}
+
 function renderChat() {
   updateChatNavBadge();
 
@@ -2655,11 +2699,24 @@ function renderChat() {
     return true;
   });
 
+  const visibleSlice = filtered.slice(-150);
+  if (chatInitialized && !chatAutoFollow) {
+    let added = 0;
+    for (const m of visibleSlice) {
+      const key = m.id ? String(m.id) : `${m.timestamp}:${m.author}:${m.text}`;
+      if (!chatKnownIds.has(key)) added += 1;
+    }
+    if (added > 0) chatPausedNewCount += added;
+  }
+  chatKnownIds = new Set(
+    visibleSlice.map((m) => (m.id ? String(m.id) : `${m.timestamp}:${m.author}:${m.text}`)),
+  );
+  chatInitialized = true;
+
   const ul = $('chat-feed');
-  const wasNearBottom = ul.scrollHeight - ul.scrollTop - ul.clientHeight < 48 || ul.children.length === 0;
   const prevScrollTop = ul.scrollTop;
   ul.replaceChildren();
-  if (!filtered.length) {
+  if (!visibleSlice.length) {
     const li = document.createElement('li');
     li.className = 'chat-empty';
     li.innerHTML = `
@@ -2667,11 +2724,13 @@ function renderChat() {
       <a href="/destinations/accounts" data-route="/destinations/accounts" class="btn btn-secondary btn-sm">Configure Twitch / YouTube OAuth</a>
     `;
     ul.appendChild(li);
-    if ($('btn-chat-jump')) $('btn-chat-jump').hidden = true;
+    chatAutoFollow = true;
+    chatPausedNewCount = 0;
+    updateChatJumpPill();
     return;
   }
 
-  filtered.slice(-150).forEach((m) => {
+  visibleSlice.forEach((m) => {
     const li = document.createElement('li');
     li.className = 'chat-item';
     const plat = (m.platform || 'system').toLowerCase();
@@ -2684,13 +2743,20 @@ function renderChat() {
     `;
     ul.appendChild(li);
   });
-  if (wasNearBottom) {
-    ul.scrollTop = ul.scrollHeight;
-    if ($('btn-chat-jump')) $('btn-chat-jump').hidden = true;
+
+  if (chatAutoFollow) {
+    scrollChatToBottom(false);
+    requestAnimationFrame(() => {
+      if (chatAutoFollow) scrollChatToBottom(false);
+    });
   } else {
+    chatSuppressScroll = true;
     ul.scrollTop = prevScrollTop;
-    if ($('btn-chat-jump')) $('btn-chat-jump').hidden = false;
+    requestAnimationFrame(() => {
+      chatSuppressScroll = false;
+    });
   }
+  updateChatJumpPill();
 }
 
 function formatEventDetails(raw) {
@@ -2809,16 +2875,27 @@ $('btn-conn-retry')?.addEventListener('click', () => {
 });
 
 $('btn-chat-jump')?.addEventListener('click', () => {
-  const ul = $('chat-feed');
-  if (ul) ul.scrollTop = ul.scrollHeight;
-  if ($('btn-chat-jump')) $('btn-chat-jump').hidden = true;
+  chatAutoFollow = true;
+  chatPausedNewCount = 0;
+  updateChatJumpPill();
+  scrollChatToBottom(true);
 });
 
 $('chat-feed')?.addEventListener('scroll', () => {
+  if (chatSuppressScroll) return;
   const ul = $('chat-feed');
-  if (!ul || !$('btn-chat-jump')) return;
-  const nearBottom = ul.scrollHeight - ul.scrollTop - ul.clientHeight < 48;
-  if (nearBottom) $('btn-chat-jump').hidden = true;
+  if (!ul || ul.clientHeight === 0) return;
+  const nearBottom = ul.scrollHeight - ul.scrollTop - ul.clientHeight <= 24;
+  if (nearBottom) {
+    if (!chatAutoFollow || chatPausedNewCount > 0) {
+      chatAutoFollow = true;
+      chatPausedNewCount = 0;
+      updateChatJumpPill();
+    }
+  } else if (chatAutoFollow) {
+    chatAutoFollow = false;
+    updateChatJumpPill();
+  }
 });
 
 // --- Event Wiring ---

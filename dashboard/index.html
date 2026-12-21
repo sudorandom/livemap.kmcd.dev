@@ -1254,11 +1254,13 @@
                 <button type="button" class="chip-btn" data-chat-plat="system">Bot &amp; Alerts</button>
               </div>
               <div class="inline-actions">
-                <button id="btn-chat-jump" type="button" class="btn btn-secondary btn-sm" hidden>Jump to latest</button>
                 <input id="chat-search" type="text" class="search-input" placeholder="Filter messages..." aria-label="Filter chat messages" />
               </div>
             </div>
-            <ul id="chat-feed" class="chat-feed-full"></ul>
+            <div class="chat-feed-wrap">
+              <ul id="chat-feed" class="chat-feed-full"></ul>
+              <button id="btn-chat-jump" type="button" class="chat-jump-pill" hidden>Chat paused · Jump to latest</button>
+            </div>
           </section>
         </div>
 
