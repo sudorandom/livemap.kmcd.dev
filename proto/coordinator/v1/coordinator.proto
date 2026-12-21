@@ -135,6 +135,8 @@ message SystemStatus {
     string hostname = 9;
     string os = 10;
     uint64 uptime_seconds = 11;
+    uint64 disk_used_bytes = 12;
+    uint64 disk_total_bytes = 13;
 }
 
 message TrackInfo {

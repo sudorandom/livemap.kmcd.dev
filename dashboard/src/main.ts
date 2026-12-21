@@ -1737,13 +1737,22 @@ function renderStatus(st) {
   if ($('sys-uptime')) $('sys-uptime').textContent = fmtUptime(sys.uptime_seconds);
 
   const memPct = sys.memory_total_bytes ? (sys.memory_used_bytes / sys.memory_total_bytes) * 100 : 0;
-  if ($('sys-mem-pct')) $('sys-mem-pct').textContent = `${Math.round(memPct)}%`;
-  if ($('sys-mem')) $('sys-mem').textContent = `${fmtBytesGb(sys.memory_used_bytes)} / ${fmtBytesGb(sys.memory_total_bytes)} GB`;
+  if ($('sys-mem-pct')) {
+    $('sys-mem-pct').textContent = `${fmtBytesGb(sys.memory_used_bytes)} / ${fmtBytesGb(sys.memory_total_bytes)} GB (${Math.round(memPct)}%)`;
+  }
   setMeter('bar-mem', memPct);
 
   const gpuPct = Math.min(100, Math.max(0, sys.gpu_percent || 0));
   if ($('sys-gpu')) $('sys-gpu').textContent = `${Math.round(gpuPct)}%`;
   setMeter('bar-gpu', gpuPct);
+
+  const diskPct = sys.disk_total_bytes ? (sys.disk_used_bytes / sys.disk_total_bytes) * 100 : 0;
+  if ($('sys-disk-pct')) {
+    $('sys-disk-pct').textContent = sys.disk_total_bytes
+      ? `${fmtBytesGb(sys.disk_used_bytes)} / ${fmtBytesGb(sys.disk_total_bytes)} GB (${Math.round(diskPct)}%)`
+      : '--';
+  }
+  setMeter('bar-disk', diskPct);
   const tempStr = sys.gpu_temp_c > 0 ? ` · ${sys.gpu_temp_c.toFixed(0)}°C` : '';
   const vramStr = sys.gpu_vram_total_bytes
     ? ` · ${fmtBytesGb(sys.gpu_vram_used_bytes)}/${fmtBytesGb(sys.gpu_vram_total_bytes)}G`
@@ -1830,8 +1839,11 @@ function renderStatus(st) {
   const cur = playlist[aud.current_index] || null;
   const nxt = playlist[aud.next_index] || null;
   const outputs = st.outputs || [];
-  if ($('sys-broadcast-sub')) {
-    $('sys-broadcast-sub').textContent = cur ? `${viewTitle} · ${cur.title}` : viewTitle;
+  if ($('sys-program-panel')) {
+    $('sys-program-panel').textContent = viewTitle;
+  }
+  if ($('sys-program-track')) {
+    $('sys-program-track').textContent = cur ? cur.title : 'Paused';
   }
 
   // 1. Dual Live Stream Previews (16:9 Horizontal + 9:16 Vertical at very top)

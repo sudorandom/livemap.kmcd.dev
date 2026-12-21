@@ -173,7 +173,7 @@
               </div>
               <div class="sys-flat-meter">
                 <div class="sys-flat-meter-head">
-                  <span class="stacked-k">Memory</span>
+                  <span class="stacked-k">RAM Usage</span>
                   <span id="sys-mem-pct" class="stacked-v mono">--</span>
                 </div>
                 <div class="meter"><div id="bar-mem" class="meter-fill"></div></div>
@@ -185,12 +185,15 @@
                 </div>
                 <div class="meter"><div id="bar-gpu" class="meter-fill"></div></div>
               </div>
+              <div class="sys-flat-meter">
+                <div class="sys-flat-meter-head">
+                  <span class="stacked-k">Disk Space</span>
+                  <span id="sys-disk-pct" class="stacked-v mono">--</span>
+                </div>
+                <div class="meter"><div id="bar-disk" class="meter-fill"></div></div>
+              </div>
             </div>
             <div class="sys-flat-metrics">
-              <div class="sys-flat-cell">
-                <span class="sys-row-k">RAM Usage</span>
-                <span id="sys-mem" class="sys-row-v mono">--</span>
-              </div>
               <div class="sys-flat-cell">
                 <span class="sys-row-k">GPU Device</span>
                 <span id="sys-gpu-meta" class="sys-row-v mono">--</span>
@@ -206,8 +209,12 @@
                 <span id="sys-worker-sub" class="sys-row-sub mono">--</span>
               </div>
               <div class="sys-flat-cell">
-                <span class="sys-row-k">Program</span>
-                <span id="sys-broadcast-sub" class="sys-row-v mono">--</span>
+                <span class="sys-row-k">Active Panel</span>
+                <span id="sys-program-panel" class="sys-row-v mono">--</span>
+              </div>
+              <div class="sys-flat-cell">
+                <span class="sys-row-k">Now Playing</span>
+                <span id="sys-program-track" class="sys-row-v mono">--</span>
               </div>
             </div>
           </div>

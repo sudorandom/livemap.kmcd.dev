@@ -329,6 +329,8 @@ impl CoordinatorState {
                 hostname: sys.hostname,
                 os: sys.os,
                 uptime_seconds: sys.uptime_seconds,
+                disk_used_bytes: sys.disk_used_bytes,
+                disk_total_bytes: sys.disk_total_bytes,
                 ..Default::default()
             }),
             outputs,

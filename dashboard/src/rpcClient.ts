@@ -186,6 +186,8 @@ function mapSystem(s?: SystemStatus) {
     hostname: s?.hostname ?? '',
     os: s?.os ?? '',
     uptime_seconds: Number(s?.uptimeSeconds ?? 0n),
+    disk_used_bytes: Number(s?.diskUsedBytes ?? 0n),
+    disk_total_bytes: Number(s?.diskTotalBytes ?? 0n),
   };
 }
 

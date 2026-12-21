@@ -21,6 +21,8 @@ pub struct MachineTelemetry {
     pub hostname: String,
     pub os: String,
     pub uptime_seconds: u64,
+    pub disk_used_bytes: u64,
+    pub disk_total_bytes: u64,
 }
 
 pub struct SystemMonitor {
@@ -55,6 +57,7 @@ impl SystemMonitor {
                 sample_linux_gpu();
             let uptime_seconds =
                 sample_linux_uptime().unwrap_or_else(|| self.start_instant.elapsed().as_secs());
+            let (disk_used_bytes, disk_total_bytes) = sample_disk_usage("/");
             MachineTelemetry {
                 cpu_percent,
                 memory_used_bytes,
@@ -67,6 +70,8 @@ impl SystemMonitor {
                 hostname,
                 os,
                 uptime_seconds,
+                disk_used_bytes,
+                disk_total_bytes,
             }
         }
 
@@ -76,6 +81,7 @@ impl SystemMonitor {
             let (memory_used_bytes, memory_total_bytes) = sample_macos_mem();
             let (gpu_percent, gpu_name) = sample_macos_gpu();
             let uptime_seconds = self.start_instant.elapsed().as_secs();
+            let (disk_used_bytes, disk_total_bytes) = sample_disk_usage("/");
             MachineTelemetry {
                 cpu_percent,
                 memory_used_bytes,
@@ -88,6 +94,8 @@ impl SystemMonitor {
                 hostname,
                 os,
                 uptime_seconds,
+                disk_used_bytes,
+                disk_total_bytes,
             }
         }
 
@@ -417,4 +425,28 @@ fn sample_macos_gpu() -> (f32, String) {
         }
     }
     (pct.clamp(0.0, 100.0), name)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn sample_disk_usage(path: &str) -> (u64, u64) {
+    let Ok(out) = Command::new("df").args(["-Pk", path]).output() else {
+        return (0, 0);
+    };
+    if !out.status.success() {
+        return (0, 0);
+    }
+    let Ok(text) = String::from_utf8(out.stdout) else {
+        return (0, 0);
+    };
+    // POSIX `df -Pk`: Filesystem  1024-blocks  Used  Available  Capacity  Mounted on
+    let Some(line) = text.lines().nth(1) else {
+        return (0, 0);
+    };
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    if cols.len() < 4 {
+        return (0, 0);
+    }
+    let total_kb = cols[1].parse::<u64>().unwrap_or(0);
+    let used_kb = cols[2].parse::<u64>().unwrap_or(0);
+    (used_kb.saturating_mul(1024), total_kb.saturating_mul(1024))
 }
