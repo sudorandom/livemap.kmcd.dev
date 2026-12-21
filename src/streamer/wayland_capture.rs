@@ -327,7 +327,8 @@ pub async fn spawn_wayland_capture(
             _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => {}
         }
         if !*prev_shutdown.borrow()
-            && let Some(jpg) = capture_grim_jpeg(&prev_rt, &prev_disp, "HEADLESS-1", preview_scale).await
+            && let Some(jpg) =
+                capture_grim_jpeg(&prev_rt, &prev_disp, "HEADLESS-1", preview_scale).await
         {
             on_preview(jpg);
         }
@@ -376,7 +377,17 @@ async fn capture_grim_jpeg(
     if let Ok(Ok(jpg_out)) = tokio::time::timeout(
         std::time::Duration::from_secs(4),
         Command::new("grim")
-            .args(["-t", "jpeg", "-q", "75", "-o", output_name, "-s", scale, "-"])
+            .args([
+                "-t",
+                "jpeg",
+                "-q",
+                "75",
+                "-o",
+                output_name,
+                "-s",
+                scale,
+                "-",
+            ])
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .env("WAYLAND_DISPLAY", wayland_display)
             .stdin(std::process::Stdio::null())
