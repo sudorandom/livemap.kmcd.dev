@@ -43,16 +43,22 @@ fn emit_static_bundle(
 
     let out_dir = env::var("OUT_DIR")?;
     let dest = Path::new(&out_dir).join(out_file);
-    let mut code =
-        format!("pub fn {fn_name}(path: &str) -> Option<&'static [u8]> {{\n    match path {{\n");
-    for (rel, abs) in &files {
-        println!("cargo:rerun-if-changed={}", abs);
-        code.push_str(&format!(
-            "        {:?} => Some(include_bytes!({:?})),\n",
-            rel, abs
-        ));
-    }
-    code.push_str("        _ => None,\n    }\n}\n");
+    let code = if files.is_empty() {
+        format!("pub fn {fn_name}(_path: &str) -> Option<&'static [u8]> {{\n    None\n}}\n")
+    } else {
+        let mut s = format!(
+            "pub fn {fn_name}(path: &str) -> Option<&'static [u8]> {{\n    match path {{\n"
+        );
+        for (rel, abs) in &files {
+            println!("cargo:rerun-if-changed={}", abs);
+            s.push_str(&format!(
+                "        {:?} => Some(include_bytes!({:?})),\n",
+                rel, abs
+            ));
+        }
+        s.push_str("        _ => None,\n    }\n}\n");
+        s
+    };
     fs::write(dest, code)?;
     Ok(())
 }

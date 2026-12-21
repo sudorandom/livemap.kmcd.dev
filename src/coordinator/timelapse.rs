@@ -433,7 +433,7 @@ fn prune_old_timelapses(dir: &Path, keep: usize) {
             Some((mtime, p))
         })
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, old) in files.into_iter().skip(keep) {
         let _ = std::fs::remove_file(old);
     }

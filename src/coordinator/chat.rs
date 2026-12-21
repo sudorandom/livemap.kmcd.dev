@@ -1032,14 +1032,13 @@ fn parse_innertube_action(action: &Value) -> Option<StoredChatMessage> {
     let item = action.pointer("/addChatItemAction/item")?;
     let (renderer, paid_prefix) = if let Some(r) = item.get("liveChatTextMessageRenderer") {
         (r, None)
-    } else if let Some(r) = item.get("liveChatPaidMessageRenderer") {
+    } else {
+        let r = item.get("liveChatPaidMessageRenderer")?;
         let amount = r
             .pointer("/purchaseAmountText/simpleText")
             .and_then(|v| v.as_str())
             .unwrap_or("Super Chat");
         (r, Some(format!("[{amount}] ")))
-    } else {
-        return None;
     };
 
     let id = renderer.get("id").and_then(|v| v.as_str())?.to_string();
