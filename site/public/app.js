@@ -172,7 +172,10 @@ async function fetchStatus() {
   }
 
   try {
-    const res = await fetch('/api/youtube', { headers: { Accept: 'application/json' } });
+    const res = await fetch('/api/youtube', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch {
@@ -181,12 +184,16 @@ async function fetchStatus() {
       channelUrl: CHANNEL_URL,
       live: false,
       liveVideo: null,
+      transientError: true,
     };
   }
 }
 
 async function loadAndApply() {
   const data = await fetchStatus();
+  if (data.transientError && currentVideoId) {
+    return;
+  }
   const video = data.live && data.liveVideo?.id ? data.liveVideo : null;
   setStatusBadge(video ? 'live' : 'offline');
 

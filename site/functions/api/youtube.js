@@ -4,7 +4,8 @@ const YOUTUBE_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   'Accept-Language': 'en-US,en;q=0.9',
-  Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+917',
+  Cookie:
+    'SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20210328-17-p0.en+FX+917',
 };
 
 function decodeHtmlEntities(str) {
@@ -72,13 +73,18 @@ async function fetchTextWithTimeout(url, timeoutMs = 8000) {
 
 export async function fetchYouTubeChannelState() {
   const liveHtml = await fetchTextWithTimeout(`${CHANNEL_URL}/live`);
-  const liveInfo = parseLiveHtml(liveHtml);
+  const blockedOrFailed =
+    !liveHtml ||
+    liveHtml.includes('consent.youtube.com') ||
+    liveHtml.includes('action="https://consent.google.com');
+  const liveInfo = blockedOrFailed ? { live: false, video: null } : parseLiveHtml(liveHtml);
 
   return {
     channelId: CHANNEL_ID,
     channelUrl: CHANNEL_URL,
     live: liveInfo.live,
     liveVideo: liveInfo.video,
+    ...(blockedOrFailed ? { transientError: true } : {}),
     checkedAt: new Date().toISOString(),
   };
 }
@@ -95,15 +101,20 @@ export async function onRequestGet(context) {
   }
 
   const payload = await fetchYouTubeChannelState();
+  const isLive = Boolean(payload.live && payload.liveVideo?.id);
   const response = new Response(JSON.stringify(payload), {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'public, max-age=60, s-maxage=60, stale-while-revalidate=120',
+      // Only cache positive live responses; never pin a transient offline/consent hiccup
+      // into a Cloudflare PoP or mobile browser cache.
+      'Cache-Control': isLive
+        ? 'public, max-age=30, s-maxage=60, stale-while-revalidate=120'
+        : 'no-store',
     },
   });
 
-  if (cache && typeof context.waitUntil === 'function') {
+  if (isLive && cache && typeof context.waitUntil === 'function') {
     context.waitUntil(cache.put(cacheKey, response.clone()));
   }
 
