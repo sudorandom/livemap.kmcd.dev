@@ -165,11 +165,11 @@ function layout(count, yPct = 43.5, aspect = view.aspect) {
 test('geography selects either horizontal row before using the Pacific margins', () => {
   assert.equal(layout(1, 23).cards[0].anchorEdge, 'bottom');
   assert.equal(layout(1, 60).cards[0].anchorEdge, 'top');
-  const eight = layout(8).cards;
-  assert.equal(eight.filter(c => c.anchorEdge === 'top').length, 5);
-  assert.equal(eight.filter(c => c.anchorEdge === 'bottom').length, 3);
-  assert.equal(layout(12).cards.filter(c => c.zone === 'side').length, 4);
-  assert.equal(layout(25).cards.filter(c => c.zone === 'pacific').length, 2);
+  const seven = layout(7).cards;
+  assert.equal(seven.filter(c => c.anchorEdge === 'top').length, 5);
+  assert.equal(seven.filter(c => c.anchorEdge === 'bottom').length, 2);
+  assert.equal(layout(12).cards.filter(c => c.zone === 'side').length, 5);
+  assert.equal(layout(24).cards.filter(c => c.zone === 'pacific').length, 2);
 });
 
 test('cards leave room for the HUD, the deck and one another at every density', () => {
@@ -183,7 +183,7 @@ test('cards leave room for the HUD, the deck and one another at every density', 
         assert.ok(card.cardLeft >= 1 && card.cardLeft + width <= 99);
         assert.ok(card.cardCenterY - height / 2 >= 1 && card.cardCenterY + height / 2 < 82.2);
         if (card.cardCenterY - height / 2 < 10) {
-          assert.ok(card.cardLeft >= 24.5 && card.cardLeft + width <= 78);
+          assert.ok(card.cardLeft >= 30.5 && card.cardLeft + width <= 78);
         }
         assert.ok(cards.slice(i + 1).every(other =>
           Math.abs(card.cardLeft - other.cardLeft) >= width ||
@@ -215,10 +215,10 @@ test('a busy map keeps the shared pin and only draws short two-bend connectors',
 test('overflow uses prefix rank, shows the count and keeps dots for unlabelled networks', () => {
   const items = Array.from({ length: 30 }, (_, i) => ({ ...marker, recentPrefixes, asn: 1000 + i }));
   const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
-  assert.match(html, /Showing 25 of 30 ASNs by prefix count/);
-  assert.match(html, /AS1024/);
-  assert.doesNotMatch(html, /AS1025/);
-  assert.equal(html.match(/<ellipse /g)?.length, 5);
+  assert.match(html, /Showing 24 of 30 ASNs by prefix count/);
+  assert.match(html, /AS1023/);
+  assert.doesNotMatch(html, /AS1024/);
+  assert.equal(html.match(/<ellipse /g)?.length, 6);
 });
 
 test('live and full-frame alert cards share two-bend connectors', () => {

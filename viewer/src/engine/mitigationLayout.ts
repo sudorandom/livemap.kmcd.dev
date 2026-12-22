@@ -30,7 +30,7 @@ function perimeter(points: MapPoint[], aspect: number, size: number, height: num
     slots.push({ zone: 'row', cardLeft: x - width / 2, cardCenterY: bottom - h / 2,
       anchorX: x, anchorY: bottom - h, anchorEdge: 'top' });
   }
-  for (const x of centers(24.5, 78, width, 1)) {
+  for (const x of centers(30.5, 78, width, 1)) {
     slots.push({ zone: 'row', cardLeft: x - width / 2, cardCenterY: 1.4 + h / 2,
       anchorX: x, anchorY: 1.4 + h, anchorEdge: 'bottom' });
   }

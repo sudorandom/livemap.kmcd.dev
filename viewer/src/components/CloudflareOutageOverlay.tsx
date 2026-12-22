@@ -492,7 +492,7 @@ export function computePlacedAlerts({
 const OUTSKIRT_MARGIN_X = 1.1;
 const FULLFRAME_TOP_LEFT_BOUND = 13.5; // Keep far corners open while giving 3 wide timelapse cards room
 const FULLFRAME_TOP_RIGHT_BOUND = 86.5;
-const BROADCAST_TOP_LEFT_BOUND = 24.5; // Clearance for livemap.kmcd.dev + alert badge
+const BROADCAST_TOP_LEFT_BOUND = 30.5; // Clearance for livemap.kmcd.dev + UTC clock + alert badge
 const BROADCAST_TOP_RIGHT_BOUND = 78.0; // Clearance for OBS music overlay
 const FULLFRAME_TOP_ROW_Y = 11.4; // Clears enlarged top moment banner cleanly
 const FULLFRAME_BOTTOM_SHELF_Y = 85.4; // Clears enlarged timelapse legend bar cleanly
