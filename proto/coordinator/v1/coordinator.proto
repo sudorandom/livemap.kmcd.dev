@@ -90,6 +90,15 @@ message ConfiguredOutput {
     string visibility = 9; // "public" | "unlisted" | "private"
 }
 
+message QueueMetric {
+    string id = 1;       // stable key, e.g. "video_fifo", "tcp_send_q", "raw_ingest"
+    string label = 2;    // human label, e.g. "Video FIFO", "TCP Send-Q", "Raw Ingest"
+    string group = 3;    // "collector" | "coordinator" | "streamer" | "output:<id>"
+    uint64 current = 4;  // current occupancy (bytes or items)
+    uint64 capacity = 5; // configured max capacity (bytes or items)
+    string unit = 6;     // "bytes" | "items"
+}
+
 message OutputStatus {
     OutputPlatform platform = 1;
     string name = 2;
@@ -121,6 +130,7 @@ message OutputStatus {
     string platform_status = 27;
     // Human-readable platform health or ingest diagnostic (e.g. YouTube "Preparing Stream" / noData / quota warning).
     string platform_health = 28;
+    repeated QueueMetric queues = 29;
 }
 
 message SystemStatus {
@@ -344,6 +354,7 @@ message CoordinatorStatus {
     OverlayMessageConfig vertical_overlay = 18;
     TimelapseScheduleConfig timelapse_schedule = 19;
     TimelapseStatus timelapse_status = 20;
+    repeated QueueMetric queues = 21;
 }
 
 message StreamKeysStatus {

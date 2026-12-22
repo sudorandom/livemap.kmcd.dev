@@ -170,7 +170,15 @@ body[data-loading='true'] #sys-broadcast-sub {
 .conn-label {
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: var(--warn);
+}
+
+.conn-label.is-err {
+  color: var(--danger);
+}
+
+.conn-label[hidden] {
+  display: none;
 }
 
 .status-dot {
@@ -1632,6 +1640,79 @@ textarea {
 
 .meter-fill.is-err {
   background: var(--danger);
+}
+
+.stacked-v.is-warn {
+  color: var(--warn);
+}
+
+.stacked-v.is-err {
+  color: var(--danger);
+}
+
+.detail-queues {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.audio-queues-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+}
+
+.audio-queues-strip[hidden] {
+  display: none;
+}
+
+.audio-queues-strip-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.audio-queues-strip-items {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px 16px;
+}
+
+.audio-queues-strip .sys-flat-meter {
+  gap: 3px;
+}
+
+.audio-queues-strip .sys-flat-meter-head {
+  font-size: 11px;
+}
+
+.audio-queues-strip .meter {
+  height: 4px;
+}
+
+.sys-coord-queues {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sys-coord-queues-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 20px;
 }
 
 .sys-flat-metrics {

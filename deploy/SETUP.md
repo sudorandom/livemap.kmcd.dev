@@ -47,7 +47,9 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
   fonts-liberation \
   sway \
   wf-recorder \
-  grim
+  grim \
+  gstreamer1.0-tools \
+  gstreamer1.0-plugins-bad
 
 # Permanent headless access to /dev/dri/renderD128 and auto-start user services on boot
 sudo usermod -aG video,render kevin
@@ -55,6 +57,15 @@ sudo loginctl enable-linger kevin
 
 # Prevent desktop power management from suspending the box mid-broadcast
 sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+
+# Keep TCP pacing smooth for bursty 4K RTMPS keyframes without BBRv1 ProbeRTT/rate-collapse stalls
+sudo tee /etc/sysctl.d/99-livemap-net.conf >/dev/null <<'EOF'
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = cubic
+net.ipv4.tcp_slow_start_after_idle = 0
+fs.pipe-max-size = 4194304
+EOF
+sudo sysctl --system
 ```
 
 ## 4. Firmware update (UEFI dbx)

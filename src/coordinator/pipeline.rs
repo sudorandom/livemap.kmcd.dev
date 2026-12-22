@@ -126,6 +126,16 @@ pub enum CaptureModeKind {
     Fake,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QueueMetric {
+    pub id: String,
+    pub label: String,
+    pub group: String,
+    pub current: u64,
+    pub capacity: u64,
+    pub unit: String, // "bytes" | "items"
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutputRuntimeStatus {
     pub id: String,
@@ -169,6 +179,8 @@ pub struct OutputRuntimeStatus {
     pub platform_status: String,
     #[serde(default)]
     pub platform_health: String,
+    #[serde(default)]
+    pub queues: Vec<QueueMetric>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,6 +445,7 @@ pub struct StreamManager {
     streamer_url: Option<String>,
     streamer_http: reqwest::Client,
     streamer_health: Arc<RwLock<StreamerHealthSnapshot>>,
+    streamer_queues: Arc<RwLock<Vec<QueueMetric>>>,
     drop_windows: Arc<RwLock<HashMap<String, DropWindow>>>,
     last_stopped_at: Arc<RwLock<HashMap<String, std::time::Instant>>>,
 }
@@ -564,6 +577,7 @@ impl StreamManager {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             streamer_health: Arc::new(RwLock::new(StreamerHealthSnapshot::default())),
+            streamer_queues: Arc::new(RwLock::new(Vec::new())),
             drop_windows: Arc::new(RwLock::new(HashMap::new())),
             last_stopped_at: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -922,8 +936,23 @@ impl StreamManager {
                         .get("in_standby_slate")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
+                    st.queues = item
+                        .get("queues")
+                        .and_then(|v| serde_json::from_value::<Vec<QueueMetric>>(v.clone()).ok())
+                        .unwrap_or_default();
                 }
             }
+        }
+
+        if let Ok(resp) = self
+            .streamer_http
+            .get(format!("{base}/queues"))
+            .send()
+            .await
+            && resp.status().is_success()
+            && let Ok(qs) = resp.json::<Vec<QueueMetric>>().await
+        {
+            *self.streamer_queues.write() = qs;
         }
 
         if let Ok(resp) = self
@@ -1339,7 +1368,12 @@ impl StreamManager {
             viewer_count: 0,
             platform_status: String::new(),
             platform_health: String::new(),
+            queues: Vec::new(),
         }
+    }
+
+    pub fn streamer_queues(&self) -> Vec<QueueMetric> {
+        self.streamer_queues.read().clone()
     }
 
     pub fn add_output(
@@ -3044,10 +3078,10 @@ fn evaluate_output_lag(st: &mut OutputRuntimeStatus, now: i64) {
     if uptime < 12 {
         return;
     }
-    let speed_floor = if uptime >= 45 { 0.995 } else { 0.985 };
+    let speed_floor = if uptime >= 45 { 0.94 } else { 0.90 };
     if st.speed > 0.0 && st.speed < speed_floor {
         st.lagging = true;
-        st.lag_reason = format!("Encoding behind real-time ({:.3}x speed)", st.speed);
+        st.lag_reason = format!("Encoding behind real-time ({:.2}x speed)", st.speed);
     } else if st.target_fps > 0 && st.fps > 0 && (st.fps as f32) < (st.target_fps as f32 * 0.95) {
         st.lagging = true;
         st.lag_reason = format!("Encode FPS below target ({}/{} fps)", st.fps, st.target_fps);

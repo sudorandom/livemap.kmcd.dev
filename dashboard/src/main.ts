@@ -1340,6 +1340,7 @@ function renderSelectedNodeDetails(st, ctx) {
           <strong class="detail-row-v">${escapeHtml(feedState)}</strong>
         </div>
       </div>
+      ${renderDetailQueuesHtml((st.queues || []).filter((q) => q.group === 'collector'), 'Collector Queues')}
       ${!col.reachable && col.last_error ? `<div class="service-error mono">${escapeHtml(col.last_error)}. Verify the collector service is running and reachable.</div>` : ''}
     `;
   } else if (selectedPipelineNode.type === 'viewer') {
@@ -1689,6 +1690,7 @@ function renderSelectedNodeDetails(st, ctx) {
             <strong class="detail-row-v mono" title="${escapeHtml(rawDest)}">${escapeHtml(destLabel || 'Configured target')}</strong>
           </div>
         </div>
+        ${isRunning ? renderDetailQueuesHtml(o.queues || [], 'Output Queues') : ''}
         ${platformIssue ? `<div class="output-err mono">${escapeHtml(platformIssue.detail)}</div>` : ''}
         ${ytVisibilityUnenforced ? `<div class="output-warn mono">Visibility (${escapeHtml(vis)}) cannot be enforced over RTMP without YouTube OAuth. <a href="/destinations/accounts" data-route="/destinations/accounts" class="output-live-link">Connect YouTube OAuth &rarr;</a> or set default privacy in YouTube Studio.</div>` : ''}
         ${isLagging ? `<div class="output-warn mono">Stream not keeping up: ${escapeHtml(o.lag_reason || `${o.recent_dropped_frames ?? 0} dropped frames in the last 60s`)}. Viewers may experience buffering.</div>` : ''}
@@ -1711,6 +1713,22 @@ function renderSelectedNodeDetails(st, ctx) {
   const audioPanelEl = $('node-detail-audio');
   if (audioPanelEl) {
     audioPanelEl.hidden = !isAudioNode;
+  }
+  const audioQueuesEl: any = $('audio-detail-queues');
+  if (audioQueuesEl) {
+    if (isAudioNode) {
+      const audioQs = (st.queues || []).filter((q) => q.group === 'streamer');
+      const audioQHtml = audioQs.length
+        ? `<span class="audio-queues-strip-label">Queues</span><div class="audio-queues-strip-items">${audioQs.map(renderQueueMeterRowHtml).join('')}</div>`
+        : '';
+      audioQueuesEl.hidden = !audioQHtml;
+      if (audioQueuesEl._lastHtml !== audioQHtml) {
+        audioQueuesEl.innerHTML = audioQHtml;
+        audioQueuesEl._lastHtml = audioQHtml;
+      }
+    } else {
+      audioQueuesEl.hidden = true;
+    }
   }
   if (splitEl) {
     splitEl.hidden = isAudioNode;
@@ -1784,6 +1802,79 @@ function renderSelectedNodeDetails(st, ctx) {
   }
 }
 
+function fmtQueueValue(val: number, unit: string): string {
+  const n = Math.max(0, Number(val) || 0);
+  if (unit === 'bytes') {
+    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${Math.round(n)} B`;
+  }
+  return Math.round(n).toLocaleString();
+}
+
+function queuePct(q: { current: number; capacity: number }): number {
+  if (!q.capacity || q.capacity <= 0) return 0;
+  return Math.min(100, Math.max(0, (q.current / q.capacity) * 100));
+}
+
+function isPrefetchBuffer(q: { id?: string }): boolean {
+  return q.id === 'audio_ring' || q.id === 'coord_audio_fifo';
+}
+
+function renderQueueMeterRowHtml(q: { id?: string; label: string; current: number; capacity: number; unit: string }): string {
+  const pct = queuePct(q);
+  const pctRounded = pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+  const stateCls = isPrefetchBuffer(q)
+    ? ''
+    : pct >= 90
+      ? ' is-err'
+      : pct >= 75
+        ? ' is-warn'
+        : '';
+  const valText = `${fmtQueueValue(q.current, q.unit)} / ${fmtQueueValue(q.capacity, q.unit)} (${pctRounded})`;
+  return `
+    <div class="sys-flat-meter">
+      <div class="sys-flat-meter-head">
+        <span class="stacked-k">${escapeHtml(q.label)}</span>
+        <span class="stacked-v mono${stateCls}">${escapeHtml(valText)}</span>
+      </div>
+      <div class="meter"><div class="meter-fill${stateCls}" style="width:${pct.toFixed(1)}%"></div></div>
+    </div>
+  `;
+}
+
+function renderDetailQueuesHtml(queues: any[], heading: string): string {
+  if (!queues || !queues.length) return '';
+  return `
+    <div class="detail-queues">
+      <div class="detail-side-label">${escapeHtml(heading)}</div>
+      ${queues.map(renderQueueMeterRowHtml).join('')}
+    </div>
+  `;
+}
+
+function renderHostCoordinatorQueues(st: any) {
+  const el: any = $('host-coord-queues');
+  if (!el) return;
+  const coordQs = (Array.isArray(st.queues) ? st.queues : []).filter((q) => q.group === 'coordinator');
+  if (!coordQs.length) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  const html = `
+    <div class="detail-side-label">Coordinator Queues</div>
+    <div class="sys-coord-queues-grid">
+      ${coordQs.map(renderQueueMeterRowHtml).join('')}
+    </div>
+  `;
+  if (el._lastHtml !== html) {
+    el.innerHTML = html;
+    el._lastHtml = html;
+  }
+}
+
 // --- Status Hydration ---
 function renderStatus(st) {
   latestStatus = st;
@@ -1791,7 +1882,12 @@ function renderStatus(st) {
   document.body.removeAttribute('data-loading');
   lastConnectedAt = Date.now();
   $('conn-dot').className = 'status-dot';
-  if ($('conn-label')) $('conn-label').textContent = 'Connected';
+  const connLbl = $('conn-label');
+  if (connLbl) {
+    connLbl.hidden = true;
+    connLbl.textContent = '';
+    connLbl.className = 'conn-label';
+  }
   if ($('conn-banner')) $('conn-banner').hidden = true;
   updateDynamicFavicon();
 
@@ -1873,6 +1969,8 @@ function renderStatus(st) {
   if ($('btn-restart-streamer')) {
     $('btn-restart-streamer').hidden = !(br.streamer_connected && br.streamer_outdated);
   }
+
+  renderHostCoordinatorQueues(st);
 
   const configuredOrigin = (st.public_origin || '').replace(/\/+$/, '');
   const originUrl = configuredOrigin || (window.location.origin && window.location.origin !== 'null'
@@ -2721,8 +2819,8 @@ function updateDynamicFavicon() {
     if (st === 'ERROR' || st === 'RECONNECTING') return true;
     if (outputPlatformIssue(o)) return true;
     if (st === 'RUNNING' && Boolean(o?.lagging)) return true;
-    const speed = Number(o?.encode_speed || 0);
-    return st === 'RUNNING' && speed > 0 && speed < 0.985;
+    const speed = Number(o?.speed || o?.encode_speed || 0);
+    return st === 'RUNNING' && speed > 0 && speed < 0.94;
   });
   const hasCollectorErr = Boolean(latestStatus?.collector && !latestStatus.collector.reachable);
   const hasViewerLag = sessions.some((s) => s?.is_stream && s?.lagging);
@@ -3010,7 +3108,12 @@ async function refreshAll(statusOnly = false) {
     coordinatorDisconnected = true;
     updateDynamicFavicon();
     $('conn-dot').className = 'status-dot is-err';
-    if ($('conn-label')) $('conn-label').textContent = 'Disconnected';
+    const connLbl = $('conn-label');
+    if (connLbl) {
+      connLbl.hidden = false;
+      connLbl.textContent = 'Disconnected';
+      connLbl.className = 'conn-label is-err';
+    }
     if ($('conn-banner')) {
       const ago = lastConnectedAt ? ` (last update ${Math.max(1, Math.round((Date.now() - lastConnectedAt) / 1000))}s ago)` : '';
       if ($('conn-banner-text')) {

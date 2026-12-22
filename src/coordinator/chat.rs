@@ -49,6 +49,14 @@ impl ChatHub {
         self.tx.subscribe()
     }
 
+    pub fn broadcast_queue_len(&self) -> u64 {
+        self.tx.len() as u64
+    }
+
+    pub fn broadcast_queue_capacity(&self) -> u64 {
+        256
+    }
+
     pub fn recent_messages(&self, limit: usize) -> Vec<StoredChatMessage> {
         self.db.get_chat_messages(limit)
     }

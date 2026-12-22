@@ -190,6 +190,7 @@ struct AppState {
     research_stats: CumulativeStats,
     class_stats: HashMap<ClassificationType, CumulativeStats>,
     input_tx: mpsc::Sender<(PendingEvent, Option<MitigationSignal>)>,
+    raw_input_tx: std::sync::OnceLock<mpsc::Sender<RawWorkItem>>,
     max_lag: AtomicU64,
     ingestion_start_ts: i64,
     cached_global_asn_count: AtomicU64,
@@ -1657,6 +1658,7 @@ fn build_rpc_app(
         connectrpc_reflection::Reflector::from_descriptor_set_bytes(FILE_DESCRIPTOR_SET)?;
     let rpc_router = connectrpc_reflection::install(connectrpc::Router::new(), reflector);
     let city_ips_cache = service.state.city_ips.clone();
+    let metrics_state = service.state.clone();
     let rpc_router = service.register(rpc_router);
 
     let allow_origin = if cors_origin == "*" {
@@ -1748,6 +1750,103 @@ fn build_rpc_app(
                             Bytes::from_static(b"peering-cities texture warming up"),
                         )
                     }
+                }
+            }),
+        )
+        .route(
+            "/metrics/queues",
+            axum::routing::get(move || {
+                let st = metrics_state.clone();
+                async move {
+                    let mut qs = Vec::with_capacity(5);
+                    if let Some(raw_tx) = st.raw_input_tx.get() {
+                        let cap = raw_tx.max_capacity() as u64;
+                        let cur = cap.saturating_sub(raw_tx.capacity() as u64);
+                        qs.push(json!({
+                            "id": "raw_ingest",
+                            "label": "Raw BGP Ingest",
+                            "group": "collector",
+                            "current": cur,
+                            "capacity": cap,
+                            "unit": "items",
+                        }));
+                    }
+                    {
+                        let cap = st.input_tx.max_capacity() as u64;
+                        let cur = cap.saturating_sub(st.input_tx.capacity() as u64);
+                        qs.push(json!({
+                            "id": "parsed_events",
+                            "label": "Parsed Event Queue",
+                            "group": "collector",
+                            "current": cur,
+                            "capacity": cap,
+                            "unit": "items",
+                        }));
+                    }
+                    {
+                        let subs = st.subscribers.read();
+                        let max_cur = subs
+                            .iter()
+                            .map(|s| (s.max_capacity() as u64).saturating_sub(s.capacity() as u64))
+                            .max()
+                            .unwrap_or(0);
+                        let cap = subs.first().map(|s| s.max_capacity() as u64).unwrap_or(100);
+                        qs.push(json!({
+                            "id": "event_subscribers",
+                            "label": format!("Event Subscribers ({})", subs.len()),
+                            "group": "collector",
+                            "current": max_cur,
+                            "capacity": cap,
+                            "unit": "items",
+                        }));
+                    }
+                    {
+                        let subs = st.alert_subscribers.read();
+                        let max_cur = subs
+                            .iter()
+                            .map(|s| (s.max_capacity() as u64).saturating_sub(s.capacity() as u64))
+                            .max()
+                            .unwrap_or(0);
+                        let cap = subs.first().map(|s| s.max_capacity() as u64).unwrap_or(100);
+                        qs.push(json!({
+                            "id": "alert_subscribers",
+                            "label": format!("Alert Subscribers ({})", subs.len()),
+                            "group": "collector",
+                            "current": max_cur,
+                            "capacity": cap,
+                            "unit": "items",
+                        }));
+                    }
+                    {
+                        let subs = st.transition_subscribers.read();
+                        let max_cur = subs
+                            .iter()
+                            .map(|(s, _)| {
+                                (s.max_capacity() as u64).saturating_sub(s.capacity() as u64)
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        let cap = subs
+                            .first()
+                            .map(|(s, _)| s.max_capacity() as u64)
+                            .unwrap_or(100);
+                        qs.push(json!({
+                            "id": "transition_subscribers",
+                            "label": format!("Transition Subs ({})", subs.len()),
+                            "group": "collector",
+                            "current": max_cur,
+                            "capacity": cap,
+                            "unit": "items",
+                        }));
+                    }
+                    (
+                        http::StatusCode::OK,
+                        [
+                            (http::header::CONTENT_TYPE, "application/json"),
+                            (http::header::CACHE_CONTROL, "no-store"),
+                        ],
+                        serde_json::to_string(&qs).unwrap_or_else(|_| "[]".to_string()),
+                    )
                 }
             }),
         )
@@ -2172,6 +2271,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         research_stats: CumulativeStats::default(),
         class_stats,
         input_tx: tx.clone(),
+        raw_input_tx: std::sync::OnceLock::new(),
         max_lag: AtomicU64::new(0),
         ingestion_start_ts: Utc::now().timestamp(),
         cached_global_asn_count: AtomicU64::new(0),
@@ -2424,6 +2524,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tx.clone(),
         tokio::runtime::Handle::current(),
     );
+    let _ = app_state.raw_input_tx.set(workers.input.clone());
     let w1 = workers.clone();
     tokio::spawn(async move {
         consume_ris_live(
@@ -3850,6 +3951,7 @@ mod connect_rpc_tests {
             research_stats: CumulativeStats::default(),
             class_stats: HashMap::new(),
             input_tx: tx,
+            raw_input_tx: std::sync::OnceLock::new(),
             max_lag: AtomicU64::new(3),
             ingestion_start_ts: Utc::now().timestamp(),
             cached_global_asn_count: AtomicU64::new(42),

@@ -21,6 +21,7 @@ import {
   type OverlayMessageConfig,
   type PipConfig,
   type PreviewMeta,
+  type QueueMetric,
   type StreamKeysStatus,
   type StreamMetadataConfig,
   type SystemStatus,
@@ -208,6 +209,17 @@ function mapCollector(c?: CollectorHealth) {
   };
 }
 
+function mapQueue(q: QueueMetric) {
+  return {
+    id: q.id,
+    label: q.label,
+    group: q.group,
+    current: Number(q.current),
+    capacity: Number(q.capacity),
+    unit: q.unit || 'items',
+  };
+}
+
 function mapOutput(o: OutputStatus) {
   return {
     id: o.id,
@@ -237,6 +249,7 @@ function mapOutput(o: OutputStatus) {
     viewer_count: o.viewerCount,
     platform_status: o.platformStatus,
     platform_health: o.platformHealth,
+    queues: (o.queues ?? []).map(mapQueue),
   };
 }
 
@@ -504,6 +517,7 @@ function mapStatus(st: CoordinatorStatus) {
     previews: mapDualPreview(st.previews),
     public_hostname: st.publicHostname,
     public_origin: st.publicOrigin,
+    queues: (st.queues ?? []).map(mapQueue),
   };
 }
 

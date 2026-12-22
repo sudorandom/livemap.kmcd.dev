@@ -52,9 +52,9 @@ use crate::proto::coordinator::v1::{
     GetChatHistoryRequest, GetChatHistoryResponse, GetEventLogRequest, GetEventLogResponse,
     GetRecentDailyPostsResponse, NetworkConfig, OutputActionRequest, OutputIdRequest,
     OutputPlatform, OutputState, OutputStatus, OverlayMessageConfig, OverlayPosition, PipConfig,
-    PipPosition, PlatformAccountRequest, PreviewMeta as ProtoPreviewMeta, SaveOutputRequest,
-    StreamKeysStatus, StreamMetadataConfig, SystemStatus,
-    TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
+    PipPosition, PlatformAccountRequest, PreviewMeta as ProtoPreviewMeta,
+    QueueMetric as ProtoQueueMetric, SaveOutputRequest, StreamKeysStatus, StreamMetadataConfig,
+    SystemStatus, TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
     TimelapseStatus as ProtoTimelapseStatus, TitleScheduleRule, TrackInfo,
     TriggerDailyUploadRequest, UpdateCaptureConfigRequest, UpdateNetworkConfigRequest,
     UpdateOutputKeyRequest, UpdateOutputResponse, UpdateOutputVisibilityRequest,
@@ -229,6 +229,7 @@ struct CoordinatorState {
     public_url: String,
     public_hostname: RwLock<String>,
     collector_health: Arc<RwLock<CollectorHealth>>,
+    collector_queues: Arc<RwLock<Vec<pipeline::QueueMetric>>>,
     view: RwLock<ViewSettings>,
     overlay: RwLock<OverlaySettings>,
     vertical_overlay: RwLock<OverlaySettings>,
@@ -315,6 +316,32 @@ impl CoordinatorState {
             .map(configured_output_to_proto)
             .collect();
 
+        let mut queues: Vec<ProtoQueueMetric> = Vec::new();
+        for q in self.collector_queues.read().iter() {
+            queues.push(queue_to_proto(q));
+        }
+        for q in self.streams.streamer_queues() {
+            queues.push(queue_to_proto(&q));
+        }
+        queues.push(ProtoQueueMetric {
+            id: "viewer_cmd_broadcast".into(),
+            label: "Viewer Cmd Broadcast".into(),
+            group: "coordinator".into(),
+            current: self.viewer_cmd_tx.len() as u64,
+            capacity: 64,
+            unit: "items".into(),
+            ..Default::default()
+        });
+        queues.push(ProtoQueueMetric {
+            id: "chat_broadcast".into(),
+            label: "Chat Broadcast".into(),
+            group: "coordinator".into(),
+            current: self.chat.broadcast_queue_len(),
+            capacity: self.chat.broadcast_queue_capacity(),
+            unit: "items".into(),
+            ..Default::default()
+        });
+
         CoordinatorStatus {
             timestamp: Utc::now().timestamp(),
             system: MessageField::some(SystemStatus {
@@ -353,6 +380,7 @@ impl CoordinatorState {
             previews: MessageField::some(dual_preview_to_proto(&previews)),
             public_hostname,
             public_origin,
+            queues,
             ..Default::default()
         }
     }
@@ -2282,6 +2310,19 @@ fn output_to_proto(o: pipeline::OutputRuntimeStatus) -> OutputStatus {
         viewer_count: o.viewer_count,
         platform_status: o.platform_status,
         platform_health: o.platform_health,
+        queues: o.queues.iter().map(queue_to_proto).collect(),
+        ..Default::default()
+    }
+}
+
+fn queue_to_proto(q: &pipeline::QueueMetric) -> ProtoQueueMetric {
+    ProtoQueueMetric {
+        id: q.id.clone(),
+        label: q.label.clone(),
+        group: q.group.clone(),
+        current: q.current,
+        capacity: q.capacity,
+        unit: q.unit.clone(),
         ..Default::default()
     }
 }
@@ -2637,6 +2678,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         url: cli.collector_url.clone(),
         ..Default::default()
     }));
+    let collector_queues: Arc<RwLock<Vec<pipeline::QueueMetric>>> =
+        Arc::new(RwLock::new(Vec::new()));
 
     let initial_public_hostname = db
         .get_setting_json::<String>("public_hostname")
@@ -2681,6 +2724,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         public_url: cli.public_url.clone(),
         public_hostname: RwLock::new(initial_public_hostname),
         collector_health: collector_health.clone(),
+        collector_queues: collector_queues.clone(),
         view: RwLock::new(initial_view),
         overlay: RwLock::new(initial_overlay),
         vertical_overlay: RwLock::new(initial_vertical_overlay),
@@ -2692,6 +2736,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Live BGP Collector health poller (immediate check + every 5s)
     {
         let health_ref = collector_health.clone();
+        let queues_ref = collector_queues.clone();
         let collector_base = cli.collector_url.trim_end_matches('/').to_string();
         tokio::spawn(async move {
             let client = reqwest::Client::builder()
@@ -2699,10 +2744,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new());
             let summary_url = format!("{collector_base}/livemap.v1.LiveMapService/GetSummary");
+            let queues_url = format!("{collector_base}/metrics/queues");
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
+                if let Ok(qresp) = client.get(&queues_url).send().await
+                    && qresp.status().is_success()
+                    && let Ok(qs) = qresp.json::<Vec<pipeline::QueueMetric>>().await
+                {
+                    *queues_ref.write() = qs;
+                }
                 let started = std::time::Instant::now();
                 let now = Utc::now().timestamp();
                 match client

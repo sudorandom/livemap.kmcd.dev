@@ -57,6 +57,16 @@ pub struct StreamerStartRequest {
     pub capture_engine: String, // "chrome-ffmpeg" | "macos-sck-vt" | "fake" | ...
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QueueMetric {
+    pub id: String,
+    pub label: String,
+    pub group: String,
+    pub current: u64,
+    pub capacity: u64,
+    pub unit: String, // "bytes" | "items"
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamerOutputStatus {
     pub id: String,
@@ -76,6 +86,8 @@ pub struct StreamerOutputStatus {
     pub last_exit_code: Option<i32>,
     pub recent_logs: Vec<String>,
     pub in_standby_slate: bool,
+    #[serde(default)]
+    pub queues: Vec<QueueMetric>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -96,12 +108,16 @@ struct RunningOutput {
     child: Child,
     wf_recorder: Option<Child>,
     wf_stderr_task: Option<tokio::task::JoinHandle<()>>,
+    rtmp_relay: Option<Child>,
+    rtmp_relay_stderr_task: Option<tokio::task::JoinHandle<()>>,
     video_fifo_path: Option<PathBuf>,
+    video_fifo_probe: Option<std::fs::File>,
     pacer_stop: Option<tokio::sync::watch::Sender<bool>>,
     pacer_task: Option<tokio::task::JoinHandle<()>>,
     shared_variant: Option<String>,
     audio_task: Option<tokio::task::JoinHandle<()>>,
     audio_fifo_path: Option<PathBuf>,
+    audio_fifo_probe: Option<std::fs::File>,
 }
 
 enum AttachedSource {
@@ -143,6 +159,10 @@ struct StreamerState {
     running: Arc<AsyncMutex<HashMap<String, RunningOutput>>>,
     shared_sources: Arc<AsyncMutex<HashMap<String, SharedBrowserSource>>>,
     audio_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    audio_ring: Arc<parking_lot::Mutex<VecDeque<u8>>>,
+    audio_ring_capacity: u64,
+    audio_broadcast_capacity: u64,
+    coord_audio_fifo_path: PathBuf,
     audio: Arc<audio::AudioEngine>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     preview_h: Arc<RwLock<Option<Vec<u8>>>>,
@@ -198,6 +218,50 @@ fn current_binary_fingerprint() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     format!("{mtime}:{}", meta.len())
+}
+
+fn has_gst_rtmp2_relay() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        if std::env::var("LIVEMAP_RTMP2_RELAY")
+            .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let has_launch = std::process::Command::new("which")
+                .arg("gst-launch-1.0")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !has_launch {
+                return false;
+            }
+            let has_sink = std::process::Command::new("gst-inspect-1.0")
+                .arg("rtmp2sink")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if has_sink {
+                log::info!(
+                    "[streamer] GStreamer rtmp2sink relay enabled for rtmps:// outputs (async ACK drain + 16 MB send queue)"
+                );
+            }
+            has_sink
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    })
 }
 
 fn detected_vaapi_device() -> Option<&'static str> {
@@ -266,6 +330,10 @@ fn detected_vaapi_device() -> Option<&'static str> {
 impl StreamerState {
     fn new(
         audio_tx: broadcast::Sender<Arc<Vec<u8>>>,
+        audio_ring: Arc<parking_lot::Mutex<VecDeque<u8>>>,
+        audio_ring_capacity: u64,
+        audio_broadcast_capacity: u64,
+        coord_audio_fifo_path: PathBuf,
         audio: Arc<audio::AudioEngine>,
         shutdown_tx: tokio::sync::watch::Sender<bool>,
     ) -> Arc<Self> {
@@ -276,6 +344,10 @@ impl StreamerState {
             running: Arc::new(AsyncMutex::new(HashMap::new())),
             shared_sources: Arc::new(AsyncMutex::new(HashMap::new())),
             audio_tx,
+            audio_ring,
+            audio_ring_capacity,
+            audio_broadcast_capacity,
+            coord_audio_fifo_path,
             audio,
             shutdown_tx,
             preview_h: Arc::new(RwLock::new(None)),
@@ -756,6 +828,13 @@ impl StreamerState {
                 let _ = wf.kill().await;
                 let _ = wf.wait().await;
             }
+            if let Some(task) = handle.rtmp_relay_stderr_task.take() {
+                task.abort();
+            }
+            if let Some(mut relay) = handle.rtmp_relay.take() {
+                let _ = relay.kill().await;
+                let _ = relay.wait().await;
+            }
             let _ = handle.child.kill().await;
             let _ = handle.child.wait().await;
             if let Some(fifo) = handle.video_fifo_path.take() {
@@ -846,10 +925,12 @@ impl StreamerState {
 
         // Per-output audio FIFO fed from the streamer's continuous audio/silence broadcast hub
         let mut audio_fifo_path: Option<PathBuf> = None;
+        let mut audio_fifo_probe: Option<std::fs::File> = None;
         let mut audio_task: Option<tokio::task::JoinHandle<()>> = None;
         if req.kind != "fake" {
             let fifo = std::env::temp_dir().join(format!("livemap-streamer-aud-{}.pcm", req.id));
             if ensure_fifo(&fifo) {
+                audio_fifo_probe = open_fifo_probe(&fifo);
                 let audio_tx = self.audio_tx.clone();
                 let fifo_for_writer = fifo.clone();
                 let writer_handle = tokio::spawn(async move {
@@ -923,6 +1004,7 @@ impl StreamerState {
         let mut wf_recorder_child: Option<Child> = None;
         let mut wf_stderr_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut video_fifo_path: Option<PathBuf> = None;
+        let mut video_fifo_probe: Option<std::fs::File> = None;
         let mut wf_cmd_prefix = String::new();
 
         let is_wayland_dmabuf = matches!(attached_source, Some(AttachedSource::Wayland { .. }));
@@ -968,10 +1050,13 @@ impl StreamerState {
                 return Err("failed to create Wayland video FIFO".to_string());
             }
 
-            // Expand the Linux kernel FIFO buffer from 64 KB (only ~22ms at 23.5 Mbps 4K, smaller
-            // than a single 568 KB keyframe) to 1 MB (~350ms) so brief RTMP TCP jitter never
-            // back-pressures wf-recorder into dropping Wayland frames.
-            expand_fifo_buffer(&vfifo, 1_048_576);
+            // Expand the Linux kernel FIFO buffer from 64 KB to ~1.4s of stream bitrate
+            // (1 MB for 5.5 Mbps 1080p, 4 MB for 23.5 Mbps 4K, falling back to 1 MB if limited by
+            // fs.pipe-max-size) so brief jitter never back-pressures wf-recorder without creating
+            // multi-second startup skew on lower-bitrate outputs.
+            let target_fifo_bytes =
+                (((bitrate as u64) * 1000 / 8) * 14 / 10).clamp(1_048_576, 4_194_304) as i32;
+            video_fifo_probe = expand_fifo_buffer(&vfifo, target_fifo_bytes);
 
             match wayland_capture::spawn_wf_recorder_encoder(
                 runtime_dir,
@@ -1092,8 +1177,6 @@ impl StreamerState {
                 "160k".into(),
                 "-ar".into(),
                 "48000".into(),
-                "-flush_packets".into(),
-                "1".into(),
             ]);
         } else {
             // Reserve AMD VCN's single hardware MJPEG decoder (`-hwaccel vaapi`) for >1080p outputs
@@ -1298,12 +1381,73 @@ impl StreamerState {
             }
         }
 
+        // FFmpeg's native `rtmpproto.c` drains incoming server packets far slower than YouTube
+        // sends RTMP Window Acknowledgements over `rtmps://` (~400 B/s unread in kernel Recv-Q),
+        // hitting tcp_rmem and dropping the TLS session every ~3h40m. It also blocks on the
+        // remote RTMP handshake after opening input FIFOs, trapping several seconds of video in
+        // `video_fifo` ahead of the real-time `audio_fifo`. Piping FFmpeg's FLV output through
+        // GStreamer's async `rtmp2sink` starts reading both FIFOs immediately (0 B video_fifo
+        // backlog), continuously drains RTMP ACKs (Recv-Q = 0), and paces bursts via `peak-kbps`.
+        let use_gst_rtmp2 = !matches!(req.kind.as_str(), "fake" | "file")
+            && (final_target.starts_with("rtmps://") || final_target.starts_with("rtmp://"))
+            && has_gst_rtmp2_relay();
+
+        let gst_args: Vec<String> = if use_gst_rtmp2 {
+            let peak_kbps = ((bitrate as u64) * 3 / 2).max(bitrate as u64 + 4000);
+            vec![
+                "-q".into(),
+                "fdsrc".into(),
+                "!".into(),
+                "flvdemux".into(),
+                "name=d".into(),
+                "flvmux".into(),
+                "name=m".into(),
+                "streamable=true".into(),
+                "!".into(),
+                "queue".into(),
+                "max-size-buffers=0".into(),
+                "max-size-bytes=16777216".into(),
+                "max-size-time=5000000000".into(),
+                "!".into(),
+                "rtmp2sink".into(),
+                format!("location={final_target}"),
+                "chunk-size=4096".into(),
+                format!("peak-kbps={peak_kbps}"),
+                "sync=false".into(),
+                "async=false".into(),
+                "timeout=15".into(),
+                "d.video".into(),
+                "!".into(),
+                "queue".into(),
+                "!".into(),
+                "h264parse".into(),
+                "!".into(),
+                "m.".into(),
+                "d.audio".into(),
+                "!".into(),
+                "queue".into(),
+                "!".into(),
+                "aacparse".into(),
+                "!".into(),
+                "m.".into(),
+            ]
+        } else {
+            Vec::new()
+        };
+
         match req.kind.as_str() {
             "fake" => args.extend(["-f".into(), "null".into(), "-".into()]),
             "file" => args.extend([
                 "-movflags".into(),
                 "+frag_keyframe+empty_moov".into(),
                 final_target.clone(),
+            ]),
+            _ if use_gst_rtmp2 => args.extend([
+                "-flvflags".into(),
+                "no_duration_filesize".into(),
+                "-f".into(),
+                "flv".into(),
+                "pipe:1".into(),
             ]),
             _ => args.extend([
                 "-flvflags".into(),
@@ -1314,8 +1458,16 @@ impl StreamerState {
             ]),
         }
 
+        let gst_cmd_suffix = if use_gst_rtmp2 {
+            format!(
+                " |\ngst-launch-1.0 {}",
+                redact_secret(&gst_args.join(" "), req.stream_key.as_deref())
+            )
+        } else {
+            String::new()
+        };
         let redacted_cmd = format!(
-            "{wf_cmd_prefix}ffmpeg {}",
+            "{wf_cmd_prefix}ffmpeg {}{gst_cmd_suffix}",
             redact_secret(&args.join(" "), req.stream_key.as_deref())
         );
 
@@ -1326,7 +1478,11 @@ impl StreamerState {
             } else {
                 std::process::Stdio::null()
             })
-            .stdout(std::process::Stdio::null())
+            .stdout(if use_gst_rtmp2 {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
 
@@ -1362,6 +1518,132 @@ impl StreamerState {
         let stderr = child.stderr.take();
         let stdin = child.stdin.take();
 
+        let mut rtmp_relay_child: Option<Child> = None;
+        let mut rtmp_relay_stderr_task: Option<tokio::task::JoinHandle<()>> = None;
+        #[cfg(unix)]
+        if use_gst_rtmp2 {
+            let relay_stdin = match child
+                .stdout
+                .take()
+                .ok_or_else(|| "FFmpeg stdout pipe unavailable for rtmp2sink".to_string())
+                .and_then(|s| {
+                    s.into_owned_fd()
+                        .map(std::process::Stdio::from)
+                        .map_err(|e| format!("failed to hand off FFmpeg stdout fd: {e}"))
+                }) {
+                Ok(fd) => fd,
+                Err(err) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    if let Some(t) = wf_stderr_task.take() {
+                        t.abort();
+                    }
+                    if let Some(mut wf) = wf_recorder_child.take() {
+                        let _ = wf.kill().await;
+                        let _ = wf.wait().await;
+                    }
+                    if let Some(vf) = video_fifo_path.take() {
+                        let _ = std::fs::remove_file(vf);
+                    }
+                    if let Some(src) = attached_source.take() {
+                        let var_key = match src {
+                            AttachedSource::Wayland { variant, .. } => variant,
+                            AttachedSource::Cdp { variant, .. } => variant,
+                        };
+                        self.detach_shared_source(&var_key, &req.id).await;
+                    }
+                    if let Some(t) = audio_task.take() {
+                        t.abort();
+                    }
+                    if let Some(f) = audio_fifo_path.take() {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    return Err(err);
+                }
+            };
+
+            let mut gcmd = Command::new("gst-launch-1.0");
+            gcmd.args(&gst_args)
+                .stdin(relay_stdin)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            match gcmd.spawn() {
+                Ok(mut gc) => {
+                    if let Some(g_err) = gc.stderr.take() {
+                        let out_name_g = req.name.clone();
+                        let out_id_g = req.id.clone();
+                        let secret_g = req.stream_key.clone();
+                        let running_g = self.running.clone();
+                        let outputs_g = self.outputs.clone();
+                        rtmp_relay_stderr_task = Some(tokio::spawn(async move {
+                            let mut reader = tokio::io::BufReader::new(g_err);
+                            let mut buf = Vec::new();
+                            let mut byte = [0u8; 256];
+                            while let Ok(n) = reader.read(&mut byte).await {
+                                if n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&byte[..n]);
+                                while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                    let raw =
+                                        String::from_utf8_lossy(&buf[..pos]).trim().to_string();
+                                    buf.drain(..=pos);
+                                    if !raw.is_empty() {
+                                        let line = redact_secret(&raw, secret_g.as_deref());
+                                        log::warn!("[rtmp2sink/{out_name_g}] {line}");
+                                        let mut map = outputs_g.write();
+                                        if let Some(st) = map.get_mut(&out_id_g) {
+                                            if st.recent_logs.len() >= 40 {
+                                                st.recent_logs.remove(0);
+                                            }
+                                            st.recent_logs.push(line);
+                                        }
+                                    }
+                                }
+                            }
+                            let mut map = running_g.lock().await;
+                            if let Some(handle) = map.get_mut(&out_id_g) {
+                                log::warn!(
+                                    "[streamer] rtmp2sink relay for '{out_name_g}' exited; terminating paired ffmpeg muxer"
+                                );
+                                let _ = handle.child.start_kill();
+                            }
+                        }));
+                    }
+                    rtmp_relay_child = Some(gc);
+                }
+                Err(e) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    if let Some(t) = wf_stderr_task.take() {
+                        t.abort();
+                    }
+                    if let Some(mut wf) = wf_recorder_child.take() {
+                        let _ = wf.kill().await;
+                        let _ = wf.wait().await;
+                    }
+                    if let Some(vf) = video_fifo_path.take() {
+                        let _ = std::fs::remove_file(vf);
+                    }
+                    if let Some(src) = attached_source.take() {
+                        let var_key = match src {
+                            AttachedSource::Wayland { variant, .. } => variant,
+                            AttachedSource::Cdp { variant, .. } => variant,
+                        };
+                        self.detach_shared_source(&var_key, &req.id).await;
+                    }
+                    if let Some(t) = audio_task.take() {
+                        t.abort();
+                    }
+                    if let Some(f) = audio_fifo_path.take() {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    return Err(format!("failed to launch gst-launch-1.0 rtmp2sink: {e}"));
+                }
+            }
+        }
+
         let initial_slate = match attached_source {
             Some(AttachedSource::Wayland { in_slate, .. }) => in_slate,
             Some(AttachedSource::Cdp { in_slate, .. }) => in_slate,
@@ -1382,6 +1664,7 @@ impl StreamerState {
             last_exit_code: None,
             recent_logs: Vec::new(),
             in_standby_slate: initial_slate,
+            queues: Vec::new(),
         };
         self.outputs.write().insert(req.id.clone(), status);
 
@@ -1425,12 +1708,16 @@ impl StreamerState {
                 child,
                 wf_recorder: wf_recorder_child,
                 wf_stderr_task,
+                rtmp_relay: rtmp_relay_child,
+                rtmp_relay_stderr_task,
                 video_fifo_path,
+                video_fifo_probe,
                 pacer_stop,
                 pacer_task,
                 shared_variant,
                 audio_task,
                 audio_fifo_path,
+                audio_fifo_probe,
             },
         );
 
@@ -1587,6 +1874,13 @@ impl StreamerState {
                         let _ = wf.kill().await;
                         let _ = wf.wait().await;
                     }
+                    if let Some(t) = handle.rtmp_relay_stderr_task.take() {
+                        t.abort();
+                    }
+                    if let Some(mut relay) = handle.rtmp_relay.take() {
+                        let _ = relay.kill().await;
+                        let _ = relay.wait().await;
+                    }
                     if let Some(f) = handle.video_fifo_path.take() {
                         let _ = std::fs::remove_file(f);
                     }
@@ -1659,8 +1953,17 @@ impl StreamerState {
 /// decoupled reader task and broadcasts strict 20.000ms wall-clock frames (50 frames/sec)
 /// to all FFmpeg encoders. When the coordinator is offline or restarting, the pacer emits
 /// silent PCM frames on the exact same 20ms cadence with zero drift or blocking-thread leaks.
-fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> broadcast::Sender<Arc<Vec<u8>>> {
-    let (tx, _rx) = broadcast::channel::<Arc<Vec<u8>>>(128);
+const AUDIO_HUB_BROADCAST_CAPACITY: usize = 128;
+
+struct AudioHubHandles {
+    tx: broadcast::Sender<Arc<Vec<u8>>>,
+    ring: Arc<parking_lot::Mutex<VecDeque<u8>>>,
+    ring_capacity: u64,
+    broadcast_capacity: u64,
+}
+
+fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> AudioHubHandles {
+    let (tx, _rx) = broadcast::channel::<Arc<Vec<u8>>>(AUDIO_HUB_BROADCAST_CAPACITY);
     let tx_hub = tx.clone();
     // 48000 Hz * 2 channels * 2 bytes * 0.02s = 3840 bytes per 20ms frame
     const FRAME_BYTES: usize = 3840;
@@ -1668,6 +1971,7 @@ fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> broadcast::Sender<Arc<Vec<
     let ring: Arc<parking_lot::Mutex<VecDeque<u8>>> = Arc::new(parking_lot::Mutex::new(
         VecDeque::with_capacity(MAX_RING_BYTES),
     ));
+    let ring_out = ring.clone();
 
     // Task 1: Dedicated FIFO reader feeding the in-memory ring buffer
     let ring_writer = ring.clone();
@@ -1747,7 +2051,12 @@ fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> broadcast::Sender<Arc<Vec<
         }
     });
 
-    tx
+    AudioHubHandles {
+        tx,
+        ring: ring_out,
+        ring_capacity: MAX_RING_BYTES as u64,
+        broadcast_capacity: AUDIO_HUB_BROADCAST_CAPACITY as u64,
+    }
 }
 
 fn ensure_fifo(path: &Path) -> bool {
@@ -1832,43 +2141,178 @@ fn parse_ffmpeg_progress(line: &str) -> Option<FfmpegProgress> {
     })
 }
 
-/// Expands a Linux named FIFO's kernel pipe buffer (default 64 KB) via `F_SETPIPE_SZ` and keeps
-/// a descriptor open briefly so `wf-recorder` and `ffmpeg` inherit the larger pipe capacity.
-fn expand_fifo_buffer(path: &Path, size_bytes: i32) {
+/// Opens a non-blocking read-only probe descriptor on a named FIFO so we can inspect its kernel
+/// buffer occupancy (`FIONREAD`) and capacity (`F_GETPIPE_SZ`) without ever blocking or preventing
+/// writer EOF delivery.
+fn open_fifo_probe(path: &Path) -> Option<std::fs::File> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        const O_NONBLOCK: i32 = 0o4000;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(path)
+            .ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Expands a Linux named FIFO's kernel pipe buffer (default 64 KB) via `F_SETPIPE_SZ` and returns
+/// the non-blocking read-only probe descriptor so the caller can keep the larger pipe capacity
+/// alive and sample live fill level (`FIONREAD`).
+fn expand_fifo_buffer(path: &Path, size_bytes: i32) -> Option<std::fs::File> {
+    #[cfg(target_os = "linux")]
+    {
         use std::os::unix::io::AsRawFd;
 
-        const O_NONBLOCK: i32 = 0o4000;
         const F_SETPIPE_SZ: i32 = 1031;
         unsafe extern "C" {
             fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         }
 
-        if let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(O_NONBLOCK)
-            .open(path)
-        {
-            let res = unsafe { fcntl(file.as_raw_fd(), F_SETPIPE_SZ, size_bytes) };
-            if res > 0 {
-                log::info!(
-                    "[streamer] Expanded video FIFO {} buffer to {} KB",
-                    path.display(),
-                    res / 1024
-                );
-            }
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                drop(file);
-            });
+        let file = open_fifo_probe(path)?;
+        let mut res = unsafe { fcntl(file.as_raw_fd(), F_SETPIPE_SZ, size_bytes) };
+        if res <= 0 && size_bytes > 1_048_576 {
+            res = unsafe { fcntl(file.as_raw_fd(), F_SETPIPE_SZ, 1_048_576) };
         }
+        if res > 0 {
+            log::info!(
+                "[streamer] Expanded video FIFO {} buffer to {} KB",
+                path.display(),
+                res / 1024
+            );
+        }
+        Some(file)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (path, size_bytes);
+        None
+    }
+}
+
+/// Returns `(queued_bytes, capacity_bytes)` for an open Linux FIFO/pipe descriptor.
+fn sample_fifo_queue(file: &std::fs::File) -> Option<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+
+        const FIONREAD: std::ffi::c_ulong = 0x541B;
+        const F_GETPIPE_SZ: i32 = 1032;
+        unsafe extern "C" {
+            fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+
+        let fd = file.as_raw_fd();
+        let mut queued: i32 = 0;
+        let rc = unsafe { ioctl(fd, FIONREAD, &mut queued) };
+        let cap = unsafe { fcntl(fd, F_GETPIPE_SZ) };
+        if rc == 0 && cap > 0 {
+            return Some((queued.max(0) as u64, cap as u64));
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// Parses `/proc/net/tcp` or `/proc/net/tcp6` content for the first ESTABLISHED non-loopback
+/// socket matching `inodes`, returning `(tx_queue_bytes, rx_queue_bytes)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_net_tcp_queues(
+    content: &str,
+    inodes: &HashSet<u64>,
+    is_v6: bool,
+) -> Option<(u64, u64)> {
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        // State 01 = TCP_ESTABLISHED
+        if cols[3] != "01" {
+            continue;
+        }
+        let Ok(inode) = cols[9].parse::<u64>() else {
+            continue;
+        };
+        if !inodes.contains(&inode) {
+            continue;
+        }
+        // Skip loopback sockets (127.0.0.1 = 0100007F in little-endian hex, ::1 = 0000...01000000)
+        let rem_addr = cols[2].split(':').next().unwrap_or("");
+        if (!is_v6 && rem_addr == "0100007F")
+            || (is_v6 && rem_addr == "00000000000000000000000001000000")
+        {
+            continue;
+        }
+        let Some((tx_hex, rx_hex)) = cols[4].split_once(':') else {
+            continue;
+        };
+        if let (Ok(tx), Ok(rx)) = (
+            u64::from_str_radix(tx_hex, 16),
+            u64::from_str_radix(rx_hex, 16),
+        ) {
+            return Some((tx, rx));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn read_sysctl_max_u64(path: &str, default_val: u64) -> u64 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.split_whitespace().last()?.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default_val)
+}
+
+/// Samples kernel TCP `(send_q, send_cap, recv_q, recv_cap)` in bytes for a process's active
+/// remote TCP socket by inspecting `/proc/<pid>/fd` and `/proc/net/tcp{,6}`.
+fn sample_process_tcp_queues(pid: u32) -> Option<(u64, u64, u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut inodes = HashSet::new();
+        let entries = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+        for entry in entries.flatten() {
+            if let Ok(target) = std::fs::read_link(entry.path())
+                && let Some(s) = target.to_str()
+                && let Some(rest) = s.strip_prefix("socket:[")
+                && let Some(num) = rest.strip_suffix(']')
+                && let Ok(inode) = num.parse::<u64>()
+            {
+                inodes.insert(inode);
+            }
+        }
+        if inodes.is_empty() {
+            return None;
+        }
+        let queues = std::fs::read_to_string("/proc/net/tcp")
+            .ok()
+            .and_then(|c| parse_proc_net_tcp_queues(&c, &inodes, false))
+            .or_else(|| {
+                std::fs::read_to_string("/proc/net/tcp6")
+                    .ok()
+                    .and_then(|c| parse_proc_net_tcp_queues(&c, &inodes, true))
+            })?;
+        let send_cap = read_sysctl_max_u64("/proc/sys/net/ipv4/tcp_wmem", 4_194_304);
+        let recv_cap = read_sysctl_max_u64("/proc/sys/net/ipv4/tcp_rmem", 6_291_456);
+        Some((queues.0, send_cap, queues.1, recv_cap))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -1931,7 +2375,106 @@ async fn api_shutdown(State(st): State<Arc<StreamerState>>) -> Json<serde_json::
 }
 
 async fn api_list_outputs(State(st): State<Arc<StreamerState>>) -> Json<Vec<StreamerOutputStatus>> {
-    Json(st.outputs.read().values().cloned().collect())
+    let mut list: Vec<StreamerOutputStatus> = st.outputs.read().values().cloned().collect();
+    let running = st.running.lock().await;
+    for out in &mut list {
+        if out.state != "Running" {
+            out.queues.clear();
+            continue;
+        }
+        let Some(handle) = running.get(&out.id) else {
+            out.queues.clear();
+            continue;
+        };
+        let group = format!("output:{}", out.id);
+        let mut qs = Vec::new();
+        if let Some(ref probe) = handle.video_fifo_probe
+            && let Some((cur, cap)) = sample_fifo_queue(probe)
+        {
+            qs.push(QueueMetric {
+                id: "video_fifo".into(),
+                label: "Video FIFO".into(),
+                group: group.clone(),
+                current: cur,
+                capacity: cap,
+                unit: "bytes".into(),
+            });
+        }
+        if let Some(ref probe) = handle.audio_fifo_probe
+            && let Some((cur, cap)) = sample_fifo_queue(probe)
+        {
+            qs.push(QueueMetric {
+                id: "audio_fifo".into(),
+                label: "Audio FIFO".into(),
+                group: group.clone(),
+                current: cur,
+                capacity: cap,
+                unit: "bytes".into(),
+            });
+        }
+        let egress_pid = handle
+            .rtmp_relay
+            .as_ref()
+            .and_then(|c| c.id())
+            .or_else(|| handle.child.id());
+        if let Some(pid) = egress_pid
+            && let Some((send_q, send_cap, recv_q, recv_cap)) = sample_process_tcp_queues(pid)
+        {
+            qs.push(QueueMetric {
+                id: "tcp_send_q".into(),
+                label: "TCP Send-Q".into(),
+                group: group.clone(),
+                current: send_q,
+                capacity: send_cap,
+                unit: "bytes".into(),
+            });
+            qs.push(QueueMetric {
+                id: "tcp_recv_q".into(),
+                label: "TCP Recv-Q".into(),
+                group,
+                current: recv_q,
+                capacity: recv_cap,
+                unit: "bytes".into(),
+            });
+        }
+        out.queues = qs;
+    }
+    Json(list)
+}
+
+async fn api_queues(State(st): State<Arc<StreamerState>>) -> Json<Vec<QueueMetric>> {
+    let mut qs = vec![
+        QueueMetric {
+            id: "audio_ring".into(),
+            label: "Audio Ring Buffer".into(),
+            group: "streamer".into(),
+            current: st.audio_ring.lock().len() as u64,
+            capacity: st.audio_ring_capacity,
+            unit: "bytes".into(),
+        },
+        QueueMetric {
+            id: "audio_broadcast".into(),
+            label: "Audio Broadcast".into(),
+            group: "streamer".into(),
+            current: st.audio_tx.len() as u64,
+            capacity: st.audio_broadcast_capacity,
+            unit: "items".into(),
+        },
+    ];
+    if st.coord_audio_fifo_path.exists()
+        && let Some(probe) = open_fifo_probe(&st.coord_audio_fifo_path)
+        && let Some((cur, cap)) = sample_fifo_queue(&probe)
+    {
+        qs.push(QueueMetric {
+            id: "coord_audio_fifo".into(),
+            label: "Mixer Audio FIFO".into(),
+            group: "streamer".into(),
+            current: cur,
+            capacity: cap,
+            unit: "bytes".into(),
+        });
+    }
+    Json(qs)
 }
 
 async fn api_start_output(
@@ -2021,12 +2564,21 @@ async fn main() -> anyhow::Result<()> {
         &cli.csd_dir,
         cli.coordinator_audio_fifo.clone(),
     ));
-    let audio_tx = spawn_continuous_audio_hub(cli.coordinator_audio_fifo.clone());
+    let audio_hub = spawn_continuous_audio_hub(cli.coordinator_audio_fifo.clone());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let state = StreamerState::new(audio_tx, audio, shutdown_tx);
+    let state = StreamerState::new(
+        audio_hub.tx,
+        audio_hub.ring,
+        audio_hub.ring_capacity,
+        audio_hub.broadcast_capacity,
+        cli.coordinator_audio_fifo.clone(),
+        audio,
+        shutdown_tx,
+    );
 
     let app = axum::Router::new()
         .route("/health", get(api_health))
+        .route("/queues", get(api_queues))
         .route("/shutdown", post(api_shutdown))
         .route("/outputs", get(api_list_outputs))
         .route("/outputs/{id}/start", post(api_start_output))
@@ -2081,5 +2633,28 @@ async fn shutdown_signal(mut api_rx: tokio::sync::watch::Receiver<bool>) {
             _ = wait_api => {}
             _ = tokio::signal::ctrl_c() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_proc_net_tcp_queues;
+    use std::collections::HashSet;
+
+    #[test]
+    fn parses_proc_net_tcp_remote_socket_queues() {
+        let sample = "\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:C385 0100007F:9A12 01 00001000:00002000 00:00000000 00000000  1000        0 11111
+   1: 725AA8C0:CF32 86DEC2AD:01BB 01 00048677:00000010 02:00000015 00000000  1000        0 22222
+";
+        let mut inodes = HashSet::new();
+        inodes.insert(11111);
+        inodes.insert(22222);
+        // Should skip loopback inode 11111 and pick remote inode 22222
+        assert_eq!(
+            parse_proc_net_tcp_queues(sample, &inodes, false),
+            Some((0x00048677, 0x00000010))
+        );
     }
 }
