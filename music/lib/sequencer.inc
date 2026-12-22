@@ -391,6 +391,59 @@ instr DrumSeq
                 schedule "Hat", iT, iHd * 4.0 + 0.04, iHv, iHd, 8200, (iS % 2 == 0 ? 0.15 : -0.15)
                 iS += 1
             od
+        elseif (iMode == 14) then
+            ; Acoustic cross-stick + crisp acoustic snare driving groove
+            ;   iInt == 1: CrossStick backbeat on 2 & 4 (tight verse/pre-chorus pocket)
+            ;   iInt == 2: AcousticSnare on 2 & 4 (full chorus payoff) + acoustic fills
+            if (iBar == 0 && iInt == 2) then
+                schedule "Crash", iBStart, 3.2, 0.38 * iScale, 1.7, 0.18
+            endif
+            iS = 0
+            while (iS < 16) do
+                iSw SwingSec iS, iSwing, iStepSec
+                iT  = iBStart + iS * iStepSec + iSw + (iJit > 0 ? rnd(iJit) - iJit * 0.5 : 0)
+                if (iT < 0) then
+                    iT = 0
+                endif
+
+                ; Punchy kick placement
+                iKv = 0
+                if (iS % 4 == 0) then
+                    iKv = (iInt == 2 ? 0.90 : 0.84)
+                elseif (iS == 14 && iBar % 2 == 1) then
+                    iKv = (iInt == 2 ? 0.58 : 0.48)
+                endif
+                if (iKv > 0) then
+                    schedule "Kick", iT, 0.55, iKv * iScale, iKStart, iKEnd, iKDec, iKClick, iKLp
+                endif
+
+                ; Backbeat: consistent high-tuned AcousticSnare across verses and choruses
+                if (iInt >= 1 && (iS == 4 || iS == 12)) then
+                    iSnVel = (iInt == 2 ? 0.84 : 0.74) * iScale
+                    schedule "AcousticSnare", iT, 0.42, iSnVel, 248, 0.84, 0.115, 0.0
+                elseif (iInt == 2 && iS == 15 && iBar % 4 == 3) then
+                    ; Subtle ghost snare pickup into next phrase
+                    schedule "AcousticSnare", iT, 0.32, 0.36 * iScale, 254, 0.72, 0.085, -0.04
+                endif
+
+                ; Crisp hats and subtle shaker
+                iHv = (iS % 4 == 2 ? 0.44 : (iS % 2 == 0 ? 0.24 : 0.14)) * iScale
+                iHd = (iS % 4 == 2 ? 0.072 : 0.022)
+                schedule "Hat", iT, iHd * 4.0 + 0.04, iHv, iHd, iHTone + 200, (iS % 2 == 0 ? 0.16 : -0.16)
+                if (iS % 2 == 0 && iInt == 2) then
+                    schedule "Shaker", iT, 0.09, 0.20 * iScale, 0.030, -0.22
+                endif
+
+                iS += 1
+            od
+
+            ; Tight acoustic snare + tom turnaround fills on section boundaries
+            if (iInt >= 1 && ((iBar == iBars - 1 && iBars >= 4) || (iInt == 2 && iBar % 8 == 7))) then
+                schedule "AcousticSnare", iBStart + 12 * iStepSec, 0.36, 0.70 * iScale, 250, 0.80, 0.105, -0.05
+                schedule "AcousticSnare", iBStart + 13 * iStepSec, 0.32, 0.56 * iScale, 254, 0.76, 0.095,  0.04
+                schedule "LinnTom",       iBStart + 14 * iStepSec, 0.38, 0.60 * iScale, 185, 102,  0.14
+                schedule "AcousticSnare", iBStart + 15 * iStepSec, 0.40, 0.80 * iScale, 245, 0.88, 0.120,  0.00
+            endif
         elseif (iMode == 11 || iMode == 12 || iMode == 13) then
             ; Synthwave Radio grooves:
             ;   11 = synthwave_4x4 (driving 4-on-floor + gated snare + shaker + tom fills)

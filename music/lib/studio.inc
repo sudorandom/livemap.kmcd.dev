@@ -200,6 +200,136 @@ instr Rim
 endin
 
 ; ----------------------------------------------------------------------------
+; CrossStick - physically modeled acoustic snare cross-stick (rim click)
+;   p4 = vel, p5 = toneScale (1.0 default), p6 = pan (-1..+1)
+; ----------------------------------------------------------------------------
+instr CrossStick
+    iVel  = p4
+    iTone = (p5 > 0.5 ? p5 : 1.0) * (0.985 + rnd(0.03))
+    iPan  = p6
+
+    ; Sharp wooden stick-on-steel-rim exciter (~1.2ms crisp transient)
+    aN    noise 1.0, 0.0
+    aImpE expseg 1.0, 0.0012, 0.0001
+    aExc  = aN * aImpE
+
+    ; Direct crisp wooden clack burst (1.1-2.6 kHz, 3.8ms)
+    aClkE expseg 1.0, 0.0038, 0.0001
+    aClk  butterbp aN * aClkE, 1750 * iTone, 1400
+
+    ; Palm-damped snare head + hollow shell cavity modes
+    aSh0  mode aExc, 215 * iTone, 7
+    aSh1  mode aExc, 315 * iTone, 10
+    aSh2  mode aExc, 520 * iTone, 13
+    aSh3  mode aExc, 635 * iTone, 15
+    aShell = (aSh0 * 0.30 + aSh1 * 0.28 + aSh2 * 0.26 + aSh3 * 0.22)
+
+    ; Woody stick/rim clack modal cluster (960-1620 Hz)
+    aM1   mode aExc,  960 * iTone, 15
+    aM2   mode aExc, 1170 * iTone, 18
+    aM3   mode aExc, 1315 * iTone, 22
+    aM4   mode aExc, 1470 * iTone, 19
+    aM5   mode aExc, 1620 * iTone, 16
+    aWood = (aM1 * 0.34 + aM2 * 0.58 + aM3 * 0.96 + aM4 * 0.52 + aM5 * 0.32)
+
+    ; Crisp steel rim bite (~2550, ~3770 Hz, ultra-fast decay)
+    aRim1 mode aExc, 2550 * iTone, 14
+    aRim2 mode aExc, 3770 * iTone, 16
+    aRimE expseg 1.0, 0.014, 0.0002
+    aRim  = (aRim1 * 0.28 + aRim2 * 0.34) * aRimE
+
+    ; Subtle snare-wire sympathetic whisper
+    aWire butterbp aN, 3100, 2200
+    aWrE  expseg 0.001, 0.002, 1.0, 0.038, 0.0003
+    aSymp = aWire * aWrE * 0.055
+
+    ; Natural tight acoustic decay (~68ms)
+    aEnv  expseg 1.0, 0.068, 0.0006
+    aAtk  linseg 0, 0.0004, 1.0, max(0.01, p3 - 0.0004), 1.0
+
+    aMix  = (aShell * 0.52 + aWood * 1.10 + aClk * 0.62 + aRim * 0.60 + aSymp) * aEnv * aAtk
+    aMix  butterhp aMix, 130
+    aMix  butterlp aMix, 9200
+    aSig  = tanh(aMix * 1.42) * iVel * 0.72
+
+    aL, aR pan2 aSig, (iPan + 1.0) * 0.5
+    gaDryL += aL
+    gaDryR += aR
+    gaRevL += aL * 0.14
+    gaRevR += aR * 0.14
+endin
+
+; ----------------------------------------------------------------------------
+; AcousticSnare - physically modeled acoustic snare drum (shell + crack + wires)
+;   p4 = vel, p5 = bodyHz (245 default), p6 = wireAmt (0.85 default),
+;   p7 = decaySec (0.115 default), p8 = pan (-1..+1)
+; ----------------------------------------------------------------------------
+instr AcousticSnare
+    iVel   = p4
+    iBodyF = (p5 > 0 ? p5 : 245) * (0.99 + rnd(0.02))
+    iScale = iBodyF / 178.0
+    iWire  = (p6 > 0 ? p6 : 0.85)
+    iDec   = (p7 > 0 ? p7 : 0.115)
+    iPan   = p8
+
+    aN1   noise 1.0, 0.0
+    aN2   noise 1.0, 0.0
+
+    ; Drumstick-on-head impulse exciter (~1.1ms)
+    aImpE expseg 1.0, 0.0011, 0.0001
+    aImp  = aN1 * aImpE
+
+    ; Punchy high-tuned drumhead fundamental + damped shell overtones
+    aF0   expseg iBodyF * 1.46, 0.011, iBodyF, 0.065, iBodyF * 0.94
+    aMem0 oscili 0.88, aF0, giSine
+    aMemE expseg 1.0, 0.056, 0.0004
+
+    aO1   mode aImp, iBodyF * 1.59, 10
+    aO2   mode aImp, iBodyF * 2.14, 11
+    aO3   mode aImp, 680 * iScale, 9
+    aO4   mode aImp, 850 * iScale, 9
+    aBody = aMem0 * aMemE + (aO1 * 0.44 + aO2 * 0.28 + aO3 * 0.24 + aO4 * 0.22) * expseg(1.0, 0.050, 0.0004)
+
+    ; Dry crisp stick-on-head transient crack (scales with drum tuning)
+    aC1    mode aImp, 1180 * iScale, 7
+    aC2    mode aImp, 1480 * iScale, 7
+    aCrkN  butterbp aN1, 1450 * iScale, 1150 * iScale
+    aCrkE  expseg 1.0, 0.015, 0.0002
+    aSnapN butterhp aN1, 2500
+    aSnapE expseg 1.0, 0.0042, 0.0001
+    aCrack = (aC1 * 0.48 + aC2 * 0.42) * expseg(1.0, 0.020, 0.0003) + aCrkN * aCrkE * 0.72 + aSnapN * aSnapE * 0.56
+
+    ; Organic rattling snare wires (bottom-head AM + stereo spread)
+    aResHead oscili 1.0, iBodyF * 1.08, giSine
+    aRes2    oscili 1.0, iBodyF * 1.72, giSine
+    aBuzzMod = 0.80 + 0.14 * aResHead + 0.06 * aRes2
+
+    aWireMidL butterbp aN1, 2750, 2200
+    aWireMidR butterbp aN2, 2850, 2200
+    aWireHiL  butterbp aN1, 6100, 4000
+    aWireHiR  butterbp aN2, 6300, 4000
+
+    aWEnv1 expseg 0.001, 0.0010, 1.0, iDec * 0.45, 0.20, iDec * 1.15, 0.0004
+    aWEnv2 expseg 0.001, 0.0012, 1.0, iDec * 0.80, 0.0004
+
+    aWireL = (aWireMidL * aWEnv1 * 0.86 + aWireHiL * aWEnv2 * 0.58) * aBuzzMod * iWire
+    aWireR = (aWireMidR * aWEnv1 * 0.86 + aWireHiR * aWEnv2 * 0.58) * aBuzzMod * iWire
+
+    aAtk   linseg 0, 0.0005, 1.0, max(0.01, p3 - 0.0005), 1.0
+    aOutL  = tanh((aBody * 0.82 + aCrack * 0.78 + aWireL * 0.92) * 1.38) * aAtk * iVel * 0.66
+    aOutR  = tanh((aBody * 0.82 + aCrack * 0.78 + aWireR * 0.92) * 1.38) * aAtk * iVel * 0.66
+    aOutL  butterhp aOutL, 130
+    aOutR  butterhp aOutR, 130
+    aOutL  butterlp aOutL, 11200
+    aOutR  butterlp aOutR, 11200
+
+    gaDryL += aOutL * (0.95 - iPan * 0.25)
+    gaDryR += aOutR * (0.95 + iPan * 0.25)
+    gaRevL += aOutL * 0.18
+    gaRevR += aOutR * 0.18
+endin
+
+; ----------------------------------------------------------------------------
 ; Tom — resonant analog tom for section transition fills
 ;   p4 = vel, p5 = startHz, p6 = endHz, p7 = pan
 ; ----------------------------------------------------------------------------
