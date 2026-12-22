@@ -24,19 +24,46 @@ function cleanText(str) {
   return decodeHtmlEntities(String(str || '')).replace(/\s+/g, ' ').trim();
 }
 
+function decodeJsonString(raw) {
+  if (!raw) return '';
+  try {
+    return JSON.parse(`"${raw}"`);
+  } catch {
+    return raw.replace(/\\u0026/g, '&');
+  }
+}
+
+function isBlockedHtml(html) {
+  if (!html) return true;
+  return (
+    html.includes('consent.youtube.com') ||
+    html.includes('action="https://consent.google.com') ||
+    html.includes('sorry/index') ||
+    /"status"\s*:\s*"LOGIN_REQUIRED"/.test(html) ||
+    html.includes("Sign in to confirm you\\u2019re not a bot") ||
+    html.includes("Sign in to confirm you're not a bot")
+  );
+}
+
 export function parseLiveHtml(html) {
   if (!html) return { live: false, video: null };
 
   const canonical = html.match(/<link rel="canonical" href="([^"]+)"/)?.[1] || '';
-  const watchMatch = canonical.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
-  const isLiveNow = /"isLiveNow"\s*:\s*true/.test(html);
-  const isLive = isLiveNow || (Boolean(watchMatch) && /"isLive"\s*:\s*true/.test(html));
+  const watchId =
+    canonical.match(/[?&]v=([a-zA-Z0-9_-]{11})/)?.[1] ||
+    html.match(/"liveStreamabilityRenderer"\s*:\s*\{"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/)?.[1] ||
+    html.match(/"videoDetails"\s*:\s*\{"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/)?.[1] ||
+    null;
 
-  if (!isLive || !watchMatch) {
+  const isLive =
+    /"isLiveNow"\s*:\s*true/.test(html) ||
+    /"isLiveHeadPlayable"\s*:\s*true/.test(html) ||
+    (Boolean(watchId) && /"isLive"\s*:\s*true/.test(html));
+
+  if (!isLive || !watchId) {
     return { live: false, video: null };
   }
 
-  const id = watchMatch[1];
   const rawTitle =
     html.match(/<meta property="og:title" content="([^"]+)"/)?.[1] ||
     html.match(/<meta name="title" content="([^"]+)"/)?.[1] ||
@@ -45,12 +72,59 @@ export function parseLiveHtml(html) {
   return {
     live: true,
     video: {
-      id,
+      id: watchId,
       title: cleanText(rawTitle),
-      url: `https://www.youtube.com/watch?v=${id}`,
-      thumbnail: `https://i.ytimg.com/vi/${id}/hq720.jpg`,
+      url: `https://www.youtube.com/watch?v=${watchId}`,
+      thumbnail: `https://i.ytimg.com/vi/${watchId}/hq720.jpg`,
     },
   };
+}
+
+export function parseStreamsHtml(html) {
+  if (!html) return { live: false, video: null };
+
+  const badgeIdx = html.indexOf('THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE');
+  if (badgeIdx !== -1) {
+    const chunk = html.slice(badgeIdx, badgeIdx + 8000);
+    const id =
+      chunk.match(/"animationActivationTargetId"\s*:\s*"([a-zA-Z0-9_-]{11})"/)?.[1] ||
+      chunk.match(/"addedVideoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/)?.[1] ||
+      null;
+    if (id) {
+      const rawTitle = chunk.match(
+        /"lockupMetadataViewModel"\s*:\s*\{"title"\s*:\s*\{"content"\s*:\s*"((?:[^"\\]|\\.)+)"\}/,
+      )?.[1];
+      return {
+        live: true,
+        video: {
+          id,
+          title: cleanText(decodeJsonString(rawTitle) || 'Live Global BGP Map'),
+          url: `https://www.youtube.com/watch?v=${id}`,
+          thumbnail: `https://i.ytimg.com/vi/${id}/hq720.jpg`,
+        },
+      };
+    }
+  }
+
+  // Fallback for classic videoRenderer schema
+  const classicMatch = html.match(
+    /"videoRenderer"\s*:\s*\{"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"[\s\S]{0,4000}?"style"\s*:\s*"LIVE"/,
+  );
+  if (classicMatch) {
+    const id = classicMatch[1];
+    const rawTitle = classicMatch[0].match(/"title"\s*:\s*\{"runs"\s*:\s*\[\{"text"\s*:\s*"((?:[^"\\]|\\.)+)"\}/)?.[1];
+    return {
+      live: true,
+      video: {
+        id,
+        title: cleanText(decodeJsonString(rawTitle) || 'Live Global BGP Map'),
+        url: `https://www.youtube.com/watch?v=${id}`,
+        thumbnail: `https://i.ytimg.com/vi/${id}/hq720.jpg`,
+      },
+    };
+  }
+
+  return { live: false, video: null };
 }
 
 async function fetchTextWithTimeout(url, timeoutMs = 8000) {
@@ -73,18 +147,42 @@ async function fetchTextWithTimeout(url, timeoutMs = 8000) {
 
 export async function fetchYouTubeChannelState() {
   const liveHtml = await fetchTextWithTimeout(`${CHANNEL_URL}/live`);
-  const blockedOrFailed =
-    !liveHtml ||
-    liveHtml.includes('consent.youtube.com') ||
-    liveHtml.includes('action="https://consent.google.com');
-  const liveInfo = blockedOrFailed ? { live: false, video: null } : parseLiveHtml(liveHtml);
+  const liveBlocked = isBlockedHtml(liveHtml);
+  const liveInfo = liveBlocked ? { live: false, video: null } : parseLiveHtml(liveHtml);
+  if (liveInfo.live && liveInfo.video?.id) {
+    return {
+      channelId: CHANNEL_ID,
+      channelUrl: CHANNEL_URL,
+      live: true,
+      liveVideo: liveInfo.video,
+      source: 'live',
+      checkedAt: new Date().toISOString(),
+    };
+  }
 
+  // Fallback to /streams browse page, which is less likely to trigger player LOGIN_REQUIRED checks.
+  const streamsHtml = await fetchTextWithTimeout(`${CHANNEL_URL}/streams`);
+  const streamsBlocked = isBlockedHtml(streamsHtml);
+  const streamsInfo = streamsBlocked ? { live: false, video: null } : parseStreamsHtml(streamsHtml);
+  if (streamsInfo.live && streamsInfo.video?.id) {
+    return {
+      channelId: CHANNEL_ID,
+      channelUrl: CHANNEL_URL,
+      live: true,
+      liveVideo: streamsInfo.video,
+      source: 'streams',
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  const transientError = liveBlocked || streamsBlocked;
   return {
     channelId: CHANNEL_ID,
     channelUrl: CHANNEL_URL,
-    live: liveInfo.live,
-    liveVideo: liveInfo.video,
-    ...(blockedOrFailed ? { transientError: true } : {}),
+    live: false,
+    liveVideo: null,
+    ...(transientError ? { transientError: true } : {}),
+    source: transientError ? 'blocked' : 'offline',
     checkedAt: new Date().toISOString(),
   };
 }

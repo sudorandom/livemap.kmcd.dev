@@ -189,10 +189,23 @@ async function fetchStatus() {
   }
 }
 
+let initialTransientRetries = 0;
+const MAX_INITIAL_RETRIES = 3;
+const RETRY_DELAY_MS = 3_000;
+
 async function loadAndApply() {
   const data = await fetchStatus();
-  if (data.transientError && currentVideoId) {
-    return;
+  if (data.transientError) {
+    if (currentVideoId) {
+      return;
+    }
+    if (initialTransientRetries < MAX_INITIAL_RETRIES) {
+      initialTransientRetries += 1;
+      window.setTimeout(loadAndApply, RETRY_DELAY_MS);
+      return;
+    }
+  } else {
+    initialTransientRetries = 0;
   }
   const video = data.live && data.liveVideo?.id ? data.liveVideo : null;
   setStatusBadge(video ? 'live' : 'offline');
