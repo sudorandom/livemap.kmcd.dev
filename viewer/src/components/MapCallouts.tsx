@@ -98,6 +98,7 @@ export function MapCallouts({ anchors, aspect, accent, cardClassName, ranking }:
         return (
           <div
             key={marker.id}
+            data-snow-surface={`callout:${marker.id}`}
             role="img"
             aria-label={marker.label}
             className={`absolute flex flex-col rounded-[0.35em] border px-[0.65em] py-[0.32em] leading-tight shadow-lg ${cardClassName}`}
