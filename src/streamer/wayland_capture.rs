@@ -52,7 +52,7 @@ fn has_binary(_name: &str) -> bool {
     false
 }
 
-async fn kill_process_group(child: &mut Child) {
+pub(crate) async fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         let _ = Command::new("kill")
@@ -69,8 +69,11 @@ async fn kill_process_group(child: &mut Child) {
 
 pub struct WaylandSessionHandle {
     pub runtime_dir: PathBuf,
-    pub wayland_display: String,
-    pub output_name: String,
+    pub flv: Arc<crate::flv_fanout::FlvBroadcaster>,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
     shutdown_tx: watch::Sender<bool>,
     sway_child: Arc<AsyncMutex<Option<Child>>>,
     chrome_child: Arc<AsyncMutex<Option<Child>>>,
@@ -82,6 +85,7 @@ impl WaylandSessionHandle {
     pub async fn stop(self) {
         let _ = self.shutdown_tx.send(true);
         self.preview_task.abort();
+        self.flv.stop().await;
         if let Some(mut c) = self.chrome_child.lock().await.take() {
             kill_process_group(&mut c).await;
         }
@@ -171,6 +175,7 @@ pub async fn spawn_wayland_capture(
     width: u32,
     height: u32,
     fps: u32,
+    bitrate_kbps: u32,
     vaapi_dev: String,
     in_slate: Arc<AtomicBool>,
     preview_last_viewed: Arc<AtomicI64>,
@@ -225,7 +230,7 @@ pub async fn spawn_wayland_capture(
 
     let profile_dir = runtime_dir.join("profile");
     let effective_url = ensure_viewer_fps_param(&viewer_url, fps);
-    let chrome = spawn_wayland_chromium(
+    let mut chrome = spawn_wayland_chromium(
         &chrome_bin,
         &runtime_dir,
         &wayland_display,
@@ -233,8 +238,29 @@ pub async fn spawn_wayland_capture(
         &effective_url,
     )?;
 
+    let flv = match crate::flv_fanout::FlvBroadcaster::spawn(
+        &runtime_dir,
+        &wayland_display,
+        "HEADLESS-1",
+        &vaapi_dev,
+        width,
+        height,
+        fps,
+        bitrate_kbps,
+    )
+    .await
+    {
+        Ok(b) => Arc::new(b),
+        Err(e) => {
+            kill_process_group(&mut chrome).await;
+            kill_process_group(&mut sway).await;
+            let _ = std::fs::remove_dir_all(&runtime_dir);
+            return Err(e);
+        }
+    };
+
     on_log(format!(
-        "[wayland] Headless sway + Wayland Chromium (ANGLE/GL) active ({width}x{height}@{refresh_hz}Hz -> {fps}fps capture, zero-copy DMA-BUF on {vaapi_dev})"
+        "[wayland] Headless sway + Wayland Chromium (ANGLE/GL) + shared wf-recorder active ({width}x{height}@{refresh_hz}Hz -> {fps}fps {bitrate_kbps}k capture, zero-copy DMA-BUF on {vaapi_dev})"
     ));
     in_slate.store(false, Ordering::Relaxed);
     on_slate_state(false);
@@ -357,8 +383,11 @@ pub async fn spawn_wayland_capture(
 
     Ok(WaylandSessionHandle {
         runtime_dir,
-        wayland_display,
-        output_name: "HEADLESS-1".to_string(),
+        flv,
+        width,
+        height,
+        fps,
+        bitrate_kbps,
         shutdown_tx,
         sway_child,
         chrome_child,

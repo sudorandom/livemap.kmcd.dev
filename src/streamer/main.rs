@@ -22,6 +22,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 mod audio;
 #[path = "../coordinator/cdp_capture.rs"]
 mod cdp_capture;
+mod flv_fanout;
 mod wayland_capture;
 
 #[derive(Parser, Debug)]
@@ -123,10 +124,12 @@ struct RunningOutput {
 enum AttachedSource {
     Wayland {
         variant: String,
-        runtime_dir: PathBuf,
-        wayland_display: String,
-        output_name: String,
         vaapi_dev: String,
+        flv: Arc<flv_fanout::FlvBroadcaster>,
+        src_w: u32,
+        src_h: u32,
+        src_fps: u32,
+        src_bitrate_kbps: u32,
         in_slate: bool,
     },
     Cdp {
@@ -143,11 +146,12 @@ struct SharedBrowserSource {
     width: u32,
     height: u32,
     fps: u32,
+    bitrate_kbps: u32,
     viewer_url: String,
     frame_store: cdp_capture::SharedFrameStore,
     in_slate: Arc<AtomicBool>,
     subscriber_ids: Arc<RwLock<HashSet<String>>>,
-    subscribers: HashMap<String, (u32, u32, u32)>,
+    subscribers: HashMap<String, (u32, u32, u32, u32)>,
     cdp: Option<cdp_capture::CdpSessionHandle>,
     wayland: Option<wayland_capture::WaylandSessionHandle>,
 }
@@ -436,6 +440,7 @@ impl StreamerState {
         width: u32,
         height: u32,
         fps: u32,
+        bitrate_kbps: u32,
         vaapi_dev: String,
         in_slate_flag: Arc<AtomicBool>,
         subscriber_ids: Arc<RwLock<HashSet<String>>>,
@@ -463,6 +468,7 @@ impl StreamerState {
             width,
             height,
             fps,
+            bitrate_kbps,
             vaapi_dev,
             in_slate_flag.clone(),
             self.preview_last_viewed.clone(),
@@ -510,6 +516,7 @@ impl StreamerState {
         width: u32,
         height: u32,
         fps: u32,
+        bitrate_kbps: u32,
         vaapi_dev: Option<&str>,
         capture_engine: &str,
     ) -> Result<AttachedSource, String> {
@@ -522,7 +529,7 @@ impl StreamerState {
             let mut sources = self.shared_sources.lock().await;
             if let Some(src) = sources.get_mut(variant) {
                 src.subscribers
-                    .insert(output_id.to_string(), (width, height, fps));
+                    .insert(output_id.to_string(), (width, height, fps, bitrate_kbps));
                 src.subscriber_ids.write().insert(output_id.to_string());
                 let max_w = src.subscribers.values().map(|v| v.0).max().unwrap_or(width);
                 let max_h = src
@@ -532,18 +539,32 @@ impl StreamerState {
                     .max()
                     .unwrap_or(height);
                 let max_fps = src.subscribers.values().map(|v| v.2).max().unwrap_or(fps);
+                let max_bitrate = src
+                    .subscribers
+                    .values()
+                    .map(|v| v.3)
+                    .max()
+                    .unwrap_or(bitrate_kbps);
 
                 let backend_changed = src.wayland.is_some() != prefer_wayland;
-                if max_w > src.width || max_h > src.height || max_fps > src.fps || backend_changed {
+                let bitrate_upgraded = prefer_wayland && max_bitrate > src.bitrate_kbps;
+                if max_w > src.width
+                    || max_h > src.height
+                    || max_fps > src.fps
+                    || bitrate_upgraded
+                    || backend_changed
+                {
                     log::info!(
-                        "[streamer] Reconfiguring shared '{}' browser source {}x{}@{} -> {}x{}@{} (wayland={}) for '{}'",
+                        "[streamer] Reconfiguring shared '{}' browser source {}x{}@{} ({}k) -> {}x{}@{} ({}k, wayland={}) for '{}'",
                         variant,
                         src.width,
                         src.height,
                         src.fps,
+                        src.bitrate_kbps,
                         max_w,
                         max_h,
                         max_fps,
+                        max_bitrate,
                         prefer_wayland,
                         output_id
                     );
@@ -555,6 +576,7 @@ impl StreamerState {
                                 max_w,
                                 max_h,
                                 max_fps,
+                                max_bitrate,
                                 dev.to_string(),
                                 src.in_slate.clone(),
                                 src.subscriber_ids.clone(),
@@ -579,6 +601,7 @@ impl StreamerState {
                     src.width = max_w;
                     src.height = max_h;
                     src.fps = max_fps;
+                    src.bitrate_kbps = max_bitrate;
                     src.viewer_url = shared_url;
                 } else {
                     log::info!(
@@ -594,10 +617,12 @@ impl StreamerState {
                 if let (Some(wl), Some(dev)) = (src.wayland.as_ref(), vaapi_dev) {
                     Ok(AttachedSource::Wayland {
                         variant: variant.to_string(),
-                        runtime_dir: wl.runtime_dir.clone(),
-                        wayland_display: wl.wayland_display.clone(),
-                        output_name: wl.output_name.clone(),
                         vaapi_dev: dev.to_string(),
+                        flv: wl.flv.clone(),
+                        src_w: wl.width,
+                        src_h: wl.height,
+                        src_fps: wl.fps,
+                        src_bitrate_kbps: wl.bitrate_kbps,
                         in_slate: src.in_slate.load(Ordering::Relaxed),
                     })
                 } else {
@@ -618,7 +643,7 @@ impl StreamerState {
                 sub_set.insert(output_id.to_string());
                 let subscriber_ids = Arc::new(RwLock::new(sub_set));
                 let mut subs = HashMap::new();
-                subs.insert(output_id.to_string(), (width, height, fps));
+                subs.insert(output_id.to_string(), (width, height, fps, bitrate_kbps));
 
                 // Populate initial standby preview immediately
                 let is_vertical = variant == "vertical" || height > width;
@@ -636,6 +661,7 @@ impl StreamerState {
                             width,
                             height,
                             fps,
+                            bitrate_kbps,
                             dev.to_string(),
                             in_slate.clone(),
                             subscriber_ids.clone(),
@@ -645,18 +671,21 @@ impl StreamerState {
                         Ok(wl) => {
                             let attached = AttachedSource::Wayland {
                                 variant: variant.to_string(),
-                                runtime_dir: wl.runtime_dir.clone(),
-                                wayland_display: wl.wayland_display.clone(),
-                                output_name: wl.output_name.clone(),
                                 vaapi_dev: dev.to_string(),
+                                flv: wl.flv.clone(),
+                                src_w: wl.width,
+                                src_h: wl.height,
+                                src_fps: wl.fps,
+                                src_bitrate_kbps: wl.bitrate_kbps,
                                 in_slate: false,
                             };
                             log::info!(
-                                "[streamer] Started shared '{}' Wayland DMA-BUF source ({}x{}@{})",
+                                "[streamer] Started shared '{}' Wayland DMA-BUF source ({}x{}@{} {}k)",
                                 variant,
                                 width,
                                 height,
-                                fps
+                                fps,
+                                bitrate_kbps
                             );
                             sources.insert(
                                 variant.to_string(),
@@ -665,6 +694,7 @@ impl StreamerState {
                                     width,
                                     height,
                                     fps,
+                                    bitrate_kbps,
                                     viewer_url: shared_url,
                                     frame_store,
                                     in_slate,
@@ -697,6 +727,7 @@ impl StreamerState {
                                     width,
                                     height,
                                     fps,
+                                    bitrate_kbps,
                                     viewer_url: shared_url,
                                     frame_store: frame_store.clone(),
                                     in_slate,
@@ -740,6 +771,7 @@ impl StreamerState {
                             width,
                             height,
                             fps,
+                            bitrate_kbps,
                             viewer_url: shared_url,
                             frame_store: frame_store.clone(),
                             in_slate,
@@ -998,6 +1030,7 @@ impl StreamerState {
                     width,
                     height,
                     fps,
+                    bitrate,
                     vaapi_dev,
                     &req.capture_engine,
                 )
@@ -1018,8 +1051,8 @@ impl StreamerState {
             }
         }
 
-        let mut wf_recorder_child: Option<Child> = None;
-        let mut wf_stderr_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut wayland_fanout_stop: Option<tokio::sync::watch::Sender<bool>> = None;
+        let mut wayland_fanout_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut video_fifo_path: Option<PathBuf> = None;
         let mut video_fifo_probe: Option<std::fs::File> = None;
         let mut wf_cmd_prefix = String::new();
@@ -1027,6 +1060,7 @@ impl StreamerState {
         let is_wayland_dmabuf = matches!(attached_source, Some(AttachedSource::Wayland { .. }));
         let (src_w, src_h) = match attached_source {
             Some(AttachedSource::Cdp { src_w, src_h, .. }) => (src_w, src_h),
+            Some(AttachedSource::Wayland { src_w, src_h, .. }) => (src_w, src_h),
             _ => (width, height),
         };
 
@@ -1039,10 +1073,12 @@ impl StreamerState {
         ];
 
         if let Some(AttachedSource::Wayland {
-            ref runtime_dir,
-            ref wayland_display,
-            ref output_name,
             vaapi_dev: ref wl_dev,
+            ref flv,
+            src_w: wl_src_w,
+            src_h: wl_src_h,
+            src_fps: wl_src_fps,
+            src_bitrate_kbps: wl_src_bitrate,
             ..
         }) = attached_source
         {
@@ -1067,84 +1103,30 @@ impl StreamerState {
                 return Err("failed to create Wayland video FIFO".to_string());
             }
 
-            // Expand the Linux kernel FIFO buffer from 64 KB to ~1.4s of stream bitrate
-            // (1 MB for 5.5 Mbps 1080p, 4 MB for 23.5 Mbps 4K, falling back to 1 MB if limited by
-            // fs.pipe-max-size) so brief jitter never back-pressures wf-recorder without creating
-            // multi-second startup skew on lower-bitrate outputs.
-            let target_fifo_bytes =
-                (((bitrate as u64) * 1000 / 8) * 14 / 10).clamp(1_048_576, 4_194_304) as i32;
+            // Size the kernel FIFO buffer for ~1.4s of the incoming shared FLV stream bitrate
+            // so brief jitter never back-pressures the fan-out task.
+            let target_fifo_bytes = (((wl_src_bitrate.max(bitrate) as u64) * 1000 / 8) * 14 / 10)
+                .clamp(1_048_576, 4_194_304) as i32;
             video_fifo_probe = expand_fifo_buffer(&vfifo, target_fifo_bytes);
 
-            match wayland_capture::spawn_wf_recorder_encoder(
-                runtime_dir,
-                wayland_display,
-                output_name,
-                wl_dev,
-                width,
-                height,
-                fps,
-                bitrate,
-                &vfifo,
-            ) {
-                Ok((mut wf_child, cmd_str)) => {
-                    wf_cmd_prefix = format!("{cmd_str} |\n");
-                    if let Some(wf_err) = wf_child.stderr.take() {
-                        let out_name_wf = req.name.clone();
-                        let out_id_wf = req.id.clone();
-                        let running_wf = self.running.clone();
-                        wf_stderr_task = Some(tokio::spawn(async move {
-                            let mut reader = tokio::io::BufReader::new(wf_err);
-                            let mut buf = Vec::new();
-                            let mut byte = [0u8; 256];
-                            while let Ok(n) = reader.read(&mut byte).await {
-                                if n == 0 {
-                                    break;
-                                }
-                                buf.extend_from_slice(&byte[..n]);
-                                while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-                                    let line =
-                                        String::from_utf8_lossy(&buf[..pos]).trim().to_string();
-                                    buf.drain(..=pos);
-                                    if !line.is_empty() {
-                                        log::debug!("[wf-recorder/{out_name_wf}] {line}");
-                                    }
-                                }
-                            }
-                            // If wf-recorder exits (e.g. compositor restarted/crashed), kill the
-                            // paired ffmpeg muxer immediately so it does not keep streaming
-                            // audio-only at 1fps forever.
-                            let mut map = running_wf.lock().await;
-                            if let Some(handle) = map.get_mut(&out_id_wf) {
-                                log::warn!(
-                                    "[streamer] wf-recorder for '{out_name_wf}' exited; terminating paired ffmpeg muxer"
-                                );
-                                let _ = handle.child.start_kill();
-                            }
-                        }));
-                    }
-                    wf_recorder_child = Some(wf_child);
-                    video_fifo_path = Some(vfifo.clone());
-                }
-                Err(err) => {
-                    let _ = std::fs::remove_file(&vfifo);
-                    if let Some(AttachedSource::Wayland { variant, .. }) = attached_source.take() {
-                        self.detach_shared_source(&variant, &req.id).await;
-                    }
-                    if let Some(t) = audio_task.take() {
-                        t.abort();
-                    }
-                    if let Some(f) = audio_fifo_path.take() {
-                        let _ = std::fs::remove_file(f);
-                    }
-                    return Err(err);
-                }
-            }
+            let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+            let fanout_handle = flv.subscribe_to_fifo(req.name.clone(), vfifo.clone(), stop_rx);
+            wayland_fanout_stop = Some(stop_tx);
+            wayland_fanout_task = Some(fanout_handle);
+            video_fifo_path = Some(vfifo.clone());
 
-            // Lightweight FFmpeg muxer: copies the already-encoded VA-API H.264 FLV stream verbatim
-            // (`-c:v copy`) while muxing our continuous PCM audio mixer FIFO to RTMP.
+            let can_copy = width == wl_src_w
+                && height == wl_src_h
+                && fps == wl_src_fps
+                && bitrate >= wl_src_bitrate;
+            wf_cmd_prefix = format!(
+                "[shared wf-recorder {}] {} |\n",
+                if can_copy { "copy" } else { "vaapi-transcode" },
+                flv.cmd_str
+            );
+
             // Open the low-probe audio FIFO as Input 0 BEFORE the video FIFO (Input 1) so FFmpeg
-            // does not buffer ~300-800ms of wf-recorder video ahead of the raw PCM audio clock
-            // during startup probing.
+            // does not buffer video ahead of the raw PCM audio clock during startup probing.
             if let Some(ref fifo) = audio_fifo_path {
                 args.extend([
                     "-analyzeduration".into(),
@@ -1170,6 +1152,16 @@ impl StreamerState {
                     "anullsrc=r=48000:cl=stereo".into(),
                 ]);
             }
+            if !can_copy {
+                args.extend([
+                    "-hwaccel".into(),
+                    "vaapi".into(),
+                    "-hwaccel_device".into(),
+                    wl_dev.clone(),
+                    "-hwaccel_output_format".into(),
+                    "vaapi".into(),
+                ]);
+            }
             args.extend([
                 "-analyzeduration".into(),
                 "300000".into(),
@@ -1185,8 +1177,59 @@ impl StreamerState {
                 "1:v:0".into(),
                 "-map".into(),
                 "0:a:0".into(),
-                "-c:v".into(),
-                "copy".into(),
+            ]);
+            if can_copy {
+                args.extend(["-c:v".into(), "copy".into()]);
+            } else {
+                let gop = fps * 2;
+                let level = if width.max(height) > 1920 {
+                    "5.1"
+                } else {
+                    "4.2"
+                };
+                let bufsize_k = (bitrate / 5).max(2000);
+                args.extend([
+                    "-vf".into(),
+                    format!(
+                        "scale_vaapi=w={width}:h={height}:format=nv12:out_color_matrix=bt709:out_range=tv"
+                    ),
+                    "-c:v".into(),
+                    "h264_vaapi".into(),
+                    "-rc_mode".into(),
+                    "CBR".into(),
+                    "-profile:v".into(),
+                    "high".into(),
+                    "-level".into(),
+                    level.into(),
+                    "-aud".into(),
+                    "1".into(),
+                    "-async_depth".into(),
+                    "2".into(),
+                    "-bf".into(),
+                    "0".into(),
+                    "-g".into(),
+                    gop.to_string(),
+                    "-b:v".into(),
+                    format!("{bitrate}k"),
+                    "-minrate".into(),
+                    format!("{bitrate}k"),
+                    "-maxrate".into(),
+                    format!("{bitrate}k"),
+                    "-bufsize".into(),
+                    format!("{bufsize_k}k"),
+                    "-qmin".into(),
+                    "20".into(),
+                    "-color_range".into(),
+                    "tv".into(),
+                    "-colorspace".into(),
+                    "bt709".into(),
+                    "-color_primaries".into(),
+                    "bt709".into(),
+                    "-color_trc".into(),
+                    "bt709".into(),
+                ]);
+            }
+            args.extend([
                 "-c:a".into(),
                 "aac".into(),
                 "-b:a".into(),
@@ -1505,12 +1548,11 @@ impl StreamerState {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                if let Some(t) = wf_stderr_task.take() {
-                    t.abort();
+                if let Some(tx) = wayland_fanout_stop.take() {
+                    let _ = tx.send(true);
                 }
-                if let Some(mut wf) = wf_recorder_child.take() {
-                    let _ = wf.kill().await;
-                    let _ = wf.wait().await;
+                if let Some(t) = wayland_fanout_task.take() {
+                    t.abort();
                 }
                 if let Some(vf) = video_fifo_path.take() {
                     let _ = std::fs::remove_file(vf);
@@ -1551,12 +1593,11 @@ impl StreamerState {
                 Err(err) => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
-                    if let Some(t) = wf_stderr_task.take() {
-                        t.abort();
+                    if let Some(tx) = wayland_fanout_stop.take() {
+                        let _ = tx.send(true);
                     }
-                    if let Some(mut wf) = wf_recorder_child.take() {
-                        let _ = wf.kill().await;
-                        let _ = wf.wait().await;
+                    if let Some(t) = wayland_fanout_task.take() {
+                        t.abort();
                     }
                     if let Some(vf) = video_fifo_path.take() {
                         let _ = std::fs::remove_file(vf);
@@ -1632,12 +1673,11 @@ impl StreamerState {
                 Err(e) => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
-                    if let Some(t) = wf_stderr_task.take() {
-                        t.abort();
+                    if let Some(tx) = wayland_fanout_stop.take() {
+                        let _ = tx.send(true);
                     }
-                    if let Some(mut wf) = wf_recorder_child.take() {
-                        let _ = wf.kill().await;
-                        let _ = wf.wait().await;
+                    if let Some(t) = wayland_fanout_task.take() {
+                        t.abort();
                     }
                     if let Some(vf) = video_fifo_path.take() {
                         let _ = std::fs::remove_file(vf);
@@ -1684,8 +1724,8 @@ impl StreamerState {
         };
         self.outputs.write().insert(req.id.clone(), status);
 
-        let mut pacer_stop = None;
-        let mut pacer_task = None;
+        let mut pacer_stop = wayland_fanout_stop;
+        let mut pacer_task = wayland_fanout_task;
         let mut shared_variant = None;
         match attached_source {
             Some(AttachedSource::Wayland { variant, .. }) => {
@@ -1722,8 +1762,8 @@ impl StreamerState {
             req.id.clone(),
             RunningOutput {
                 child,
-                wf_recorder: wf_recorder_child,
-                wf_stderr_task,
+                wf_recorder: None,
+                wf_stderr_task: None,
                 rtmp_relay: rtmp_relay_child,
                 rtmp_relay_stderr_task,
                 video_fifo_path,
