@@ -767,7 +767,11 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           showTrackOverlay={false}
           cleanMode={false}
         />
-        <SnowOverlay active={themeMeta.hasSnow} activeSlide={activeSlide} />
+        <SnowOverlay
+          active={themeMeta.hasSnow}
+          activeSlide={activeSlide}
+          targetFps={initialConfig.targetFps}
+        />
       </div>
     );
   }
@@ -840,6 +844,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         active={themeMeta.hasSnow}
         activeSlide={activeSlide}
         hideUi={effectiveHideUi}
+        targetFps={initialConfig.targetFps}
       />
     </div>
   );

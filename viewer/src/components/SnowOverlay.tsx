@@ -5,6 +5,7 @@ interface SnowOverlayProps {
   active: boolean;
   activeSlide: SlideId;
   hideUi?: boolean;
+  targetFps?: number;
 }
 
 interface Snowflake {
@@ -76,6 +77,7 @@ export function SnowOverlay({
   active,
   activeSlide,
   hideUi = false,
+  targetFps = 60,
 }: SnowOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const prevSlideRef = useRef<SlideId>(activeSlide);
@@ -367,9 +369,14 @@ export function SnowOverlay({
 
     let rafId = 0;
     let lastFrameMs = performance.now();
+    const minFrameIntervalMs = targetFps >= 58 ? 0 : 1000 / Math.max(15, targetFps) - 1.5;
 
     const frame = (nowMs: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+      rafId = window.requestAnimationFrame(frame);
+      if (minFrameIntervalMs > 0 && nowMs - lastFrameMs < minFrameIntervalMs) {
+        return;
+      }
+      const dt = Math.min(0.06, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
       simTime += dt;
 
@@ -565,8 +572,6 @@ export function SnowOverlay({
         ctx.drawImage(crispSprite, c.x - r, c.y - r, r * 2, r * 2);
       }
       ctx.globalAlpha = 1;
-
-      rafId = window.requestAnimationFrame(frame);
     };
 
     scanSurfaces();
@@ -576,7 +581,7 @@ export function SnowOverlay({
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
     };
-  }, [active, hideUi]);
+  }, [active, hideUi, targetFps]);
 
   if (!active) return null;
 

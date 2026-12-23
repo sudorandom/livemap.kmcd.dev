@@ -224,7 +224,7 @@ pub async fn spawn_wayland_capture(
     }
 
     let profile_dir = runtime_dir.join("profile");
-    let effective_url = ensure_viewer_fps_param(&viewer_url, refresh_hz);
+    let effective_url = ensure_viewer_fps_param(&viewer_url, fps);
     let chrome = spawn_wayland_chromium(
         &chrome_bin,
         &runtime_dir,
