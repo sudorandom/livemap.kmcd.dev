@@ -537,25 +537,25 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                                             registered_sid = Some(hello.session_id);
                                         }
                                     }
-                                    Some(viewer_client_message::Payload::Telemetry(t)) => {
-                                        if !is_preview {
-                                            let sid = if t.session_id.is_empty() {
-                                                registered_sid.as_deref().unwrap_or("")
-                                            } else {
-                                                t.session_id.as_str()
-                                            };
-                                            if !sid.is_empty() {
-                                                streams_ref.record_viewer_telemetry(
-                                                    sid,
-                                                    t.ready,
-                                                    t.fps,
-                                                    t.js_heap_used_bytes,
-                                                    &t.last_error,
-                                                );
-                                            }
+                                    Some(viewer_client_message::Payload::Telemetry(t))
+                                        if !is_preview =>
+                                    {
+                                        let sid = if t.session_id.is_empty() {
+                                            registered_sid.as_deref().unwrap_or("")
+                                        } else {
+                                            t.session_id.as_str()
+                                        };
+                                        if !sid.is_empty() {
+                                            streams_ref.record_viewer_telemetry(
+                                                sid,
+                                                t.ready,
+                                                t.fps,
+                                                t.js_heap_used_bytes,
+                                                &t.last_error,
+                                            );
                                         }
                                     }
-                                    None => {}
+                                    _ => {}
                                 }
                             }
                             Some(Err(_)) | None => break,
