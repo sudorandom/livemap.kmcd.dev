@@ -56,9 +56,33 @@ interface SurfaceBank {
   top: number;
   width: number;
   height: number;
+  radiusTL: number;
+  radiusTR: number;
   bins: Float32Array;
   binWidth: number;
   maxDepth: number;
+}
+
+function parseCornerRadius(raw: string, maxR: number): number {
+  const val = Number.parseFloat(raw);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  return Math.min(val, maxR);
+}
+
+/** Exact Y coordinate of a rounded-rectangle panel's top border at horizontal position `px`. */
+function surfaceTopY(bank: SurfaceBank, px: number): number {
+  const { left, top, width, radiusTL, radiusTR } = bank;
+  const fromLeft = px - left;
+  if (radiusTL > 0 && fromLeft < radiusTL) {
+    const dx = radiusTL - Math.max(0, fromLeft);
+    return top + radiusTL - Math.sqrt(Math.max(0, radiusTL * radiusTL - dx * dx));
+  }
+  const fromRight = left + width - px;
+  if (radiusTR > 0 && fromRight < radiusTR) {
+    const dx = radiusTR - Math.max(0, fromRight);
+    return top + radiusTR - Math.sqrt(Math.max(0, radiusTR * radiusTR - dx * dx));
+  }
+  return top;
 }
 
 const MAX_SHED_CLUMPS = 420;
@@ -245,7 +269,7 @@ export function SnowOverlay({
     };
 
     const shedBankSnow = (bank: SurfaceBank, strength = 1.0) => {
-      const { bins, binWidth, left, top } = bank;
+      const { bins, binWidth, left } = bank;
       const stride = Math.max(1, Math.floor(bins.length / 46));
       for (let i = 0; i < bins.length; i += stride) {
         const h = bins[i];
@@ -256,7 +280,7 @@ export function SnowOverlay({
             shedClumps.shift();
           }
           const px = left + (i + 0.5) * binWidth + (Math.random() - 0.5) * binWidth;
-          const py = top - Math.random() * h;
+          const py = surfaceTopY(bank, px) - Math.random() * h;
           const { wx } = sampleLocalWind(px, py);
           shedClumps.push({
             x: px,
@@ -298,6 +322,9 @@ export function SnowOverlay({
         const isDeck =
           el.getAttribute('data-snow-surface') === 'deck' ||
           (rect.width > width * 0.55 && rect.bottom > height * 0.86);
+        const maxR = Math.min(rect.width * 0.5, rect.height * 0.5);
+        const radiusTL = parseCornerRadius(style.borderTopLeftRadius, maxR);
+        const radiusTR = parseCornerRadius(style.borderTopRightRadius, maxR);
 
         const existing = banks.get(key);
         if (existing) {
@@ -317,6 +344,8 @@ export function SnowOverlay({
           existing.top = rect.top;
           existing.width = rect.width;
           existing.height = rect.height;
+          existing.radiusTL = radiusTL;
+          existing.radiusTR = radiusTR;
           existing.maxDepth = maxDepth;
         } else {
           const binCount = Math.max(8, Math.ceil(rect.width / binWidth));
@@ -328,6 +357,8 @@ export function SnowOverlay({
             top: rect.top,
             width: rect.width,
             height: rect.height,
+            radiusTL,
+            radiusTR,
             bins: new Float32Array(binCount),
             binWidth: rect.width / binCount,
             maxDepth,
@@ -349,8 +380,19 @@ export function SnowOverlay({
       const center = Math.floor((hitX - left) / binWidth);
       if (center < 0 || center >= bins.length) return;
       const edgeTaper = (idx: number) => {
+        const px = left + (idx + 0.5) * binWidth;
+        const fromLeft = px - left;
+        const fromRight = left + bank.width - px;
+        let cornerFactor = 1.0;
+        if (bank.radiusTL > 2 && fromLeft < bank.radiusTL) {
+          cornerFactor = Math.min(cornerFactor, Math.max(0.08, fromLeft / bank.radiusTL));
+        }
+        if (bank.radiusTR > 2 && fromRight < bank.radiusTR) {
+          cornerFactor = Math.min(cornerFactor, Math.max(0.08, fromRight / bank.radiusTR));
+        }
         const edgeDist = Math.min(idx, bins.length - 1 - idx);
-        return edgeDist < 3 ? 0.35 + edgeDist * 0.22 : 1.0;
+        const endFactor = edgeDist < 3 ? 0.35 + edgeDist * 0.22 : 1.0;
+        return Math.min(cornerFactor, endFactor);
       };
       // Gaussian splash across 3 neighboring bins for organic rounded snowdrifts
       const weights = [0.22, 0.55, 1.0, 0.55, 0.22];
@@ -421,9 +463,10 @@ export function SnowOverlay({
             const h = bank.bins[binIdx];
             if (h > 2.2 * scaleUnit) {
               bank.bins[binIdx] = Math.max(0, h - 0.35 * scaleUnit);
+              const sx = bank.left + (binIdx + 0.5) * bank.binWidth;
               shedClumps.push({
-                x: bank.left + (binIdx + 0.5) * bank.binWidth,
-                y: bank.top - h,
+                x: sx,
+                y: surfaceTopY(bank, sx) - h,
                 vx: wx * (0.7 + Math.random() * 0.45),
                 vy: (-18 - Math.random() * 34) * scaleUnit,
                 radius: (1.0 + Math.random() * 1.4) * scaleUnit,
@@ -468,7 +511,7 @@ export function SnowOverlay({
                 bank.bins.length - 1,
                 Math.max(0, Math.floor((f.x - bank.left) / bank.binWidth)),
               );
-              const surfaceY = bank.top - bank.bins[binIdx] * 0.55;
+              const surfaceY = surfaceTopY(bank, f.x) - bank.bins[binIdx] * 0.55;
               if (prevY <= surfaceY + 4 && f.y >= surfaceY) {
                 // Only capture a fraction so snow drifts past panels naturally too
                 if (Math.random() < 0.62) {
@@ -516,29 +559,64 @@ export function SnowOverlay({
           }
           if (!hasSnow) continue;
 
-          // Smooth snowdrift path hugging the top border of the panel
+          // Smooth snowdrift path hugging the rounded top border of the panel
+          const startInset = Math.max(2, bank.radiusTL * 0.22);
+          const endInset = Math.max(2, bank.radiusTR * 0.22);
+          const startX = left + startInset;
+          const endX = left + bw - endInset;
+          const basePad = 1.4 * scaleUnit;
+          const maxCornerDrop = Math.max(bank.radiusTL, bank.radiusTR);
+
           ctx.beginPath();
-          const startX = left + 2;
-          const endX = left + bw - 2;
-          ctx.moveTo(startX, top + 1.5 * scaleUnit);
+          ctx.moveTo(startX, surfaceTopY(bank, startX) + basePad);
+
+          let firstPt = true;
+          let prevX = startX;
+          let prevY = surfaceTopY(bank, startX);
           for (let i = 0; i < bins.length; i++) {
             const px = left + (i + 0.5) * binWidth;
-            const py = top - bins[i];
-            if (i === 0) {
+            if (px < startX || px > endX) continue;
+            const py = surfaceTopY(bank, px) - bins[i];
+            if (firstPt) {
               ctx.lineTo(px, py);
+              firstPt = false;
             } else {
-              const prevX = left + (i - 0.5) * binWidth;
-              const prevY = top - bins[i - 1];
               const midX = (prevX + px) * 0.5;
               const midY = (prevY + py) * 0.5;
               ctx.quadraticCurveTo(prevX, prevY, midX, midY);
             }
+            prevX = px;
+            prevY = py;
           }
-          ctx.lineTo(endX, top + 1.5 * scaleUnit);
+          ctx.lineTo(endX, surfaceTopY(bank, endX) + basePad);
+
+          // Trace back along the panel's rounded top contour so snow hugs curved corners
+          const rightCornerStart = left + bw - bank.radiusTR;
+          if (bank.radiusTR > 2 && endX > rightCornerStart) {
+            const steps = 6;
+            for (let s = 1; s <= steps; s++) {
+              const x = endX - ((endX - rightCornerStart) * s) / steps;
+              ctx.lineTo(x, surfaceTopY(bank, x) + basePad);
+            }
+          }
+          const leftCornerEnd = left + bank.radiusTL;
+          if (bank.radiusTL > 2 && startX < leftCornerEnd) {
+            ctx.lineTo(leftCornerEnd, top + basePad);
+            const steps = 6;
+            for (let s = 1; s <= steps; s++) {
+              const x = leftCornerEnd - ((leftCornerEnd - startX) * s) / steps;
+              ctx.lineTo(x, surfaceTopY(bank, x) + basePad);
+            }
+          }
           ctx.closePath();
 
           // Soft snow gradient: bright frost white on top, cool glacier tint at base
-          const grad = ctx.createLinearGradient(0, top - bank.maxDepth, 0, top + 2 * scaleUnit);
+          const grad = ctx.createLinearGradient(
+            0,
+            top - bank.maxDepth,
+            0,
+            top + Math.min(maxCornerDrop * 0.65, 16 * scaleUnit) + 2 * scaleUnit,
+          );
           grad.addColorStop(0, 'rgba(252, 254, 255, 0.96)');
           grad.addColorStop(0.7, 'rgba(228, 241, 255, 0.92)');
           grad.addColorStop(1, 'rgba(176, 210, 242, 0.68)');
