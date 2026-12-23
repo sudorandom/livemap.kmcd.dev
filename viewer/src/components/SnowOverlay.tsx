@@ -34,18 +34,18 @@ interface ShedClump {
   maxLife: number;
 }
 
-interface ShedSlab {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  rotation: number;
-  vRot: number;
-  delay: number;
-  xs: Float32Array;
-  topYs: Float32Array;
-  botYs: Float32Array;
-  maxH: number;
+interface ShedCurtain {
+  left: number;
+  binWidth: number;
+  startInset: number;
+  endInset: number;
+  width: number;
+  baseYs: Float32Array;
+  heights: Float32Array;
+  offsetsY: Float32Array;
+  vys: Float32Array;
+  offsetsX: Float32Array;
+  gravityScale: Float32Array;
   life: number;
   maxLife: number;
 }
@@ -101,8 +101,8 @@ function surfaceTopY(bank: SurfaceBank, px: number): number {
   return top;
 }
 
-const MAX_SHED_CLUMPS = 260;
-const MAX_SHED_SLABS = 48;
+const MAX_SHED_CLUMPS = 280;
+const MAX_SHED_CURTAINS = 16;
 const SURFACE_SELECTOR = '[data-snow-surface], .hud-panel';
 
 function surfaceKeyForElement(el: Element, idx: number): string {
@@ -218,7 +218,7 @@ export function SnowOverlay({
     }
 
     const shedClumps: ShedClump[] = [];
-    const shedSlabs: ShedSlab[] = [];
+    const shedCurtains: ShedCurtain[] = [];
     const gusts: WindGust[] = [];
     const banks = new Map<string, SurfaceBank>();
 
@@ -288,118 +288,62 @@ export function SnowOverlay({
 
     const shedBankSnow = (bank: SurfaceBank, strength = 1.0) => {
       const { bins, binWidth, left, width: bw } = bank;
-      const startInset = Math.max(2, bank.radiusTL * 0.22);
-      const endInset = Math.max(2, bank.radiusTR * 0.22);
-      const startX = left + startInset;
-      const endX = left + bw - endInset;
-      const basePad = 1.4 * scaleUnit;
-      const centerX = left + bw * 0.5;
-
-      // Break the continuous snow sheet into varied, ragged slabs that detach with slight
-      // staggered timing and crumble naturally as they fall (no square bottoms or uniform cuts).
-      let cursor = 0;
-      while (cursor < bins.length) {
-        while (cursor < bins.length && bins[cursor] < 0.45) cursor++;
-        if (cursor >= bins.length) break;
-
-        const rSize = Math.random();
-        const targetLen = bank.isDeck
-          ? rSize < 0.35
-            ? 4 + Math.floor(Math.random() * 5)
-            : rSize < 0.78
-              ? 9 + Math.floor(Math.random() * 11)
-              : 18 + Math.floor(Math.random() * 12)
-          : rSize < 0.45
-            ? 3 + Math.floor(Math.random() * 4)
-            : 7 + Math.floor(Math.random() * 9);
-        let segEnd = Math.min(bins.length, cursor + targetLen);
-        while (segEnd > cursor && bins[segEnd - 1] < 0.45) segEnd--;
-        const count = segEnd - cursor;
-        if (count >= 2) {
-          const ptsX: number[] = [];
-          const ptsTop: number[] = [];
-          const ptsBot: number[] = [];
-          let sumX = 0;
-          let sumY = 0;
-          let maxH = 0;
-          const phase = Math.random() * Math.PI * 2;
-
-          for (let i = cursor; i < segEnd; i++) {
-            const localIdx = i - cursor;
-            const edgeT = count <= 2 ? 0.4 : Math.min(1, Math.min(localIdx, count - 1 - localIdx) / 1.8);
-            const endPinch = 0.28 + 0.72 * edgeT;
-            const px = Math.min(endX, Math.max(startX, left + (i + 0.5) * binWidth));
-            const baseY = surfaceTopY(bank, px);
-            const h = bins[i] * endPinch;
-            if (h > maxH) maxH = h;
-            // Organic, ragged underside rather than a ruler-straight panel edge
-            const underWave =
-              (Math.sin(localIdx * 1.15 + phase) * 0.55 +
-                Math.cos(localIdx * 2.1 - phase) * 0.45 +
-                0.35) *
-              Math.min(2.6 * scaleUnit, Math.max(0.8 * scaleUnit, h * 0.28)) *
-              endPinch;
-            ptsX.push(px + (Math.random() - 0.5) * binWidth * 0.22);
-            ptsTop.push(baseY - h);
-            ptsBot.push(baseY + basePad * 0.45 + underWave);
-            sumX += px;
-            sumY += baseY - h * 0.35;
-          }
-
-          if (maxH >= 0.7 * scaleUnit && ptsX.length >= 2) {
-            const cx = sumX / ptsX.length;
-            const cy = sumY / ptsX.length;
-            const xs = new Float32Array(ptsX.length);
-            const topYs = new Float32Array(ptsX.length);
-            const botYs = new Float32Array(ptsX.length);
-            for (let j = 0; j < ptsX.length; j++) {
-              xs[j] = ptsX[j] - cx;
-              topYs[j] = ptsTop[j] - cy;
-              botYs[j] = ptsBot[j] - cy;
-            }
-
-            const relSide = (cx - centerX) / Math.max(1, bw * 0.5);
-            const { wx } = sampleLocalWind(cx, cy);
-            if (shedSlabs.length >= MAX_SHED_SLABS) {
-              shedSlabs.shift();
-            }
-            shedSlabs.push({
-              x: cx,
-              y: cy,
-              vx: wx * 0.24 + relSide * (8 + Math.random() * 14) * scaleUnit * strength,
-              vy: (3 + Math.random() * 14) * scaleUnit,
-              rotation: 0,
-              vRot: (relSide * 0.32 + (Math.random() - 0.5) * 0.42) * strength,
-              delay: Math.random() * 0.14,
-              xs,
-              topYs,
-              botYs,
-              maxH,
-              life: 0,
-              maxLife: 1.05 + Math.random() * 0.75,
-            });
-
-            // Delicate fine powder dust along the ragged fracture edge between slabs
-            if (shedClumps.length < MAX_SHED_CLUMPS - 3) {
-              const seamX = ptsX[ptsX.length - 1];
-              const seamY = ptsBot[ptsBot.length - 1];
-              for (let p = 0; p < 3; p++) {
-                shedClumps.push({
-                  x: seamX + (Math.random() - 0.5) * 6 * scaleUnit,
-                  y: seamY - Math.random() * maxH * 0.7,
-                  vx: wx * 0.35 + (Math.random() - 0.5) * 20 * scaleUnit,
-                  vy: (6 + Math.random() * 26) * scaleUnit,
-                  radius: (0.65 + Math.random() * 0.95) * scaleUnit,
-                  alpha: 0.5 + Math.random() * 0.3,
-                  life: 0,
-                  maxLife: 0.65 + Math.random() * 0.6,
-                });
-              }
-            }
-          }
-        }
-        cursor = Math.max(cursor + 1, segEnd);
+      let maxH = 0;
+      for (let i = 0; i < bins.length; i++) {
+        if (bins[i] > maxH) maxH = bins[i];
       }
+      if (maxH < 0.6 * scaleUnit) {
+        bins.fill(0);
+        return;
+      }
+
+      const n = bins.length;
+      const baseYs = new Float32Array(n);
+      const heights = new Float32Array(n);
+      const offsetsY = new Float32Array(n);
+      const vys = new Float32Array(n);
+      const offsetsX = new Float32Array(n);
+      const gravityScale = new Float32Array(n);
+
+      const p1 = Math.random() * Math.PI * 2;
+      const p2 = Math.random() * Math.PI * 2;
+      const p3 = Math.random() * Math.PI * 2;
+
+      for (let i = 0; i < n; i++) {
+        const px = left + (i + 0.5) * binWidth;
+        baseYs[i] = surfaceTopY(bank, px);
+        heights[i] = bins[i];
+        // Smoothly varying initial slump speed across the continuous snowdrift (never upward)
+        const u = i / Math.max(1, n - 1);
+        const wave =
+          0.5 +
+          0.28 * Math.sin(u * Math.PI * 3.2 + p1) +
+          0.16 * Math.cos(u * Math.PI * 6.8 + p2) +
+          0.08 * Math.sin(u * Math.PI * 13.5 + p3);
+        const weightFactor = 0.72 + 0.45 * (bins[i] / Math.max(1, maxH));
+        vys[i] = (4 + Math.max(0, wave) * 26 * strength) * scaleUnit;
+        gravityScale[i] = (0.78 + Math.max(0, wave) * 0.44) * weightFactor;
+      }
+
+      if (shedCurtains.length >= MAX_SHED_CURTAINS) {
+        shedCurtains.shift();
+      }
+      shedCurtains.push({
+        left,
+        binWidth,
+        startInset: Math.max(2, bank.radiusTL * 0.22),
+        endInset: Math.max(2, bank.radiusTR * 0.22),
+        width: bw,
+        baseYs,
+        heights,
+        offsetsY,
+        vys,
+        offsetsX,
+        gravityScale,
+        life: 0,
+        maxLife: 1.05 + Math.random() * 0.45,
+      });
+
       bins.fill(0);
     };
 
@@ -411,40 +355,21 @@ export function SnowOverlay({
       const edgeY = surfaceTopY(bank, edgeX) + 0.5 * scaleUnit;
       const { wx } = sampleLocalWind(edgeX, edgeY);
 
-      // Small irregular snow chip sliding gently off the rounded corner
-      if (shedSlabs.length < MAX_SHED_SLABS) {
-        const halfW = (3.0 + Math.random() * 3.5) * scaleUnit * sizeScale;
-        const h = (1.6 + Math.random() * 2.0) * scaleUnit * sizeScale;
-        const xs = new Float32Array([-halfW, 0, halfW]);
-        const topYs = new Float32Array([-h * 0.1, -h, -h * 0.15]);
-        const botYs = new Float32Array([h * 0.15, h * 0.55, h * 0.2]);
-        shedSlabs.push({
-          x: edgeX + side * (1.5 * scaleUnit),
-          y: edgeY,
-          vx: side * (10 + Math.random() * 16) * scaleUnit + wx * 0.28,
-          vy: (12 + Math.random() * 22) * scaleUnit,
-          rotation: side * 0.18,
-          vRot: side * (0.45 + Math.random() * 0.5),
-          delay: 0,
-          xs,
-          topYs,
-          botYs,
-          maxH: h,
-          life: 0,
-          maxLife: 0.85 + Math.random() * 0.55,
-        });
-      }
-      // Plus a tiny wisp of fine snow dust
-      if (shedClumps.length < MAX_SHED_CLUMPS) {
+      // Soft powdery wisps trickling gently off the rounded corner
+      const count = 2 + Math.floor(Math.random() * 2);
+      for (let k = 0; k < count; k++) {
+        if (shedClumps.length >= MAX_SHED_CLUMPS) {
+          shedClumps.shift();
+        }
         shedClumps.push({
-          x: edgeX + side * (1.2 * scaleUnit),
-          y: edgeY,
-          vx: side * (12 + Math.random() * 18) * scaleUnit + wx * 0.35,
-          vy: (14 + Math.random() * 26) * scaleUnit,
-          radius: (0.75 + Math.random() * 0.85) * scaleUnit,
-          alpha: 0.55 + Math.random() * 0.25,
+          x: edgeX + side * (0.6 + Math.random() * 2.4) * scaleUnit,
+          y: edgeY + (Math.random() - 0.3) * 2 * scaleUnit,
+          vx: side * (8 + Math.random() * 14) * scaleUnit + wx * 0.32,
+          vy: (10 + Math.random() * 22) * scaleUnit,
+          radius: (0.7 + Math.random() * 0.95) * scaleUnit * sizeScale,
+          alpha: 0.45 + Math.random() * 0.3,
           life: 0,
-          maxLife: 0.65 + Math.random() * 0.55,
+          maxLife: 0.6 + Math.random() * 0.55,
         });
       }
     };
@@ -816,90 +741,113 @@ export function SnowOverlay({
         }
       }
 
-      // 3. Update & render breaking snow sheet slabs sliding/falling downward
-      for (let i = shedSlabs.length - 1; i >= 0; i--) {
-        const s = shedSlabs[i];
-        if (s.delay > 0) {
-          s.delay -= dt;
-        } else {
-          s.life += dt;
-          if (s.life >= s.maxLife || s.y > height + 40) {
-            shedSlabs.splice(i, 1);
-            continue;
-          }
-          const { wx } = sampleLocalWind(s.x, s.y);
-          s.vx += (wx * 0.55 - s.vx) * Math.min(1, dt * 1.2);
-          s.vy += 310 * scaleUnit * dt; // Gravity pulls slabs smoothly downward
-          s.x += s.vx * dt;
-          s.y += s.vy * dt;
-          s.rotation += s.vRot * dt;
+      // 3. Update & render continuous slumping snow curtains dissolving into powder
+      for (let cIdx = shedCurtains.length - 1; cIdx >= 0; cIdx--) {
+        const c = shedCurtains[cIdx];
+        c.life += dt;
+        if (c.life >= c.maxLife) {
+          shedCurtains.splice(cIdx, 1);
+          continue;
+        }
+        const t = c.life / c.maxLife;
+        const n = c.heights.length;
+        const midX = c.left + c.width * 0.5;
+        const midY = c.baseYs[Math.floor(n * 0.5)] + c.offsetsY[Math.floor(n * 0.5)];
+        const { wx } = sampleLocalWind(midX, midY);
 
-          // Shed occasional fine powder crumbs off the falling slab
-          if (shedClumps.length < MAX_SHED_CLUMPS && Math.random() < dt * 4.5) {
-            const j = Math.floor(Math.random() * s.xs.length);
-            shedClumps.push({
-              x: s.x + s.xs[j] + (Math.random() - 0.5) * 4 * scaleUnit,
-              y: s.y + s.botYs[j],
-              vx: s.vx * 0.7 + (Math.random() - 0.5) * 16 * scaleUnit,
-              vy: s.vy * 0.65 + (6 + Math.random() * 18) * scaleUnit,
-              radius: (0.65 + Math.random() * 0.85) * scaleUnit,
-              alpha: 0.5 + Math.random() * 0.25,
-              life: 0,
-              maxLife: 0.55 + Math.random() * 0.45,
-            });
-          }
+        for (let i = 0; i < n; i++) {
+          c.vys[i] += 235 * scaleUnit * c.gravityScale[i] * dt;
+          c.offsetsY[i] += c.vys[i] * dt;
+          c.offsetsX[i] += wx * (0.28 + 0.22 * c.gravityScale[i]) * dt;
+        }
+        // Soft lateral coupling so the falling snow stretches like a cohesive powder curtain
+        for (let i = 1; i < n - 1; i++) {
+          c.offsetsY[i] =
+            c.offsetsY[i] * 0.84 + (c.offsetsY[i - 1] + c.offsetsY[i + 1]) * 0.08;
         }
 
-        const t = s.life / s.maxLife;
-        const fade = t < 0.5 ? 1 : Math.max(0, 1 - (t - 0.5) / 0.5);
-        const n = s.xs.length;
-
-        ctx.save();
-        ctx.translate(s.x, s.y);
-        ctx.rotate(s.rotation);
-        ctx.globalAlpha = fade;
-
-        ctx.beginPath();
-        const leftMidY = (s.topYs[0] + s.botYs[0]) * 0.5;
-        const rightMidY = (s.topYs[n - 1] + s.botYs[n - 1]) * 0.5;
-        ctx.moveTo(s.xs[0], leftMidY);
-        for (let j = 0; j < n; j++) {
-          if (j === 0) {
-            ctx.quadraticCurveTo(s.xs[0], s.topYs[0], (s.xs[0] + s.xs[1]) * 0.5, (s.topYs[0] + s.topYs[1]) * 0.5);
-          } else if (j < n - 1) {
-            const midX = (s.xs[j] + s.xs[j + 1]) * 0.5;
-            const midY = (s.topYs[j] + s.topYs[j + 1]) * 0.5;
-            ctx.quadraticCurveTo(s.xs[j], s.topYs[j], midX, midY);
-          } else {
-            ctx.quadraticCurveTo(s.xs[n - 1], s.topYs[n - 1], s.xs[n - 1], rightMidY);
-          }
+        // Continuously dissolve fine powder snowflakes out of the falling snowdrift
+        const powderRate = Math.min(8, Math.ceil((n / 18) * (1 - t * 0.5)));
+        for (let p = 0; p < powderRate; p++) {
+          if (shedClumps.length >= MAX_SHED_CLUMPS) break;
+          if (Math.random() > dt * 28) continue;
+          const bi = Math.floor(Math.random() * n);
+          const h = c.heights[bi];
+          if (h < 0.7 * scaleUnit) continue;
+          const px = c.left + (bi + 0.5) * c.binWidth + c.offsetsX[bi];
+          const py = c.baseYs[bi] + c.offsetsY[bi] - Math.random() * h;
+          shedClumps.push({
+            x: px + (Math.random() - 0.5) * c.binWidth,
+            y: py,
+            vx: wx * (0.4 + Math.random() * 0.35) + (Math.random() - 0.5) * 18 * scaleUnit,
+            vy: c.vys[bi] * (0.45 + Math.random() * 0.35),
+            radius: (0.75 + Math.random() * 1.15) * scaleUnit,
+            alpha: (0.45 + Math.random() * 0.35) * (1 - t * 0.5),
+            life: 0,
+            maxLife: 0.45 + Math.random() * 0.45,
+          });
         }
-        // Smooth organic underside returning right-to-left
-        for (let j = n - 1; j >= 0; j--) {
-          if (j === n - 1) {
-            ctx.quadraticCurveTo(
-              s.xs[n - 1],
-              s.botYs[n - 1],
-              (s.xs[n - 1] + s.xs[n - 2]) * 0.5,
-              (s.botYs[n - 1] + s.botYs[n - 2]) * 0.5,
-            );
-          } else if (j > 0) {
-            const midX = (s.xs[j] + s.xs[j - 1]) * 0.5;
-            const midY = (s.botYs[j] + s.botYs[j - 1]) * 0.5;
-            ctx.quadraticCurveTo(s.xs[j], s.botYs[j], midX, midY);
-          } else {
-            ctx.quadraticCurveTo(s.xs[0], s.botYs[0], s.xs[0], leftMidY);
-          }
-        }
-        ctx.closePath();
 
-        ctx.fillStyle = 'rgba(232, 243, 255, 0.9)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = Math.max(0.7, 0.75 * scaleUnit);
-        ctx.stroke();
-        ctx.restore();
+        // Soft fade and slight vertical fluffing as the snow disperses in air
+        const alpha = Math.pow(Math.max(0, 1 - t), 1.35);
+        const fluff = 1 + t * 0.45;
+        const startX = c.left + c.startInset;
+        const endX = c.left + c.width - c.endInset;
+        const basePad = (1.4 + t * 2.2) * scaleUnit;
+
+        const drawRibbon = (padY: number, fillStyle: string) => {
+          ctx.beginPath();
+          let started = false;
+          let prevX = 0;
+          let prevTopY = 0;
+          const keptIdx: number[] = [];
+
+          for (let i = 0; i < n; i++) {
+            const rawX = c.left + (i + 0.5) * c.binWidth;
+            if (rawX < startX || rawX > endX) continue;
+            keptIdx.push(i);
+            const px = rawX + c.offsetsX[i];
+            const topY = c.baseYs[i] + c.offsetsY[i] - c.heights[i] * fluff - padY;
+            if (!started) {
+              ctx.moveTo(px, c.baseYs[i] + c.offsetsY[i] + basePad + padY);
+              ctx.lineTo(px, topY);
+              started = true;
+            } else {
+              const mx = (prevX + px) * 0.5;
+              const my = (prevTopY + topY) * 0.5;
+              ctx.quadraticCurveTo(prevX, prevTopY, mx, my);
+            }
+            prevX = px;
+            prevTopY = topY;
+          }
+          if (keptIdx.length < 2) return;
+          ctx.lineTo(prevX, prevTopY);
+
+          // Trace soft undulating underside back right-to-left (no rigid straight line)
+          for (let k = keptIdx.length - 1; k >= 0; k--) {
+            const i = keptIdx[k];
+            const px = c.left + (i + 0.5) * c.binWidth + c.offsetsX[i];
+            const botY = c.baseYs[i] + c.offsetsY[i] + basePad + padY;
+            if (k === keptIdx.length - 1) {
+              ctx.lineTo(px, botY);
+            } else {
+              const nextI = keptIdx[k + 1];
+              const nx = c.left + (nextI + 0.5) * c.binWidth + c.offsetsX[nextI];
+              const nBotY = c.baseYs[nextI] + c.offsetsY[nextI] + basePad + padY;
+              ctx.quadraticCurveTo(nx, nBotY, (nx + px) * 0.5, (nBotY + botY) * 0.5);
+            }
+          }
+          ctx.closePath();
+          ctx.fillStyle = fillStyle;
+          ctx.fill();
+        };
+
+        // Feathered outer powder halo + soft inner snow fill (zero crisp ice stroke)
+        ctx.globalAlpha = alpha * 0.35;
+        drawRibbon(2.2 * scaleUnit, 'rgba(225, 240, 255, 0.7)');
+        ctx.globalAlpha = alpha * 0.88;
+        drawRibbon(0, 'rgba(242, 248, 255, 0.94)');
+        ctx.globalAlpha = 1;
       }
 
       // 4. Update & render fine powder dust & spindrift wisps
