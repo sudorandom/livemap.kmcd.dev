@@ -1077,11 +1077,22 @@
                     <div class="switch-row">
                       <div class="switch-copy">
                         <span id="lbl-sch-auto" class="switch-title">Auto-publish daily</span>
-                        <span class="switch-desc">Automatically send the recap once per UTC day at the hour below.</span>
+                        <span class="switch-desc">Automatically send this text recap once per UTC day at the Recap Publish Hour (independent of the timelapse schedule).</span>
                       </div>
                       <label class="switch">
                         <input id="sch-auto" type="checkbox" aria-labelledby="lbl-sch-auto" />
                         <span class="switch-track"></span>
+                      </label>
+                    </div>
+
+                    <div class="form-grid cols-hour-webhook">
+                      <label class="field">
+                        <span class="field-label">Recap Publish Hour (UTC)</span>
+                        <input id="sch-hour" type="number" min="0" max="23" value="23" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Optional Webhook URL <em class="field-note">Discord, Slack, or custom</em></span>
+                        <input id="sch-webhook" type="url" placeholder="https://discord.com/api/webhooks/..." />
                       </label>
                     </div>
 
@@ -1097,17 +1108,6 @@
                           <span>Twitch (Announcement)</span>
                         </label>
                       </div>
-                    </div>
-
-                    <div class="form-grid cols-hour-webhook">
-                      <label class="field">
-                        <span class="field-label">Publish Hour (UTC)</span>
-                        <input id="sch-hour" type="number" min="0" max="23" value="23" />
-                      </label>
-                      <label class="field">
-                        <span class="field-label">Optional Webhook URL <em class="field-note">Discord, Slack, or custom</em></span>
-                        <input id="sch-webhook" type="url" placeholder="https://discord.com/api/webhooks/..." />
-                      </label>
                     </div>
                   </div>
 
@@ -1173,7 +1173,7 @@
                   <div class="switch-row">
                     <div class="switch-copy">
                       <span id="lbl-tl-enabled" class="switch-title">Scheduled daily timelapse</span>
-                      <span class="switch-desc">Automatically render a heatmap timelapse MP4 once per UTC day at the hour below.</span>
+                      <span class="switch-desc">Automatically render a heatmap timelapse MP4 once per UTC day at the Timelapse Run Hour (independent of text recaps).</span>
                     </div>
                     <label class="switch">
                       <input id="tl-enabled" type="checkbox" aria-labelledby="lbl-tl-enabled" />
@@ -1182,20 +1182,9 @@
                   </div>
 
                   <div id="tl-sched-controls" class="settings-form">
-                    <div class="switch-row">
-                      <div class="switch-copy">
-                        <span id="lbl-tl-auto-upload" class="switch-title">Auto-upload scheduled video to YouTube</span>
-                        <span class="switch-desc">When off, the daily MP4 is still rendered and saved locally for download.</span>
-                      </div>
-                      <label class="switch">
-                        <input id="tl-auto-upload" type="checkbox" aria-labelledby="lbl-tl-auto-upload" />
-                        <span class="switch-track"></span>
-                      </label>
-                    </div>
-
                     <div class="form-grid cols-4">
                       <label class="field">
-                        <span class="field-label">Run Hour (UTC)</span>
+                        <span class="field-label">Timelapse Run Hour (UTC)</span>
                         <input id="tl-hour" type="number" min="0" max="23" value="0" />
                       </label>
                       <label class="field">
@@ -1218,6 +1207,17 @@
                           <option value="public">Public</option>
                           <option value="private">Private</option>
                         </select>
+                      </label>
+                    </div>
+
+                    <div class="switch-row">
+                      <div class="switch-copy">
+                        <span id="lbl-tl-auto-upload" class="switch-title">Auto-upload scheduled video to YouTube</span>
+                        <span class="switch-desc">When off, the daily MP4 is still rendered and saved locally for download.</span>
+                      </div>
+                      <label class="switch">
+                        <input id="tl-auto-upload" type="checkbox" aria-labelledby="lbl-tl-auto-upload" />
+                        <span class="switch-track"></span>
                       </label>
                     </div>
                   </div>
