@@ -86,7 +86,7 @@ function surfaceTopY(bank: SurfaceBank, px: number): number {
 }
 
 const MAX_SHED_CLUMPS = 420;
-const SURFACE_SELECTOR = '[data-snow-surface], .hud-panel, [role="img"]';
+const SURFACE_SELECTOR = '[data-snow-surface], .hud-panel';
 
 function surfaceKeyForElement(el: Element, idx: number): string {
   const explicit = el.getAttribute('data-snow-surface');
@@ -297,6 +297,28 @@ export function SnowOverlay({
       bins.fill(0);
     };
 
+    const spillSideClump = (bank: SurfaceBank, side: -1 | 1, sizeScale = 1.0) => {
+      if (shedClumps.length >= MAX_SHED_CLUMPS) {
+        shedClumps.shift();
+      }
+      const edgeX =
+        side < 0
+          ? bank.left + Math.max(1, bank.radiusTL * 0.22)
+          : bank.left + bank.width - Math.max(1, bank.radiusTR * 0.22);
+      const edgeY = surfaceTopY(bank, edgeX) + 0.5 * scaleUnit;
+      const { wx } = sampleLocalWind(edgeX, edgeY);
+      shedClumps.push({
+        x: edgeX + side * (1.2 * scaleUnit),
+        y: edgeY,
+        vx: side * (14 + Math.random() * 24) * scaleUnit + wx * 0.32,
+        vy: (12 + Math.random() * 28) * scaleUnit,
+        radius: Math.min(3.8 * scaleUnit, (1.15 + Math.random() * 1.35) * scaleUnit * sizeScale),
+        alpha: 0.78 + Math.random() * 0.2,
+        life: 0,
+        maxLife: 1.0 + Math.random() * 1.1,
+      });
+    };
+
     const scanSurfaces = () => {
       if (hideUi) {
         banks.clear();
@@ -305,9 +327,12 @@ export function SnowOverlay({
       const nodes = document.querySelectorAll(SURFACE_SELECTOR);
       const seen = new Set<string>();
       const binWidth = Math.max(6, Math.round(7 * scaleUnit));
-      const maxDepth = Math.round(10.5 * scaleUnit);
+      const panelMaxDepth = Math.round(10.5 * scaleUnit);
+      const deckMaxDepth = Math.round(18.5 * scaleUnit);
 
       nodes.forEach((el, idx) => {
+        // Skip elements nested inside another snow surface (e.g. charts/cards inside the deck)
+        if (el.parentElement?.closest(SURFACE_SELECTOR)) return;
         const rect = el.getBoundingClientRect();
         // Skip hidden, tiny, or offscreen elements
         if (rect.width < 60 || rect.height < 20) return;
@@ -322,6 +347,7 @@ export function SnowOverlay({
         const isDeck =
           el.getAttribute('data-snow-surface') === 'deck' ||
           (rect.width > width * 0.55 && rect.bottom > height * 0.86);
+        const maxDepth = isDeck ? deckMaxDepth : panelMaxDepth;
         const maxR = Math.min(rect.width * 0.5, rect.height * 0.5);
         const radiusTL = parseCornerRadius(style.borderTopLeftRadius, maxR);
         const radiusTR = parseCornerRadius(style.borderTopRightRadius, maxR);
@@ -379,6 +405,7 @@ export function SnowOverlay({
       const { bins, binWidth, left, maxDepth } = bank;
       const center = Math.floor((hitX - left) / binWidth);
       if (center < 0 || center >= bins.length) return;
+      const effectiveAmount = bank.isDeck ? amount * 1.38 : amount;
       const edgeTaper = (idx: number) => {
         const px = left + (idx + 0.5) * binWidth;
         const fromLeft = px - left;
@@ -394,18 +421,34 @@ export function SnowOverlay({
         const endFactor = edgeDist < 3 ? 0.35 + edgeDist * 0.22 : 1.0;
         return Math.min(cornerFactor, endFactor);
       };
-      // Gaussian splash across 3 neighboring bins for organic rounded snowdrifts
+      // Gaussian splash across 5 neighboring bins for organic rounded snowdrifts
       const weights = [0.22, 0.55, 1.0, 0.55, 0.22];
+      let spilledLeft = false;
+      let spilledRight = false;
       for (let offset = -2; offset <= 2; offset++) {
         const idx = center + offset;
         if (idx < 0 || idx >= bins.length) continue;
         const cap = maxDepth * edgeTaper(idx);
-        bins[idx] = Math.min(cap, bins[idx] + amount * weights[offset + 2]);
+        const nextVal = bins[idx] + effectiveAmount * weights[offset + 2];
+        if (nextVal > cap && cap > 0.6 * scaleUnit) {
+          if (idx <= 2 && !spilledLeft) spilledLeft = true;
+          else if (idx >= bins.length - 3 && !spilledRight) spilledRight = true;
+        }
+        bins[idx] = Math.min(cap, nextVal);
       }
       // Subtle lateral relaxation (snow avalanches gently off steep peaks)
       for (let i = Math.max(1, center - 3); i <= Math.min(bins.length - 2, center + 3); i++) {
         const avg = (bins[i - 1] + bins[i] * 2 + bins[i + 1]) * 0.25;
         bins[i] = bins[i] * 0.72 + avg * 0.28;
+      }
+      // Excess snow near panel edges slides off the sides
+      if (spilledLeft && Math.random() < 0.45) {
+        bins[0] = Math.max(0, bins[0] - 0.3 * scaleUnit);
+        spillSideClump(bank, -1, bank.isDeck ? 1.15 : 0.95);
+      }
+      if (spilledRight && Math.random() < 0.45) {
+        bins[bins.length - 1] = Math.max(0, bins[bins.length - 1] - 0.3 * scaleUnit);
+        spillSideClump(bank, 1, bank.isDeck ? 1.15 : 0.95);
       }
     };
 
@@ -453,12 +496,13 @@ export function SnowOverlay({
         }
       }
 
-      // Strong localized gusts sweeping across snow-covered panels lift light spindrift wisps
-      if (!hideUi && gusts.length > 0 && shedClumps.length < MAX_SHED_CLUMPS - 8) {
+      // Wind sweeping across snow-covered panels lifts spindrift wisps and spills snow off edges
+      if (!hideUi && shedClumps.length < MAX_SHED_CLUMPS - 8) {
         for (const bank of banks.values()) {
           const midX = bank.left + bank.width * 0.5;
           const { wx } = sampleLocalWind(midX, bank.top);
-          if (Math.abs(wx) > 78 * scaleUnit && Math.random() < dt * 8) {
+          const absWx = Math.abs(wx);
+          if (gusts.length > 0 && absWx > 78 * scaleUnit && Math.random() < dt * 8) {
             const binIdx = Math.floor(Math.random() * bank.bins.length);
             const h = bank.bins[binIdx];
             if (h > 2.2 * scaleUnit) {
@@ -474,6 +518,18 @@ export function SnowOverlay({
                 life: 0,
                 maxLife: 0.7 + Math.random() * 0.7,
               });
+            }
+          }
+          // Gentle wind-driven spill off the downwind edge of panels
+          if (absWx > 24 * scaleUnit && Math.random() < dt * (0.9 + Math.min(3.5, absWx / (35 * scaleUnit)))) {
+            const side: -1 | 1 = wx >= 0 ? 1 : -1;
+            const edgeIdx =
+              side < 0
+                ? Math.min(2, bank.bins.length - 1)
+                : Math.max(0, bank.bins.length - 3);
+            if (bank.bins[edgeIdx] > 1.4 * scaleUnit) {
+              bank.bins[edgeIdx] = Math.max(0, bank.bins[edgeIdx] - 0.3 * scaleUnit);
+              spillSideClump(bank, side, bank.isDeck ? 1.1 : 0.9);
             }
           }
         }
