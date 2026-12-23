@@ -930,9 +930,12 @@ impl StreamerState {
         if req.kind != "fake" {
             let fifo = std::env::temp_dir().join(format!("livemap-streamer-aud-{}.pcm", req.id));
             if ensure_fifo(&fifo) {
-                audio_fifo_probe = open_fifo_probe(&fifo);
+                // Expand audio FIFO from 64 KB (~0.34s) to 256 KB (~1.33s at 48kHz stereo s16le)
+                // so brief muxer/network stalls match video_fifo's jitter headroom without lagging.
+                audio_fifo_probe = expand_fifo_buffer(&fifo, 262_144);
                 let audio_tx = self.audio_tx.clone();
                 let fifo_for_writer = fifo.clone();
+                let out_name_aud = req.name.clone();
                 let writer_handle = tokio::spawn(async move {
                     // Open write end in a loop; blocks until FFmpeg opens read end
                     loop {
@@ -950,7 +953,21 @@ impl StreamerState {
                                                 break;
                                             }
                                         }
-                                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                            // Raw s16le PCM has no timestamps; dropping frames
+                                            // permanently shifts FFmpeg's audio PTS behind
+                                            // wf-recorder's monotonic FLV timestamps, pinning
+                                            // video_fifo at 100%. Pad silence to stay wall-clock
+                                            // aligned so video_fifo can drain back to 0%.
+                                            let pad_frames = (skipped as usize).min(250);
+                                            log::warn!(
+                                                "[streamer] audio FIFO for '{out_name_aud}' lagged by {skipped} frame(s); padding {pad_frames} silent frame(s) to preserve A/V sync"
+                                            );
+                                            let pad = vec![0u8; pad_frames * 3840];
+                                            if file.write_all(&pad).await.is_err() {
+                                                break;
+                                            }
+                                        }
                                         Err(broadcast::error::RecvError::Closed) => return,
                                     }
                                 }
@@ -1125,20 +1142,9 @@ impl StreamerState {
 
             // Lightweight FFmpeg muxer: copies the already-encoded VA-API H.264 FLV stream verbatim
             // (`-c:v copy`) while muxing our continuous PCM audio mixer FIFO to RTMP.
-            // Avoid `-flush_packets 1` and `-fflags +genpts` on RTMPS so GnuTLS can coalesce writes
-            // and wf-recorder's monotonic 33ms FLV timestamps are preserved untouched.
-            args.extend([
-                "-analyzeduration".into(),
-                "300000".into(),
-                "-probesize".into(),
-                "800000".into(),
-                "-thread_queue_size".into(),
-                "2048".into(),
-                "-f".into(),
-                "flv".into(),
-                "-i".into(),
-                vfifo.to_string_lossy().to_string(),
-            ]);
+            // Open the low-probe audio FIFO as Input 0 BEFORE the video FIFO (Input 1) so FFmpeg
+            // does not buffer ~300-800ms of wf-recorder video ahead of the raw PCM audio clock
+            // during startup probing.
             if let Some(ref fifo) = audio_fifo_path {
                 args.extend([
                     "-analyzeduration".into(),
@@ -1165,10 +1171,20 @@ impl StreamerState {
                 ]);
             }
             args.extend([
+                "-analyzeduration".into(),
+                "300000".into(),
+                "-probesize".into(),
+                "800000".into(),
+                "-thread_queue_size".into(),
+                "2048".into(),
+                "-f".into(),
+                "flv".into(),
+                "-i".into(),
+                vfifo.to_string_lossy().to_string(),
                 "-map".into(),
-                "0:v:0".into(),
+                "1:v:0".into(),
                 "-map".into(),
-                "1:a:0".into(),
+                "0:a:0".into(),
                 "-c:v".into(),
                 "copy".into(),
                 "-c:a".into(),
@@ -2026,7 +2042,7 @@ fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> AudioHubHandles {
             tokio::time::sleep_until(next_deadline).await;
             next_deadline += frame_dur;
             let now = tokio::time::Instant::now();
-            if now > next_deadline + std::time::Duration::from_millis(100) {
+            if now > next_deadline + std::time::Duration::from_secs(2) {
                 next_deadline = now;
             }
             if tx_hub.receiver_count() == 0 {

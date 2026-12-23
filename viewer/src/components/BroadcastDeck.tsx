@@ -1629,7 +1629,7 @@ export function BroadcastDeck({
                   <BackboneDiagram />
 
                   <div className="border-l hud-divider pl-[1rem] h-full flex flex-col justify-between py-[0.08rem] min-w-0 font-mono-num">
-                    <div className="grid grid-cols-2 gap-x-[0.8rem] gap-y-[0.28rem]">
+                    <div className="grid grid-cols-2 gap-x-[0.8rem] gap-y-[0.28rem] pb-[0.24rem]">
                       <div className="min-w-0">
                         <div className="text-deck-label uppercase tracking-[0.05em] text-[#8ea8c4]">Subsea Cables</div>
                         <div className="text-deck-emphasis font-bold text-[#6ce0ff] leading-tight">
@@ -1648,7 +1648,7 @@ export function BroadcastDeck({
                     </div>
 
                     {upstreamTransits.length > 0 && (
-                      <div className="pt-[0.24rem] border-t hud-divider flex items-baseline justify-between gap-[0.4rem] text-deck-detail">
+                      <div className="flex-1 border-t hud-divider flex items-center justify-between gap-[0.4rem] text-deck-detail">
                         <span className="text-[#8ea8c4] text-deck-label uppercase shrink-0">Top Transit</span>
                         <span className="text-[#eef5fd] font-semibold truncate">
                           {upstreamTransits[0].asName || `AS${upstreamTransits[0].asn}`}
@@ -1659,7 +1659,7 @@ export function BroadcastDeck({
                       </div>
                     )}
 
-                    <div className="pt-[0.22rem] border-t hud-divider flex items-baseline justify-between gap-[0.45rem] text-deck-label text-[#9eb6cf]">
+                    <div className="pt-[0.22rem] border-t hud-divider flex items-center justify-between gap-[0.45rem] text-deck-label text-[#9eb6cf]">
                       {maxPrependedPath ? (
                         <span className="truncate">
                           Max prepend: <strong className="text-[#ffda85]">{maxPrependedPath.prependCount}x</strong> ({maxPrependedPath.pathLength} hops)
