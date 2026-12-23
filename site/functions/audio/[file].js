@@ -48,17 +48,19 @@ function buildAudioHeaders(object, filename, isDownload) {
   return headers;
 }
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+
 async function handleAudioRequest(context, isHead) {
   const filename = resolveFilename(context.params);
   if (!filename) {
-    return new Response('Track not found', { status: 404 });
+    return new Response('Track not found', { status: 404, headers: NO_STORE_HEADERS });
   }
 
   const bucket = context.env?.SOUNDTRACKS;
   if (!bucket) {
     return new Response('Soundtracks R2 bucket binding (SOUNDTRACKS) is not configured.', {
       status: 503,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
     });
   }
 
@@ -68,7 +70,7 @@ async function handleAudioRequest(context, isHead) {
   if (isHead) {
     const headObj = await bucket.head(filename);
     if (!headObj) {
-      return new Response(null, { status: 404 });
+      return new Response(null, { status: 404, headers: NO_STORE_HEADERS });
     }
     const headers = buildAudioHeaders(headObj, filename, isDownload);
     headers.set('Content-Length', String(headObj.size));
@@ -79,13 +81,13 @@ async function handleAudioRequest(context, isHead) {
   if (rangeHeader) {
     const headObj = await bucket.head(filename);
     if (!headObj) {
-      return new Response('Track not found', { status: 404 });
+      return new Response('Track not found', { status: 404, headers: NO_STORE_HEADERS });
     }
     const parsed = parseSingleByteRange(rangeHeader, headObj.size);
     if (parsed?.invalid) {
       return new Response('Requested range not satisfiable', {
         status: 416,
-        headers: { 'Content-Range': `bytes */${headObj.size}` },
+        headers: { 'Content-Range': `bytes */${headObj.size}`, 'Cache-Control': 'no-store' },
       });
     }
     if (parsed) {
@@ -93,7 +95,7 @@ async function handleAudioRequest(context, isHead) {
         range: { offset: parsed.offset, length: parsed.length },
       });
       if (!rangedObj) {
-        return new Response('Track not found', { status: 404 });
+        return new Response('Track not found', { status: 404, headers: NO_STORE_HEADERS });
       }
       const headers = buildAudioHeaders(rangedObj, filename, isDownload);
       headers.set('Content-Range', `bytes ${parsed.start}-${parsed.end}/${headObj.size}`);
@@ -104,7 +106,7 @@ async function handleAudioRequest(context, isHead) {
 
   const object = await bucket.get(filename);
   if (!object) {
-    return new Response('Track not found', { status: 404 });
+    return new Response('Track not found', { status: 404, headers: NO_STORE_HEADERS });
   }
 
   const headers = buildAudioHeaders(object, filename, isDownload);
