@@ -33,6 +33,20 @@ interface ShedClump {
   maxLife: number;
 }
 
+interface WindGust {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radiusX: number;
+  radiusY: number;
+  strengthX: number;
+  strengthY: number;
+  swirl: number;
+  life: number;
+  maxLife: number;
+}
+
 interface SurfaceBank {
   key: string;
   el: Element;
@@ -132,15 +146,72 @@ export function SnowOverlay({
     }
 
     const shedClumps: ShedClump[] = [];
+    const gusts: WindGust[] = [];
     const banks = new Map<string, SurfaceBank>();
 
-    // Smooth wind state: prevailing breeze + organic gusts
+    // Spatially-varying wind field + localized traveling gust cells
     let simTime = Math.random() * 100;
-    let currentWindX = 18 * scaleUnit;
-    let gustTarget = 0;
-    let gustTimer = 4 + Math.random() * 6;
+    let nextGustIn = 1.2 + Math.random() * 2.5;
     let lastKnockSignal = knockDeckSignalRef.current;
     let lastSurfaceScanMs = 0;
+
+    const spawnGust = (): WindGust => {
+      const dir = Math.random() < 0.68 ? 1 : -1;
+      const radiusX = (180 + Math.random() * 240) * scaleUnit;
+      const radiusY = (110 + Math.random() * 170) * scaleUnit;
+      const startX =
+        Math.random() < 0.55
+          ? dir > 0
+            ? -radiusX * 0.4
+            : width + radiusX * 0.4
+          : Math.random() * width;
+      return {
+        x: startX,
+        y: (0.08 + Math.random() * 0.84) * height,
+        vx: dir * (135 + Math.random() * 165) * scaleUnit,
+        vy: (Math.random() - 0.5) * 42 * scaleUnit,
+        radiusX,
+        radiusY,
+        strengthX: dir * (110 + Math.random() * 145) * scaleUnit,
+        strengthY: (Math.random() - 0.6) * 48 * scaleUnit, // Slight updraft bias in gusts
+        swirl: (Math.random() - 0.5) * 70 * scaleUnit,
+        life: 0,
+        maxLife: 3.8 + Math.random() * 4.4,
+      };
+    };
+
+    const sampleLocalWind = (px: number, py: number): { wx: number; wy: number } => {
+      // Normalized spatial coordinates so wind eddies vary smoothly across the frame
+      const nx = px / Math.max(1, width);
+      const ny = py / Math.max(1, height);
+
+      // Layered non-uniform ambient eddies (no single uniform direction across the whole screen)
+      let wx =
+        (Math.sin(nx * 3.7 + simTime * 0.27) * 24 +
+          Math.cos(ny * 4.9 - simTime * 0.34 + nx * 1.8) * 18 +
+          Math.sin((nx - ny) * 6.2 + simTime * 0.51) * 11 +
+          8) *
+        scaleUnit;
+      let wy =
+        (Math.cos(nx * 4.4 - simTime * 0.29) * 9 +
+          Math.sin(ny * 3.8 + simTime * 0.41) * 7) *
+        scaleUnit;
+
+      // Add localized traveling gust pockets with elliptical Gaussian falloff + eddy swirl
+      for (let i = 0; i < gusts.length; i++) {
+        const g = gusts[i];
+        const dx = (px - g.x) / g.radiusX;
+        const dy = (py - g.y) / g.radiusY;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= 3.2) continue;
+        const env = Math.sin(Math.PI * (g.life / g.maxLife));
+        const falloff = Math.exp(-distSq * 1.15) * env;
+        wx += (g.strengthX - dy * g.swirl) * falloff;
+        wy += (g.strengthY + dx * g.swirl * 0.55) * falloff;
+      }
+
+      return { wx, wy };
+    };
 
     const shedBankSnow = (bank: SurfaceBank, strength = 1.0) => {
       const { bins, binWidth, left, top } = bank;
@@ -155,10 +226,11 @@ export function SnowOverlay({
           }
           const px = left + (i + 0.5) * binWidth + (Math.random() - 0.5) * binWidth;
           const py = top - Math.random() * h;
+          const { wx } = sampleLocalWind(px, py);
           shedClumps.push({
             x: px,
             y: py,
-            vx: currentWindX * (0.45 + Math.random() * 0.55) + (Math.random() - 0.5) * 95 * scaleUnit * strength,
+            vx: wx * (0.45 + Math.random() * 0.55) + (Math.random() - 0.5) * 95 * scaleUnit * strength,
             vy: (-38 - Math.random() * 92) * scaleUnit * strength,
             radius: Math.min(4.8 * scaleUnit, (1.4 + h * 0.28 + Math.random() * 1.4) * scaleUnit),
             alpha: 0.85 + Math.random() * 0.15,
@@ -287,18 +359,46 @@ export function SnowOverlay({
         }
       }
 
-      // Evolve wind field: layered low-frequency breeze + occasional gust swells
-      gustTimer -= dt;
-      if (gustTimer <= 0) {
-        gustTimer = 5 + Math.random() * 9;
-        gustTarget = (Math.random() < 0.7 ? 1 : -0.6) * (25 + Math.random() * 55) * scaleUnit;
-      } else if (gustTimer < 2.2) {
-        gustTarget *= 0.96;
+      // Advance localized traveling gust cells
+      nextGustIn -= dt;
+      if (nextGustIn <= 0 && gusts.length < 3) {
+        gusts.push(spawnGust());
+        nextGustIn = 2.4 + Math.random() * 3.8;
       }
-      const baseBreeze =
-        (Math.sin(simTime * 0.17) * 26 + Math.sin(simTime * 0.43 + 1.4) * 14 + 14) * scaleUnit;
-      const targetWindX = baseBreeze + gustTarget;
-      currentWindX += (targetWindX - currentWindX) * Math.min(1, dt * 1.15);
+      for (let i = gusts.length - 1; i >= 0; i--) {
+        const g = gusts[i];
+        g.life += dt;
+        g.x += g.vx * dt;
+        g.y += g.vy * dt;
+        if (g.life >= g.maxLife) {
+          gusts.splice(i, 1);
+        }
+      }
+
+      // Strong localized gusts sweeping across snow-covered panels lift light spindrift wisps
+      if (!hideUi && gusts.length > 0 && shedClumps.length < MAX_SHED_CLUMPS - 8) {
+        for (const bank of banks.values()) {
+          const midX = bank.left + bank.width * 0.5;
+          const { wx } = sampleLocalWind(midX, bank.top);
+          if (Math.abs(wx) > 78 * scaleUnit && Math.random() < dt * 8) {
+            const binIdx = Math.floor(Math.random() * bank.bins.length);
+            const h = bank.bins[binIdx];
+            if (h > 2.2 * scaleUnit) {
+              bank.bins[binIdx] = Math.max(0, h - 0.35 * scaleUnit);
+              shedClumps.push({
+                x: bank.left + (binIdx + 0.5) * bank.binWidth,
+                y: bank.top - h,
+                vx: wx * (0.7 + Math.random() * 0.45),
+                vy: (-18 - Math.random() * 34) * scaleUnit,
+                radius: (1.0 + Math.random() * 1.4) * scaleUnit,
+                alpha: 0.65 + Math.random() * 0.25,
+                life: 0,
+                maxLife: 0.7 + Math.random() * 0.7,
+              });
+            }
+          }
+        }
+      }
 
       ctx.clearRect(0, 0, width, height);
 
@@ -307,13 +407,18 @@ export function SnowOverlay({
         const f = flakes[i];
         const prevY = f.y;
         const flutter = Math.sin(simTime * f.flutterFreq + f.flutterPhase) * f.flutterAmp;
-        const localWind = currentWindX * (0.45 + f.depth * 0.75) + flutter;
-        // Horizontal drag toward local wind vector
-        const drag = 1.6 + (1 - f.depth) * 1.4;
-        f.vx += (localWind - f.vx) * Math.min(1, dt * drag);
-        // Gentle vertical updraft/downdraft modulation during gusts
-        const targetVy = f.baseVy + Math.cos(simTime * f.flutterFreq * 0.7 + f.flutterPhase) * 6 * scaleUnit;
-        f.vy += (targetVy - f.vy) * Math.min(1, dt * 2.5);
+        const { wx, wy } = sampleLocalWind(f.x, f.y);
+        const depthScale = 0.42 + f.depth * 0.78;
+        const localWindX = wx * depthScale + flutter;
+        // Horizontal drag toward local spatially-varying wind vector
+        const drag = 1.65 + (1 - f.depth) * 1.5;
+        f.vx += (localWindX - f.vx) * Math.min(1, dt * drag);
+        // Vertical terminal velocity modulated by local updrafts/eddies + flutter
+        const targetVy =
+          f.baseVy +
+          wy * depthScale +
+          Math.cos(simTime * f.flutterFreq * 0.7 + f.flutterPhase) * 6 * scaleUnit;
+        f.vy += (targetVy - f.vy) * Math.min(1, dt * 2.4);
 
         f.x += f.vx * dt;
         f.y += f.vy * dt;
@@ -430,7 +535,8 @@ export function SnowOverlay({
           shedClumps.splice(i, 1);
           continue;
         }
-        c.vx += (currentWindX * 0.85 - c.vx) * Math.min(1, dt * 1.4);
+        const { wx } = sampleLocalWind(c.x, c.y);
+        c.vx += (wx * 0.85 - c.vx) * Math.min(1, dt * 1.5);
         c.vy += 380 * scaleUnit * dt; // Gravity pulls knocked-off snow down
         c.x += c.vx * dt;
         c.y += c.vy * dt;
