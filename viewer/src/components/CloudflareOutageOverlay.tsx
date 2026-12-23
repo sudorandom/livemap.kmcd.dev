@@ -1067,6 +1067,7 @@ export function CloudflareOutageOverlay({
             return (
               <div
                 key={`outskirt-card-${m.id}`}
+                data-snow-surface={`alert:${m.id}`}
                 className={`absolute rounded-[0.54rem] border bg-[#050b16]/94 px-[0.92rem] py-[0.66rem] backdrop-blur-md transition-[left,width] duration-300 ease-out ${cardLifecycleClass(phase)}`}
                 style={{
                   top: `${cardCenterY}%`,

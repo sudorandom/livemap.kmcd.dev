@@ -64,6 +64,32 @@ body,
   border-color: rgba(120, 168, 218, 0.14);
 }
 
+/* Seasonal Snow & Christmas Themes */
+.theme-snow .hud-panel {
+  border-color: rgba(196, 226, 255, 0.30);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(226, 243, 255, 0.24),
+    0 0 18px rgba(140, 200, 255, 0.08);
+}
+
+.theme-christmas [data-snow-surface="deck"]::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(220, 56, 72, 0.55) 0%,
+    rgba(46, 184, 114, 0.55) 25%,
+    rgba(255, 212, 112, 0.6) 50%,
+    rgba(220, 56, 72, 0.55) 75%,
+    rgba(46, 184, 114, 0.55) 100%
+  );
+  opacity: 0.72;
+}
+
 @keyframes live-dot-pulse {
   0%,
   100% {

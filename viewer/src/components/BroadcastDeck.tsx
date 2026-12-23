@@ -1017,7 +1017,10 @@ export function BroadcastDeck({
   const stageAnimClass = contentFading ? 'deck-slide-exit' : 'deck-slide-enter';
 
   return (
-    <section className="hud-panel relative rounded-[0.55rem] h-[8.45rem] w-full overflow-hidden">
+    <section
+      data-snow-surface="deck"
+      className="hud-panel relative rounded-[0.55rem] h-[8.45rem] w-full overflow-hidden"
+    >
       {/* Subtle thematic top-edge sweep on panel transitions */}
       <div
         key={`accent-${displayedSlide}-${slideEpoch}`}

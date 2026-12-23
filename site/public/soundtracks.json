@@ -1,7 +1,7 @@
 {
   "album": "BGP Live Stream Sessions",
   "artist": "livemap.kmcd.dev",
-  "count": 21,
+  "count": 24,
   "tracks": [
     {
       "slug": "Midnight_Compiler_Loop",
@@ -146,6 +146,42 @@
       "durationSec": 197,
       "sizeLabel": "4.5 MB",
       "source": "Fireside_Routing_Table.csd"
+    },
+    {
+      "slug": "Midnight_Sleigh_Packets",
+      "title": "Midnight Sleigh Packets",
+      "genre": "Holiday Chill Beats",
+      "style": "chill_beats",
+      "styleLabel": "Chill Beats",
+      "badgeClass": "is-chill",
+      "bpm": 86,
+      "durationSec": 193,
+      "sizeLabel": "4.4 MB",
+      "source": "Midnight_Sleigh_Packets.csd"
+    },
+    {
+      "slug": "Snowfall_over_Ashburn",
+      "title": "Snowfall over Ashburn",
+      "genre": "Cozy Winter Lo-Fi",
+      "style": "lofi_girl",
+      "styleLabel": "Lo-Fi Study",
+      "badgeClass": "is-lofi",
+      "bpm": 78,
+      "durationSec": 212,
+      "sizeLabel": "4.9 MB",
+      "source": "Snowfall_over_Ashburn.csd"
+    },
+    {
+      "slug": "Solstice_Cable_Landing",
+      "title": "Solstice Cable Landing",
+      "genre": "Winter Nocturne Lo-Fi",
+      "style": "lofi_boy",
+      "styleLabel": "Nocturnal Lo-Fi",
+      "badgeClass": "is-lofi",
+      "bpm": 74,
+      "durationSec": 224,
+      "sizeLabel": "5.1 MB",
+      "source": "Solstice_Cable_Landing.csd"
     },
     {
       "slug": "Packet_Loss_at_3AM",

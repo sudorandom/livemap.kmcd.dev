@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
+import { SnowOverlay } from './components/SnowOverlay';
 import { activeAlertCountries, CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { CoordinatorOverlays } from './components/CoordinatorOverlays';
 import { FlappingMarkers } from './components/FlappingMarkers';
@@ -14,6 +15,14 @@ import { VerticalBroadcastLayout } from './components/VerticalBroadcastLayout';
 import { VolatilityLabelsOverlay } from './components/VolatilityLabelsOverlay';
 import { MicrostateDotsOverlay } from './components/MicrostateDotsOverlay';
 import { buildChoroplethPalette, type MapLens } from './engine/choropleth';
+import {
+  nextThemeSelection,
+  readThemeSelectionFromUrl,
+  resolveActiveTheme,
+  THEME_META,
+  type ThemeId,
+  type ThemeSelection,
+} from './engine/themes';
 import { PulseSmoothingBuffer } from './engine/pulseBuffer';
 import {
   CoordinatorClient,
@@ -229,6 +238,24 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
   const [panelAdvanceSignal, setPanelAdvanceSignal] = useState(0);
   const [panelResumeSignal, setPanelResumeSignal] = useState(0);
   const [activeSlide, setActiveSlide] = useState<SlideId>('states');
+  const [themeSelection, setThemeSelection] = useState<ThemeSelection>(() =>
+    readThemeSelectionFromUrl(),
+  );
+  const [activeTheme, setActiveTheme] = useState<ThemeId>(() =>
+    resolveActiveTheme(readThemeSelectionFromUrl(), new Date()),
+  );
+
+  // Keep active theme synced with selection and re-evaluate calendar schedule every minute.
+  useEffect(() => {
+    setActiveTheme(resolveActiveTheme(themeSelection, new Date()));
+    if (themeSelection !== 'auto') return;
+    const id = window.setInterval(() => {
+      setActiveTheme(resolveActiveTheme('auto', new Date()));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [themeSelection]);
+
+  const themeMeta = THEME_META[activeTheme];
   const [lensOverride, setLensOverride] = useState<MapLens | 'auto'>(
     initialConfig.initialLensOverride,
   );
@@ -542,6 +569,17 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           showToast(`MAP LENS: ${next.toUpperCase()}`);
           return next;
         });
+      } else if (key === 't') {
+        setThemeSelection((prev) => {
+          const next = nextThemeSelection(prev);
+          const resolved = resolveActiveTheme(next, new Date());
+          showToast(
+            next === 'auto'
+              ? `THEME: AUTO (${THEME_META[resolved].label})`
+              : `THEME: ${THEME_META[resolved].label}`,
+          );
+          return next;
+        });
       } else if (key === 's') {
         const enabled = rendererRef.current?.toggleSolar();
         if (enabled !== undefined) showToast(enabled ? 'SOLAR TERMINATOR: ON' : 'SOLAR TERMINATOR: OFF');
@@ -711,7 +749,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
       <div
         className={`relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none${
           initialConfig.hudBlur ? ' hud-blur' : ''
-        }`}
+        }${themeMeta.className ? ` ${themeMeta.className}` : ''}`}
       >
         <VerticalBroadcastLayout
           telemetry={telemetry}
@@ -729,6 +767,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           showTrackOverlay={false}
           cleanMode={false}
         />
+        <SnowOverlay active={themeMeta.hasSnow} activeSlide={activeSlide} />
       </div>
     );
   }
@@ -737,7 +776,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     <div
       className={`relative w-screen h-screen overflow-hidden bg-[#03060c] pointer-events-none${
         initialConfig.hudBlur ? ' hud-blur' : ''
-      }`}
+      }${themeMeta.className ? ` ${themeMeta.className}` : ''}`}
     >
       {mapStage}
 
@@ -796,6 +835,12 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           )}
         </div>
       )}
+
+      <SnowOverlay
+        active={themeMeta.hasSnow}
+        activeSlide={activeSlide}
+        hideUi={effectiveHideUi}
+      />
     </div>
   );
 }

@@ -12,6 +12,7 @@ export const ALLOWED_TRACKS = new Set([
   'Fireside_Routing_Table.mp3',
   'Kernel_Panic_Sequence.mp3',
   'Midnight_Compiler_Loop.mp3',
+  'Midnight_Sleigh_Packets.mp3',
   'Neon_Overpass.mp3',
   'Orbital_Telemetry_Lock.mp3',
   'Packet_Loss_at_3AM.mp3',
@@ -20,6 +21,8 @@ export const ALLOWED_TRACKS = new Set([
   'Rootkit_Handshake.mp3',
   'Route_Hijack_Protocol.mp3',
   'Silent_Exfiltration.mp3',
+  'Snowfall_over_Ashburn.mp3',
+  'Solstice_Cable_Landing.mp3',
   'Submarine_Fiber_Pulse.mp3',
   'Zero_Day_Intrusion.mp3',
 ]);
