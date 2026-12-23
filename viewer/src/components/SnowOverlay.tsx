@@ -102,23 +102,52 @@ export function SnowOverlay({
 
     let width = window.innerWidth;
     let height = window.innerHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let backingScale = 1;
     let scaleUnit = Math.max(0.75, Math.min(2.2, width / 1920));
 
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Cap backing buffer to <=1920px wide (CSS scales to 4K smoothly for soft snow)
+      // to cut GPU pixel fill & VRAM by 4x on 4K broadcast captures.
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      backingScale = Math.min(dpr, 1920 / Math.max(1, width));
       scaleUnit = Math.max(0.75, Math.min(2.2, width / 1920));
-      canvas.width = Math.max(1, Math.round(width * dpr));
-      canvas.height = Math.max(1, Math.round(height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      canvas.width = Math.max(1, Math.round(width * backingScale));
+      canvas.height = Math.max(1, Math.round(height * backingScale));
+      ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
     };
     resize();
     window.addEventListener('resize', resize);
 
+    // Pre-render offscreen snowflake sprites once to avoid per-frame radial gradients & paths.
+    const makeSprite = (size: number, soft: boolean): HTMLCanvasElement => {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      if (g) {
+        const half = size / 2;
+        const grad = g.createRadialGradient(half, half, 0, half, half, half);
+        if (soft) {
+          grad.addColorStop(0, 'rgba(248, 252, 255, 1)');
+          grad.addColorStop(0.5, 'rgba(220, 240, 255, 0.58)');
+          grad.addColorStop(1, 'rgba(200, 230, 255, 0)');
+        } else {
+          grad.addColorStop(0, 'rgba(244, 250, 255, 1)');
+          grad.addColorStop(0.72, 'rgba(234, 245, 255, 0.85)');
+          grad.addColorStop(1, 'rgba(220, 238, 255, 0)');
+        }
+        g.fillStyle = grad;
+        g.fillRect(0, 0, size, size);
+      }
+      return c;
+    };
+    const crispSprite = makeSprite(16, false);
+    const bokehSprite = makeSprite(32, true);
+
     // Build multi-depth snowflake pool
-    const flakeCount = Math.round(240 + Math.min(120, (width * height) / 28000));
+    const flakeCount = Math.round(180 + Math.min(70, (width * height) / 48000));
     const flakes: Snowflake[] = [];
     const spawnFlake = (randomY: boolean): Snowflake => {
       const r = Math.random();
@@ -454,24 +483,18 @@ export function SnowOverlay({
 
         const twinkle = 0.85 + 0.15 * Math.sin(simTime * 2.4 + f.twinklePhase);
         const alpha = f.alpha * twinkle;
-
-        if (f.radius > 2.3 * scaleUnit) {
-          // Soft bokeh glow for near snowflakes
-          const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.radius * 1.55);
-          grad.addColorStop(0, `rgba(246, 251, 255, ${alpha.toFixed(3)})`);
-          grad.addColorStop(0.55, `rgba(218, 238, 255, ${(alpha * 0.55).toFixed(3)})`);
-          grad.addColorStop(1, 'rgba(200, 230, 255, 0)');
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(f.x, f.y, f.radius * 1.55, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.fillStyle = `rgba(238, 247, 255, ${alpha.toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        const isBokeh = f.radius > 2.3 * scaleUnit;
+        const drawR = isBokeh ? f.radius * 1.55 : f.radius * 1.2;
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(
+          isBokeh ? bokehSprite : crispSprite,
+          f.x - drawR,
+          f.y - drawR,
+          drawR * 2,
+          drawR * 2,
+        );
       }
+      ctx.globalAlpha = 1;
 
       // 2. Render accumulated snow banks along the top edge of UI panels
       if (!hideUi) {
@@ -486,7 +509,6 @@ export function SnowOverlay({
           }
           if (!hasSnow) continue;
 
-          ctx.save();
           // Smooth snowdrift path hugging the top border of the panel
           ctx.beginPath();
           const startX = left + 2;
@@ -514,16 +536,12 @@ export function SnowOverlay({
           grad.addColorStop(0.7, 'rgba(228, 241, 255, 0.92)');
           grad.addColorStop(1, 'rgba(176, 210, 242, 0.68)');
           ctx.fillStyle = grad;
-          ctx.shadowColor = 'rgba(150, 208, 255, 0.35)';
-          ctx.shadowBlur = 4 * scaleUnit;
           ctx.fill();
 
           // Subtle crisp highlight along the ridge crest
-          ctx.shadowBlur = 0;
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
           ctx.lineWidth = Math.max(0.8, 0.9 * scaleUnit);
           ctx.stroke();
-          ctx.restore();
         }
       }
 
@@ -542,11 +560,11 @@ export function SnowOverlay({
         c.y += c.vy * dt;
 
         const fade = Math.max(0, 1 - c.life / c.maxLife);
-        ctx.fillStyle = `rgba(244, 250, 255, ${(c.alpha * fade).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(c.x, c.y, c.radius * (0.65 + 0.35 * fade), 0, Math.PI * 2);
-        ctx.fill();
+        const r = c.radius * (0.75 + 0.35 * fade);
+        ctx.globalAlpha = c.alpha * fade;
+        ctx.drawImage(crispSprite, c.x - r, c.y - r, r * 2, r * 2);
       }
+      ctx.globalAlpha = 1;
 
       rafId = window.requestAnimationFrame(frame);
     };
