@@ -152,6 +152,15 @@ interface TelemetryProvider {
  * If the coordinator is offline or unreachable, the map viewer continues working
  * completely normally and silently retries with exponential backoff.
  */
+function detectViewerBuildId(): string {
+  if (typeof document === 'undefined') return '';
+  const el = document.querySelector('script[src*="assets/index-"]');
+  const src = el?.getAttribute('src') ?? '';
+  const idx = src.indexOf('assets/');
+  if (idx === -1) return '';
+  return src.slice(idx + 'assets/'.length).split('?')[0] ?? '';
+}
+
 export class CoordinatorClient {
   private readonly endpoint: string;
   private readonly sessionId: string;
@@ -290,11 +299,15 @@ export class CoordinatorClient {
       const queue = this.createRequestQueue();
       this.closeRequestStream = queue.close;
 
-      // First message identifies this viewer session and mode over the bidi WebSocket.
+      // First message identifies this viewer session, mode, and bundle build ID over the bidi WebSocket.
       queue.push({
         payload: {
           case: 'hello',
-          value: { sessionId: this.sessionId, mode: this.mode },
+          value: {
+            sessionId: this.sessionId,
+            mode: this.mode,
+            buildId: detectViewerBuildId(),
+          },
         },
       });
 

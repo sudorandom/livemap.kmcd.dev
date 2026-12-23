@@ -2051,6 +2051,9 @@ function renderStatus(st) {
         : `Detached · ${br.capture_mode === 'Fake' ? 'Fake' : (br.capture_engine || 'auto')}`
       : `Engine: ${br.capture_mode === 'Fake' ? 'Fake' : (br.capture_engine || 'auto')}`;
   }
+  if ($('btn-reload-viewer-outdated')) {
+    $('btn-reload-viewer-outdated').hidden = !br.viewer_outdated;
+  }
   if ($('btn-restart-streamer')) {
     $('btn-restart-streamer').hidden = !(br.streamer_connected && br.streamer_outdated);
   }

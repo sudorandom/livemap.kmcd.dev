@@ -358,6 +358,7 @@ function mapViewerSession(s: ViewerSessionInfo) {
     ready: s.ready,
     lagging: s.lagging,
     lag_reason: s.lagReason,
+    build_id: s.buildId,
   };
 }
 
@@ -385,6 +386,8 @@ function mapBrowser(b?: BrowserSessionStatus) {
     streamer_connected: !!b?.streamerConnected,
     streamer_pid: b?.streamerPid ?? null,
     streamer_outdated: !!b?.streamerOutdated,
+    viewer_build_id: b?.viewerBuildId ?? '',
+    viewer_outdated: !!b?.viewerOutdated,
   };
 }
 

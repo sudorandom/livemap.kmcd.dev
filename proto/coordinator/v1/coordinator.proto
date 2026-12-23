@@ -250,6 +250,7 @@ message ViewerSessionInfo {
     bool ready = 10;
     bool lagging = 11;
     string lag_reason = 12;
+    string build_id = 13;
 }
 
 message BrowserSessionStatus {
@@ -275,6 +276,8 @@ message BrowserSessionStatus {
     bool streamer_connected = 20;
     optional uint32 streamer_pid = 21;
     bool streamer_outdated = 22;
+    string viewer_build_id = 23;
+    bool viewer_outdated = 24;
 }
 
 message PreviewMeta {
@@ -489,6 +492,7 @@ message ViewCommand {
 message ViewerHello {
     string session_id = 1;
     string mode = 2; // "primary" | "standby" | "clean" | "vertical"
+    string build_id = 3;
 }
 
 message ViewerCommand {

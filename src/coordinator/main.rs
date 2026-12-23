@@ -667,9 +667,11 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
         let hello = req.to_owned_message();
         let is_preview = pipeline::is_preview_session(&hello.session_id, &hello.mode);
         if !is_preview {
-            self.state
-                .streams
-                .register_viewer_hello(&hello.session_id, &hello.mode);
+            self.state.streams.register_viewer_hello(
+                &hello.session_id,
+                &hello.mode,
+                &hello.build_id,
+            );
             log::info!(
                 "[ViewerC2] Connected viewer session={} mode={}",
                 hello.session_id,
@@ -765,6 +767,7 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                                             streams_ref.register_viewer_hello(
                                                 &hello.session_id,
                                                 &hello.mode,
+                                                &hello.build_id,
                                             );
                                             log::info!(
                                                 "[ViewerC2] Connected viewer (ConnectRPC WS) session={} mode={}",
@@ -2793,7 +2796,31 @@ fn metadata_to_proto(m: &platform_api::StreamMetadataState) -> StreamMetadataCon
     }
 }
 
+fn embedded_viewer_build_id() -> &'static str {
+    static BUILD_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUILD_ID.get_or_init(|| {
+        let Some(bytes) = get_viewer_asset("index.html") else {
+            return String::new();
+        };
+        let Ok(html) = std::str::from_utf8(bytes) else {
+            return String::new();
+        };
+        if let Some(pos) = html.find("assets/index-") {
+            let rest = &html[pos + "assets/".len()..];
+            if let Some(end) = rest.find('"') {
+                return rest[..end].to_string();
+            }
+        }
+        String::new()
+    })
+}
+
 fn browser_to_proto(b: &pipeline::BrowserSessionState) -> BrowserSessionStatus {
+    let viewer_build_id = embedded_viewer_build_id();
+    let viewer_outdated = !viewer_build_id.is_empty()
+        && b.sessions
+            .iter()
+            .any(|s| s.is_stream && s.build_id != viewer_build_id);
     let engine = match b.capture_engine {
         pipeline::CaptureEngineKind::GstreamerWpe => CaptureEngine::GstreamerWpe,
         pipeline::CaptureEngineKind::CageChromium => CaptureEngine::CageChromium,
@@ -2841,12 +2868,15 @@ fn browser_to_proto(b: &pipeline::BrowserSessionState) -> BrowserSessionStatus {
                 ready: s.ready,
                 lagging: s.lagging,
                 lag_reason: s.lag_reason.clone(),
+                build_id: s.build_id.clone(),
                 ..Default::default()
             })
             .collect(),
         streamer_connected: b.streamer_connected,
         streamer_pid: b.streamer_pid,
         streamer_outdated: b.streamer_outdated,
+        viewer_build_id: viewer_build_id.to_string(),
+        viewer_outdated,
         ..Default::default()
     }
 }

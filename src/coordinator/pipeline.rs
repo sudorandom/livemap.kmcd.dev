@@ -245,6 +245,8 @@ pub struct ViewerSessionInfo {
     pub lagging: bool,
     #[serde(default)]
     pub lag_reason: String,
+    #[serde(default)]
+    pub build_id: String,
 }
 
 pub fn is_preview_session(session_id: &str, mode: &str) -> bool {
@@ -1772,7 +1774,7 @@ impl StreamManager {
         cfg
     }
 
-    pub fn register_viewer_hello(&self, session_id: &str, mode: &str) {
+    pub fn register_viewer_hello(&self, session_id: &str, mode: &str, build_id: &str) {
         if session_id.trim().is_empty() || is_preview_session(session_id, mode) {
             return;
         }
@@ -1782,6 +1784,7 @@ impl StreamManager {
         } else {
             mode.trim().to_string()
         };
+        let clean_build_id = build_id.trim().to_string();
         let (is_stream, variant, label) = classify_viewer_mode(&effective_mode);
         let mut map = self.viewer_sessions.write();
         map.entry(session_id.to_string())
@@ -1790,6 +1793,7 @@ impl StreamManager {
                 s.is_stream = is_stream;
                 s.variant = variant.clone();
                 s.label = label.clone();
+                s.build_id = clean_build_id.clone();
                 s.last_heartbeat_at = now;
             })
             .or_insert_with(|| ViewerSessionInfo {
@@ -1805,6 +1809,7 @@ impl StreamManager {
                 ready: false,
                 lagging: false,
                 lag_reason: String::new(),
+                build_id: clean_build_id,
             });
     }
 
@@ -1869,6 +1874,7 @@ impl StreamManager {
                         ready,
                         lagging: false,
                         lag_reason: String::new(),
+                        build_id: String::new(),
                     }
                 });
         }
@@ -3358,8 +3364,8 @@ mod tests {
         );
 
         // Preview captures must never register or inflate viewer counts
-        mgr.register_viewer_hello("preview-h", "preview");
-        mgr.register_viewer_hello("preview-v", "preview");
+        mgr.register_viewer_hello("preview-h", "preview", "");
+        mgr.register_viewer_hello("preview-v", "preview", "");
         mgr.record_viewer_telemetry("preview-h", true, 30.0, 10_000_000, "");
         let st = mgr.browser_status();
         assert_eq!(st.viewer_count, 0);
@@ -3368,7 +3374,7 @@ mod tests {
         assert!(!st.viewer_connected);
 
         // Manual browser tab counts as browser_viewer_count, NOT stream_viewer_count
-        mgr.register_viewer_hello("tab-1", "browser:live");
+        mgr.register_viewer_hello("tab-1", "browser:live", "index-test.js");
         mgr.record_viewer_telemetry("tab-1", true, 60.0, 40_000_000, "");
         let st = mgr.browser_status();
         assert_eq!(st.stream_viewer_count, 0);
@@ -3378,7 +3384,11 @@ mod tests {
         assert!(!st.sessions[0].is_stream);
 
         // Broadcast stream viewer registers as stream_viewer_count and takes primary FPS/heap
-        mgr.register_viewer_hello("out-yt-1", "output:vertical:YouTube Vertical");
+        mgr.register_viewer_hello(
+            "out-yt-1",
+            "output:vertical:YouTube Vertical",
+            "index-test.js",
+        );
         mgr.record_viewer_telemetry("out-yt-1", true, 30.0, 52_000_000, "");
         let st = mgr.browser_status();
         assert_eq!(st.stream_viewer_count, 1);
