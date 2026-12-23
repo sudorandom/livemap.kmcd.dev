@@ -1,4 +1,4 @@
-import { rpc } from './rpcClient';
+import { DashboardStream, rpc } from './rpcClient';
 
 const SLIDES = [
   { id: '', label: 'Auto Rotation', dot: '#5fd4ff' },
@@ -3129,7 +3129,60 @@ function renderEvents() {
   });
 }
 
+function markCoordinatorDisconnected() {
+  coordinatorDisconnected = true;
+  updateDynamicFavicon();
+  $('conn-dot').className = 'status-dot is-err';
+  const connLbl = $('conn-label');
+  if (connLbl) {
+    connLbl.hidden = false;
+    connLbl.textContent = 'Disconnected';
+    connLbl.className = 'conn-label is-err';
+  }
+  if ($('conn-banner')) {
+    const ago = lastConnectedAt ? ` (last update ${Math.max(1, Math.round((Date.now() - lastConnectedAt) / 1000))}s ago)` : '';
+    if ($('conn-banner-text')) {
+      $('conn-banner-text').textContent = `Connection to coordinator lost${ago}. Telemetry and stream controls may be stale.`;
+    }
+    $('conn-banner').hidden = false;
+  }
+}
+
+const dashboardStream = new DashboardStream({
+  getInitialLogCategory: () => logCategoryFilter,
+  onSnapshot: ({ status, chat, events }) => {
+    latestChat = chat;
+    latestEvents = events;
+    renderStatus(status);
+    renderChat();
+    renderEvents();
+  },
+  onStatus: (st) => {
+    renderStatus(st);
+  },
+  onChatMessage: (msg) => {
+    if (msg.id && latestChat.some((m) => m.id === msg.id)) return;
+    latestChat = [...latestChat, msg].slice(-100);
+    renderChat();
+  },
+  onEventLog: (entry) => {
+    if (entry.id && latestEvents.some((e) => e.id === entry.id)) return;
+    latestEvents = [entry, ...latestEvents].slice(0, 150);
+    renderEvents();
+  },
+  onEventSnapshot: (events) => {
+    latestEvents = events;
+    renderEvents();
+  },
+  onDisconnect: () => {
+    markCoordinatorDisconnected();
+  },
+});
+
 async function refreshAll(statusOnly = false) {
+  if (dashboardStream.requestStatus()) {
+    return;
+  }
   if (refreshInFlight) return;
   refreshInFlight = true;
   try {
@@ -3149,28 +3202,14 @@ async function refreshAll(statusOnly = false) {
       renderEvents();
     }
   } catch {
-    coordinatorDisconnected = true;
-    updateDynamicFavicon();
-    $('conn-dot').className = 'status-dot is-err';
-    const connLbl = $('conn-label');
-    if (connLbl) {
-      connLbl.hidden = false;
-      connLbl.textContent = 'Disconnected';
-      connLbl.className = 'conn-label is-err';
-    }
-    if ($('conn-banner')) {
-      const ago = lastConnectedAt ? ` (last update ${Math.max(1, Math.round((Date.now() - lastConnectedAt) / 1000))}s ago)` : '';
-      if ($('conn-banner-text')) {
-        $('conn-banner-text').textContent = `Connection to coordinator lost${ago}. Telemetry and stream controls may be stale.`;
-      }
-      $('conn-banner').hidden = false;
-    }
+    markCoordinatorDisconnected();
   } finally {
     refreshInFlight = false;
   }
 }
 
 $('btn-conn-retry')?.addEventListener('click', () => {
+  dashboardStream.reconnectNow();
   void refreshAll(false);
 });
 
@@ -4133,7 +4172,9 @@ document.querySelectorAll<HTMLElement>('#log-filters .chip-btn').forEach((btn) =
     logCategoryFilter = btn.dataset.logCat || '';
     document.querySelectorAll('#log-filters .chip-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
     syncActivityUrl(true);
-    void refreshAll();
+    if (!dashboardStream.setLogCategory(logCategoryFilter)) {
+      void refreshAll();
+    }
   });
 });
 $('log-search').addEventListener('input', () => {
@@ -4283,13 +4324,4 @@ document.addEventListener('keydown', (ev) => {
     window.history.replaceState({}, '', window.location.pathname);
   }
 })();
-void refreshAll();
-// Refresh Status + Live Previews every 1s; refresh chat & logs every 3s
-window.setInterval(() => {
-  pollTick += 1;
-  if (currentRoute === '/') {
-    void refreshAll(pollTick % 3 !== 0);
-  } else if (pollTick % 3 === 0) {
-    void refreshAll(false);
-  }
-}, 1000);
+dashboardStream.start();

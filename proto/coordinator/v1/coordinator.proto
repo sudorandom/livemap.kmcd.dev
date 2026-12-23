@@ -557,9 +557,40 @@ message TriggerDailyUploadRequest {
     string privacy = 4;
 }
 
+message DashboardSubscribeRequest {
+    uint32 chat_limit = 1;
+    uint32 event_limit = 2;
+    string log_category = 3;
+}
+
+message DashboardClientMessage {
+    oneof payload {
+        DashboardSubscribeRequest subscribe = 1;
+        string set_log_category = 2;
+        bool request_status = 3;
+    }
+}
+
+message DashboardSnapshot {
+    CoordinatorStatus status = 1;
+    repeated ChatMessage chat_messages = 2;
+    repeated EventLogEntry events = 3;
+}
+
+message DashboardEvent {
+    oneof payload {
+        DashboardSnapshot snapshot = 1;
+        CoordinatorStatus status = 2;
+        ChatMessage chat_message = 3;
+        EventLogEntry event_log = 4;
+        GetEventLogResponse event_snapshot = 5;
+    }
+}
+
 service CoordinatorService {
     rpc GetStatus(Empty) returns (CoordinatorStatus);
     rpc StreamStatus(Empty) returns (stream CoordinatorStatus);
+    rpc DashboardChannel(stream DashboardClientMessage) returns (stream DashboardEvent);
     rpc SubscribeViewerCommands(ViewerHello) returns (stream ViewerCommand);
     rpc ReportViewerTelemetry(ViewerTelemetry) returns (Ack);
     rpc ViewerChannel(stream ViewerClientMessage) returns (stream ViewerCommand);

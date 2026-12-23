@@ -9,6 +9,7 @@ use std::path::Path;
 #[derive(Clone)]
 pub struct CoordinatorDb {
     pool: Pool<SqliteConnectionManager>,
+    event_tx: tokio::sync::broadcast::Sender<StoredEventLog>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -134,7 +135,12 @@ impl CoordinatorDb {
             );
             CREATE INDEX IF NOT EXISTS idx_chat_ts ON chat_messages(timestamp DESC);",
         )?;
-        Ok(Self { pool })
+        let (event_tx, _) = tokio::sync::broadcast::channel(256);
+        Ok(Self { pool, event_tx })
+    }
+
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<StoredEventLog> {
+        self.event_tx.subscribe()
     }
 
     pub fn set_setting_json<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
@@ -234,11 +240,24 @@ impl CoordinatorDb {
         if let Ok(conn) = self.pool.get() {
             let now = Utc::now().timestamp();
             let details_json = details.to_string();
-            let _ = conn.execute(
-                "INSERT INTO event_log (timestamp, category, level, actor, message, details_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![now, category, level, actor, message, details_json],
-            );
+            if conn
+                .execute(
+                    "INSERT INTO event_log (timestamp, category, level, actor, message, details_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![now, category, level, actor, message, details_json],
+                )
+                .is_ok()
+            {
+                let _ = self.event_tx.send(StoredEventLog {
+                    id: conn.last_insert_rowid(),
+                    timestamp: now,
+                    category: category.to_string(),
+                    level: level.to_string(),
+                    actor: actor.to_string(),
+                    message: message.to_string(),
+                    details_json,
+                });
+            }
         }
     }
 

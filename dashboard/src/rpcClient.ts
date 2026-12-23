@@ -1,9 +1,11 @@
+import { create, type MessageInitShape } from '@bufbuild/protobuf';
 import { createClient } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
 import {
   CaptureEngine,
   CaptureMode,
   CoordinatorService,
+  DashboardClientMessageSchema,
   OutputState,
   OverlayPosition,
   PipPosition,
@@ -15,6 +17,7 @@ import {
   type CoordinatorStatus,
   type DailyPost,
   type DailyScheduleConfig,
+  type DashboardClientMessage,
   type DualPreviewMeta,
   type EventLogEntry,
   type OutputStatus,
@@ -519,6 +522,201 @@ function mapStatus(st: CoordinatorStatus) {
     public_origin: st.publicOrigin,
     queues: (st.queues ?? []).map(mapQueue),
   };
+}
+
+export interface DashboardStreamCallbacks {
+  getInitialLogCategory: () => string;
+  onSnapshot: (data: { status: ReturnType<typeof mapStatus>; chat: ReturnType<typeof mapChat>[]; events: ReturnType<typeof mapEvent>[] }) => void;
+  onStatus: (status: ReturnType<typeof mapStatus>) => void;
+  onChatMessage: (msg: ReturnType<typeof mapChat>) => void;
+  onEventLog: (entry: ReturnType<typeof mapEvent>) => void;
+  onEventSnapshot: (events: ReturnType<typeof mapEvent>[]) => void;
+  onDisconnect: () => void;
+}
+
+/**
+ * Persistent bidirectional ConnectRPC WebSocket stream (`DashboardChannel`)
+ * for real-time status, chat messages, and event log updates without polling.
+ */
+export class DashboardStream {
+  private readonly cb: DashboardStreamCallbacks;
+  private abortController: AbortController | null = null;
+  private pushFn: ((init: MessageInitShape<typeof DashboardClientMessageSchema>) => void) | null = null;
+  private closeQueueFn: (() => void) | null = null;
+  private reconnectWake: (() => void) | null = null;
+  private connected = false;
+  private stopped = false;
+
+  constructor(cb: DashboardStreamCallbacks) {
+    this.cb = cb;
+  }
+
+  start(): void {
+    if (!this.stopped && this.abortController) return;
+    this.stopped = false;
+    void this.run();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.connected = false;
+    this.closeQueueFn?.();
+    this.closeQueueFn = null;
+    this.pushFn = null;
+    this.abortController?.abort();
+    this.reconnectWake?.();
+  }
+
+  isConnected(): boolean {
+    return this.connected && this.pushFn !== null;
+  }
+
+  requestStatus(): boolean {
+    if (!this.isConnected()) return false;
+    this.pushFn!({ payload: { case: 'requestStatus', value: true } });
+    return true;
+  }
+
+  setLogCategory(category: string): boolean {
+    if (!this.isConnected()) return false;
+    this.pushFn!({ payload: { case: 'setLogCategory', value: category } });
+    return true;
+  }
+
+  reconnectNow(): void {
+    this.reconnectWake?.();
+  }
+
+  private createRequestQueue() {
+    const buffer: DashboardClientMessage[] = [];
+    let waiting: ((res: IteratorResult<DashboardClientMessage>) => void) | null = null;
+    let closed = false;
+
+    const push = (init: MessageInitShape<typeof DashboardClientMessageSchema>) => {
+      if (closed) return;
+      const msg = create(DashboardClientMessageSchema, init);
+      if (waiting) {
+        const resolve = waiting;
+        waiting = null;
+        resolve({ value: msg, done: false });
+      } else {
+        buffer.push(msg);
+      }
+    };
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (waiting) {
+        const resolve = waiting;
+        waiting = null;
+        resolve({ value: undefined, done: true });
+      }
+    };
+
+    const iterable: AsyncIterable<DashboardClientMessage> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next(): Promise<IteratorResult<DashboardClientMessage>> {
+            if (buffer.length > 0) {
+              return Promise.resolve({ value: buffer.shift()!, done: false });
+            }
+            if (closed) {
+              return Promise.resolve({ value: undefined, done: true });
+            }
+            return new Promise((resolve) => {
+              waiting = resolve;
+            });
+          },
+          return(): Promise<IteratorResult<DashboardClientMessage>> {
+            close();
+            return Promise.resolve({ value: undefined, done: true });
+          },
+        };
+      },
+    };
+
+    return { iterable, push, close };
+  }
+
+  private async run(): Promise<void> {
+    let backoffMs = 1000;
+    while (!this.stopped) {
+      this.abortController = new AbortController();
+      const queue = this.createRequestQueue();
+      this.pushFn = queue.push;
+      this.closeQueueFn = queue.close;
+
+      queue.push({
+        payload: {
+          case: 'subscribe',
+          value: {
+            chatLimit: 100,
+            eventLimit: 150,
+            logCategory: this.cb.getInitialLogCategory(),
+          },
+        },
+      });
+
+      try {
+        const stream = coordinatorClient.dashboardChannel(queue.iterable, {
+          signal: this.abortController.signal,
+        });
+        for await (const ev of stream) {
+          if (this.stopped) break;
+          backoffMs = 1000;
+          this.connected = true;
+          switch (ev.payload.case) {
+            case 'snapshot': {
+              const snap = ev.payload.value;
+              if (snap.status) {
+                this.cb.onSnapshot({
+                  status: mapStatus(snap.status),
+                  chat: snap.chatMessages.map(mapChat),
+                  events: snap.events.map(mapEvent),
+                });
+              }
+              break;
+            }
+            case 'status':
+              this.cb.onStatus(mapStatus(ev.payload.value));
+              break;
+            case 'chatMessage':
+              this.cb.onChatMessage(mapChat(ev.payload.value));
+              break;
+            case 'eventLog':
+              this.cb.onEventLog(mapEvent(ev.payload.value));
+              break;
+            case 'eventSnapshot':
+              this.cb.onEventSnapshot(ev.payload.value.entries.map(mapEvent));
+              break;
+          }
+        }
+      } catch {
+        // Reconnect with backoff
+      } finally {
+        this.connected = false;
+        queue.close();
+        if (this.pushFn === queue.push) this.pushFn = null;
+        if (this.closeQueueFn === queue.close) this.closeQueueFn = null;
+      }
+
+      if (this.stopped) break;
+      this.cb.onDisconnect();
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => {
+          this.reconnectWake = null;
+          resolve();
+        }, backoffMs);
+        this.reconnectWake = () => {
+          window.clearTimeout(timer);
+          this.reconnectWake = null;
+          resolve();
+        };
+      });
+      backoffMs = Math.min(15_000, Math.round(backoffMs * 1.6));
+    }
+  }
 }
 
 // --- High-level typed RPC facade over the generated ConnectRPC client ---

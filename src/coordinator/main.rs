@@ -49,20 +49,21 @@ use crate::proto::coordinator::v1::{
     Ack, AudioCommand, AudioState, BrowserSessionStatus, CaptureEngine, CaptureMode, ChatMessage,
     CollectorHealth as ProtoCollectorHealth, ConfiguredOutput as ProtoConfiguredOutput,
     CoordinatorService as CoordinatorTrait, CoordinatorServiceExt, CoordinatorStatus, DailyPost,
-    DailyScheduleConfig as ProtoDailyScheduleConfig, DiscoverChannelResponse,
-    DualPreviewMeta as ProtoDualPreviewMeta, Empty, EventLogEntry, GenerateDailyPostRequest,
-    GetChatHistoryRequest, GetChatHistoryResponse, GetEventLogRequest, GetEventLogResponse,
-    GetRecentDailyPostsResponse, NetworkConfig, OutputActionRequest, OutputIdRequest,
-    OutputPlatform, OutputState, OutputStatus, OverlayMessageConfig, OverlayPosition, PipConfig,
-    PipPosition, PlatformAccountRequest, PreviewMeta as ProtoPreviewMeta,
-    QueueMetric as ProtoQueueMetric, SaveOutputRequest, StreamKeysStatus, StreamMetadataConfig,
-    SystemStatus, TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
+    DailyScheduleConfig as ProtoDailyScheduleConfig, DashboardClientMessage, DashboardEvent,
+    DashboardSnapshot, DiscoverChannelResponse, DualPreviewMeta as ProtoDualPreviewMeta, Empty,
+    EventLogEntry, GenerateDailyPostRequest, GetChatHistoryRequest, GetChatHistoryResponse,
+    GetEventLogRequest, GetEventLogResponse, GetRecentDailyPostsResponse, NetworkConfig,
+    OutputActionRequest, OutputIdRequest, OutputPlatform, OutputState, OutputStatus,
+    OverlayMessageConfig, OverlayPosition, PipConfig, PipPosition, PlatformAccountRequest,
+    PreviewMeta as ProtoPreviewMeta, QueueMetric as ProtoQueueMetric, SaveOutputRequest,
+    StreamKeysStatus, StreamMetadataConfig, SystemStatus,
+    TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
     TimelapseStatus as ProtoTimelapseStatus, TitleScheduleRule, TrackInfo,
     TriggerDailyUploadRequest, UpdateCaptureConfigRequest, UpdateNetworkConfigRequest,
     UpdateOutputKeyRequest, UpdateOutputResponse, UpdateOutputVisibilityRequest,
     UpdateOutputVisibilityResponse, UpdateStreamKeysRequest, ViewCommand, ViewState,
     ViewerClientMessage, ViewerCommand, ViewerHello, ViewerSessionInfo as ProtoViewerSessionInfo,
-    ViewerTelemetry, viewer_client_message,
+    ViewerTelemetry, dashboard_client_message, dashboard_event, viewer_client_message,
 };
 
 const FILE_DESCRIPTOR_SET: &[u8] =
@@ -416,6 +417,212 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                 ticker.tick().await;
                 if tx.send(Ok(state.build_status())).await.is_err() {
                     break;
+                }
+            }
+        });
+        Ok(ServiceResponse::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn dashboard_channel(
+        &self,
+        _ctx: RequestContext,
+        mut requests: InboundStream<DashboardClientMessage>,
+    ) -> ServiceResult<ServiceStream<DashboardEvent>> {
+        let state = self.state.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut rx_chat = state.chat.subscribe();
+            let mut rx_events = state.db.subscribe_events();
+            let mut log_category = String::new();
+            let mut event_limit: usize = 150;
+            let mut chat_limit: usize = 100;
+
+            let event_to_proto = |e: db::StoredEventLog| EventLogEntry {
+                id: e.id,
+                timestamp: e.timestamp,
+                category: e.category,
+                level: e.level,
+                actor: e.actor,
+                message: e.message,
+                details_json: e.details_json,
+                ..Default::default()
+            };
+
+            let build_snapshot = |st: &CoordinatorState, c_lim: usize, e_lim: usize, cat: &str| {
+                let status = st.build_status();
+                let chat_messages = st
+                    .chat
+                    .recent_messages(c_lim)
+                    .into_iter()
+                    .map(chat_to_proto)
+                    .collect();
+                let events = st
+                    .db
+                    .get_events(e_lim, cat)
+                    .into_iter()
+                    .map(event_to_proto)
+                    .collect();
+                DashboardEvent {
+                    payload: Some(dashboard_event::Payload::Snapshot(Box::new(
+                        DashboardSnapshot {
+                            status: MessageField::some(status),
+                            chat_messages,
+                            events,
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                }
+            };
+
+            // Give the client a brief window to send an initial Subscribe message with its
+            // active log_category filter; otherwise push a default snapshot immediately.
+            if let Ok(Some(Ok(msg_ref))) =
+                tokio::time::timeout(std::time::Duration::from_millis(250), requests.next()).await
+            {
+                let msg = msg_ref.to_owned_message();
+                if let Some(dashboard_client_message::Payload::Subscribe(sub)) = msg.payload {
+                    if sub.chat_limit > 0 {
+                        chat_limit = (sub.chat_limit as usize).clamp(1, 500);
+                    }
+                    if sub.event_limit > 0 {
+                        event_limit = (sub.event_limit as usize).clamp(1, 500);
+                    }
+                    log_category = sub.log_category;
+                }
+            }
+            if tx
+                .send(Ok(build_snapshot(
+                    &state,
+                    chat_limit,
+                    event_limit,
+                    &log_category,
+                )))
+                .await
+                .is_err()
+            {
+                return;
+            }
+
+            let mut status_ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+            status_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip the immediate tick since we just sent the snapshot.
+            status_ticker.tick().await;
+
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    _ = status_ticker.tick() => {
+                        let ev = DashboardEvent {
+                            payload: Some(dashboard_event::Payload::Status(Box::new(
+                                state.build_status(),
+                            ))),
+                            ..Default::default()
+                        };
+                        if tx.send(Ok(ev)).await.is_err() {
+                            break;
+                        }
+                    }
+                    chat_msg = rx_chat.recv() => {
+                        match chat_msg {
+                            Ok(msg) => {
+                                let ev = DashboardEvent {
+                                    payload: Some(dashboard_event::Payload::ChatMessage(Box::new(
+                                        chat_to_proto(msg),
+                                    ))),
+                                    ..Default::default()
+                                };
+                                if tx.send(Ok(ev)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    log_ev = rx_events.recv() => {
+                        match log_ev {
+                            Ok(entry) => {
+                                if log_category.is_empty() || entry.category == log_category {
+                                    let ev = DashboardEvent {
+                                        payload: Some(dashboard_event::Payload::EventLog(Box::new(
+                                            event_to_proto(entry),
+                                        ))),
+                                        ..Default::default()
+                                    };
+                                    if tx.send(Ok(ev)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    inbound = requests.next() => {
+                        match inbound {
+                            Some(Ok(msg_ref)) => {
+                                let msg = msg_ref.to_owned_message();
+                                match msg.payload {
+                                    Some(dashboard_client_message::Payload::Subscribe(sub)) => {
+                                        if sub.chat_limit > 0 {
+                                            chat_limit = (sub.chat_limit as usize).clamp(1, 500);
+                                        }
+                                        if sub.event_limit > 0 {
+                                            event_limit = (sub.event_limit as usize).clamp(1, 500);
+                                        }
+                                        log_category = sub.log_category;
+                                        if tx
+                                            .send(Ok(build_snapshot(
+                                                &state,
+                                                chat_limit,
+                                                event_limit,
+                                                &log_category,
+                                            )))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Some(dashboard_client_message::Payload::SetLogCategory(cat)) => {
+                                        log_category = cat;
+                                        let entries = state
+                                            .db
+                                            .get_events(event_limit, &log_category)
+                                            .into_iter()
+                                            .map(event_to_proto)
+                                            .collect();
+                                        let ev = DashboardEvent {
+                                            payload: Some(dashboard_event::Payload::EventSnapshot(
+                                                Box::new(GetEventLogResponse {
+                                                    entries,
+                                                    ..Default::default()
+                                                }),
+                                            )),
+                                            ..Default::default()
+                                        };
+                                        if tx.send(Ok(ev)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(dashboard_client_message::Payload::RequestStatus(true)) => {
+                                        let ev = DashboardEvent {
+                                            payload: Some(dashboard_event::Payload::Status(Box::new(
+                                                state.build_status(),
+                                            ))),
+                                            ..Default::default()
+                                        };
+                                        if tx.send(Ok(ev)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            Some(Err(_)) | None => break,
+                        }
+                    }
                 }
             }
         });
@@ -3125,6 +3332,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut allowed_ws_origins = vec![
         "http://127.0.0.1:5173".to_string(),
         "http://localhost:5173".to_string(),
+        "http://127.0.0.1:5174".to_string(),
+        "http://localhost:5174".to_string(),
     ];
     if !cli.public_url.trim().is_empty() {
         allowed_ws_origins.push(cli.public_url.trim_end_matches('/').to_string());
