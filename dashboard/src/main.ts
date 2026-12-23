@@ -1429,6 +1429,7 @@ function renderSelectedNodeDetails(st, ctx) {
         <div class="detail-actions">
           <a href="${liveHref}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Open Live &nearr;</a>
           <a href="${demoHref}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open Demo &nearr;</a>
+          <button type="button" class="btn btn-secondary btn-sm" data-reload-browser title="Gracefully reload the off-screen capture browser without dropping RTMP">Reload Browser</button>
           <a href="/layout" data-route="/layout" class="btn btn-secondary btn-sm">Layout Controls</a>
         </div>
       </div>
@@ -3465,27 +3466,6 @@ $('add-output-form').addEventListener('submit', async (ev) => {
   await refreshAll();
 });
 
-$('btn-switchover').addEventListener('click', async () => {
-  const ok = await confirmAction(
-    'Reload capture browser?',
-    'This performs a browser switchover for the off-screen map renderer. Active RTMP encoders stay up, though frames may pause briefly.',
-    'Reload Browser',
-    false,
-  );
-  if (!ok) return;
-  const btn = $('btn-switchover') as HTMLButtonElement;
-  btn.disabled = true;
-  try {
-    const res = await rpc.triggerBrowserSwitchover();
-    showToast(res.message || 'Browser reload started', 'success');
-    await refreshAll();
-  } catch (e: any) {
-    showToast(`Browser reload failed: ${e?.message || e}`, 'error');
-  } finally {
-    btn.disabled = false;
-  }
-});
-
 $('btn-cycle-toggle').addEventListener('click', () => {
   if (!latestStatus) return;
   const v = latestStatus.view;
@@ -4186,6 +4166,28 @@ $('log-search').addEventListener('input', () => {
 const detailPanel = $('node-detail-panel');
 if (detailPanel) {
   detailPanel.addEventListener('click', async (ev) => {
+    const reloadBrowserBtn = ev.target.closest('button[data-reload-browser]') as HTMLButtonElement | null;
+    if (reloadBrowserBtn) {
+      const ok = await confirmAction(
+        'Reload capture browser?',
+        'This performs a browser switchover for the off-screen map renderer. Active RTMP encoders stay up, though frames may pause briefly.',
+        'Reload Browser',
+        false,
+      );
+      if (!ok) return;
+      reloadBrowserBtn.disabled = true;
+      try {
+        const res = await rpc.triggerBrowserSwitchover();
+        showToast(res.message || 'Browser reload started', 'success');
+        await refreshAll();
+      } catch (e: any) {
+        showToast(`Browser reload failed: ${e?.message || e}`, 'error');
+      } finally {
+        reloadBrowserBtn.disabled = false;
+      }
+      return;
+    }
+
     const actBtn = ev.target.closest('button[data-detail-act]');
     if (actBtn) {
       const action = actBtn.dataset.detailAct;
