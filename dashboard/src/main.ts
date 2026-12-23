@@ -4230,29 +4230,40 @@ $('log-search').addEventListener('input', () => {
   renderEvents();
 });
 
+async function handleReloadBrowser(btn: HTMLButtonElement) {
+  const ok = await confirmAction(
+    'Reload capture browser?',
+    'This reloads the off-screen map renderer to pick up the latest viewer bundle. Active RTMP encoders stay up, though frames may pause briefly.',
+    'Reload Browser',
+    false,
+  );
+  if (!ok) return;
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Reloading…';
+  try {
+    const res = await rpc.triggerBrowserSwitchover();
+    showToast(res.message || 'Browser reload started', 'success');
+    await refreshAll();
+  } catch (e: any) {
+    showToast(`Browser reload failed: ${e?.message || e}`, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+}
+
+$('btn-reload-viewer-outdated')?.addEventListener('click', (ev) => {
+  void handleReloadBrowser(ev.currentTarget as HTMLButtonElement);
+});
+
 // Delegated actions inside Selected Node Details panel + SVG edge resize observer
 const detailPanel = $('node-detail-panel');
 if (detailPanel) {
   detailPanel.addEventListener('click', async (ev) => {
     const reloadBrowserBtn = ev.target.closest('button[data-reload-browser]') as HTMLButtonElement | null;
     if (reloadBrowserBtn) {
-      const ok = await confirmAction(
-        'Reload capture browser?',
-        'This performs a browser switchover for the off-screen map renderer. Active RTMP encoders stay up, though frames may pause briefly.',
-        'Reload Browser',
-        false,
-      );
-      if (!ok) return;
-      reloadBrowserBtn.disabled = true;
-      try {
-        const res = await rpc.triggerBrowserSwitchover();
-        showToast(res.message || 'Browser reload started', 'success');
-        await refreshAll();
-      } catch (e: any) {
-        showToast(`Browser reload failed: ${e?.message || e}`, 'error');
-      } finally {
-        reloadBrowserBtn.disabled = false;
-      }
+      await handleReloadBrowser(reloadBrowserBtn);
       return;
     }
 
