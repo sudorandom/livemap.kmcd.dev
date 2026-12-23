@@ -37,6 +37,12 @@ pub struct MachineTelemetry {
     pub memory_breakdown: Vec<ResourceSlice>,
 }
 
+#[cfg(target_os = "linux")]
+type DrmClientKey = (u32, u64);
+
+#[cfg(target_os = "linux")]
+type DrmGpuSnapshot = (Instant, HashMap<DrmClientKey, u64>);
+
 pub struct SystemMonitor {
     start_instant: Instant,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -44,7 +50,7 @@ pub struct SystemMonitor {
     #[cfg(target_os = "linux")]
     prev_proc_cpu: Mutex<HashMap<u32, u64>>,
     #[cfg(target_os = "linux")]
-    prev_drm_gpu: Mutex<Option<(Instant, HashMap<(u32, u64), u64>)>>,
+    prev_drm_gpu: Mutex<Option<DrmGpuSnapshot>>,
 }
 
 impl Default for SystemMonitor {
@@ -194,7 +200,7 @@ impl SystemMonitor {
 
         let mut cur_proc_cpu: HashMap<u32, u64> = HashMap::new();
         let mut pid_bucket: HashMap<u32, &'static str> = HashMap::new();
-        let mut cur_drm: HashMap<(u32, u64), (&'static str, u64)> = HashMap::new();
+        let mut cur_drm: HashMap<DrmClientKey, (&'static str, u64)> = HashMap::new();
         let mut mem_by_bucket: HashMap<&'static str, u64> = HashMap::new();
 
         for entry in entries.flatten() {
@@ -268,7 +274,7 @@ impl SystemMonitor {
                 0.0
             };
 
-            let next_map: HashMap<(u32, u64), u64> =
+            let next_map: HashMap<DrmClientKey, u64> =
                 cur_drm.into_iter().map(|(k, (_, ns))| (k, ns)).collect();
             *prev = Some((now, next_map));
 
@@ -358,7 +364,7 @@ fn read_proc_drm_fdinfo(
     pid: u32,
     bucket: &'static str,
     proc_dir: &std::path::Path,
-    out: &mut HashMap<(u32, u64), (&'static str, u64)>,
+    out: &mut HashMap<DrmClientKey, (&'static str, u64)>,
 ) {
     let Ok(fds) = std::fs::read_dir(proc_dir.join("fdinfo")) else {
         return;
