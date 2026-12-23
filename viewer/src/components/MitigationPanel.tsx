@@ -91,7 +91,7 @@ export function MitigationPanel({
         </div>
         <div className="mt-[0.34rem] grid gap-[0.32rem]">
           {tags.map(({ label, count }) => (
-            <div key={label} className="grid grid-cols-[6.6rem_1fr_2.6rem] items-center gap-[0.45rem] text-deck-detail">
+            <div key={label} className="grid grid-cols-[7.2rem_1fr_2.8rem] items-center gap-[0.45rem] text-deck-detail">
               <span className="truncate">{label}</span>
               <ComparisonBar counts={[count]} total={total} />
               <span className="font-mono-num font-semibold text-right text-[#dba5ff]">

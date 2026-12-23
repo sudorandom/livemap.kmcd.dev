@@ -173,15 +173,15 @@ function networkLabel(item: MitigationMarker, hasLocation: boolean) {
       <>
         <div className="flex items-baseline justify-between gap-[0.4em]">
           <span className="font-display font-bold text-white truncate">{name || asn}</span>
-          {name && <span className="text-[0.8em] font-semibold text-[#dfafff]">{asn}</span>}
+          {name && <span className="text-[0.86em] font-semibold text-[#dfafff]">{asn}</span>}
         </div>
-        <div className="flex items-center justify-between gap-[0.4em] text-[0.8em] font-semibold text-[#dfafff]">
+        <div className="flex items-center justify-between gap-[0.4em] text-[0.86em] font-semibold text-[#dfafff]">
           <span className="shrink-0">{summary}</span>
           {status && <span className="truncate">{status}</span>}
           {preview.length > 0 && <span className="shrink-0">Origin ASNs</span>}
         </div>
         {preview.map(({ cidr, originCount }) => (
-          <div key={cidr} className="flex justify-between gap-[0.5em] font-mono-num text-[0.78em] text-[#e2eefb]">
+          <div key={cidr} className="flex justify-between gap-[0.5em] font-mono-num text-[0.84em] text-[#e2eefb]">
             <span className="break-all text-balance">{cidr}</span>
             <span className="shrink-0 font-semibold text-[#dfafff]">{originCount.toLocaleString('en-US')}</span>
           </div>
@@ -213,10 +213,10 @@ function countryLabel(country: MitigationCountry, names: Map<number, string>) {
       <>
         <div className="flex items-baseline justify-between gap-[0.4em] font-bold">
           <span className="font-display text-white truncate">{title}</span>
-          <span className="shrink-0 text-[0.84em] text-[#dfafff]">{prefixes}</span>
+          <span className="shrink-0 text-[0.88em] text-[#dfafff]">{prefixes}</span>
         </div>
         {(targetSummary || remaining > 0) && (
-          <div className="flex items-baseline justify-between text-[0.8em] font-semibold text-[#dfafff]">
+          <div className="flex items-baseline justify-between text-[0.86em] font-semibold text-[#dfafff]">
             {targetSummary ? <span>{targetSummary}</span> : <span />}
             {remaining > 0 && <span>+{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}</span>}
           </div>

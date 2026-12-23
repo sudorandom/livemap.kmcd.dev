@@ -177,13 +177,13 @@ test('cards leave room for the HUD, the deck and one another at every density', 
     for (const count of [1, 5, 8, 12, 20, 21, 25, 50]) {
       const { cards, size, overflow } = layout(count, 43.5, aspect);
       assert.equal(cards.length + overflow.length, count);
-      const width = 17 * size;
+      const width = 16.2 * size;
       const height = 5.05 * aspect * size;
       for (const [i, card] of cards.entries()) {
         assert.ok(card.cardLeft >= 1 && card.cardLeft + width <= 99);
-        assert.ok(card.cardCenterY - height / 2 >= 1 && card.cardCenterY + height / 2 < 82.2);
+        assert.ok(card.cardCenterY - height / 2 >= 1 && card.cardCenterY + height / 2 < 80.2);
         if (card.cardCenterY - height / 2 < 10) {
-          assert.ok(card.cardLeft >= 30.5 && card.cardLeft + width <= 78);
+          assert.ok(card.cardLeft >= 35.0 && card.cardLeft + width <= 79.0);
         }
         assert.ok(cards.slice(i + 1).every(other =>
           Math.abs(card.cardLeft - other.cardLeft) >= width ||
@@ -215,10 +215,10 @@ test('a busy map keeps the shared pin and only draws short two-bend connectors',
 test('overflow uses prefix rank, shows the count and keeps dots for unlabelled networks', () => {
   const items = Array.from({ length: 30 }, (_, i) => ({ ...marker, recentPrefixes, asn: 1000 + i }));
   const html = renderToStaticMarkup(createElement(MitigationMarkers, { ...view, items, panel: true }));
-  assert.match(html, /Showing 24 of 30 ASNs by prefix count/);
-  assert.match(html, /AS1023/);
-  assert.doesNotMatch(html, /AS1024/);
-  assert.equal(html.match(/<ellipse /g)?.length, 6);
+  assert.match(html, /Showing 22 of 30 ASNs by prefix count/);
+  assert.match(html, /AS1021/);
+  assert.doesNotMatch(html, /AS1022/);
+  assert.equal(html.match(/<ellipse /g)?.length, 8);
 });
 
 test('live and full-frame alert cards share two-bend connectors', () => {
@@ -309,7 +309,7 @@ test('short cards move their connector to the actual edge and keep the outside m
   for (const yPct of [21, 60]) {
     const { cards } = placeMitigations([{ id: 'ZA', hasLocation: true, xPct: 50, yPct, height: 4.06 }], aspect, 5.98);
     const card = cards[0];
-    const expected = yPct === 21 ? 1.4 + 4.06 * aspect : 82.1 - 4.06 * aspect;
+    const expected = yPct === 21 ? 1.4 + 4.06 * 1.12 * aspect : 80.1 - 4.06 * 1.12 * aspect;
     assert.ok(Math.abs(card.anchorY - expected) < 1e-6);
     assert.ok(card.points.endsWith(',' + card.anchorY));
   }

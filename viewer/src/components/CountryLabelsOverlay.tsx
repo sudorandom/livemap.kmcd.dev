@@ -164,7 +164,7 @@ export function CountryLabelsOverlay({
 
   const occupiedLabelBoxes: Box[] = [
     // Top-left broadcast badge
-    { left: 0, right: 27, top: 0, bottom: 7.5 },
+    { left: 0, right: 34.5, top: 0, bottom: 8.2 },
   ];
   const occupiedDotBoxes: Box[] = [];
 
@@ -174,20 +174,20 @@ export function CountryLabelsOverlay({
     // At 16:9, 1rem spans 1% of the map width and 1.78% of its height.
     // Include the separator, gaps, padding and borders in the collision box.
     const wPct = large
-      ? m.title.length * 0.54 + (prefixLen + m.subtitle.length) * 0.51 + 2.1
-      : Math.max(4.2, (prefixLen + m.title.length + m.subtitle.length + 3) * 0.26 + 0.85);
-    const hPct = large ? 2.65 : 2.0;
+      ? m.title.length * 0.66 + (prefixLen + m.subtitle.length) * 0.62 + 2.5
+      : Math.max(5.0, (prefixLen + m.title.length + m.subtitle.length + 3) * 0.34 + 1.05);
+    const hPct = large ? 3.25 : 2.5;
     const halfW = wPct / 2;
     const halfH = hPct / 2;
     const ownDotBox: Box = {
-      left: m.xPct - 0.42,
-      right: m.xPct + 0.42,
-      top: m.yPct - 0.62,
-      bottom: m.yPct + 0.62,
+      left: m.xPct - 0.45,
+      right: m.xPct + 0.45,
+      top: m.yPct - 0.66,
+      bottom: m.yPct + 0.66,
     };
 
     const fitsCleanly = (box: Box): boolean => {
-      if (box.left < 1.5 || box.right > 98.5 || box.top < 7.2 || box.bottom > 75.5) {
+      if (box.left < 1.5 || box.right > 98.5 || box.top < 7.2 || box.bottom > 74.0) {
         return false;
       }
       if (occupiedLabelBoxes.some((b) => boxesOverlap(box, b, 0.24, 0.22))) {
@@ -287,7 +287,7 @@ export function CountryLabelsOverlay({
             style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
           >
             <span
-              className="block w-[0.38rem] h-[0.38rem] rounded-full border border-[#eef8ff]"
+              className="block w-[0.44rem] h-[0.44rem] rounded-full border border-[#eef8ff]"
               style={{
                 backgroundColor: style.dot,
                 boxShadow: `0 0 9px ${style.dotGlow}`,
@@ -324,10 +324,10 @@ export function CountryLabelsOverlay({
         return (
           <div
             key={`cl-label-${m.code}`}
-            className={`absolute inline-flex items-center whitespace-nowrap rounded-[0.24rem] bg-[#060c18]/90 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border ${
+            className={`absolute inline-flex items-center whitespace-nowrap rounded-[0.26rem] bg-[#060c18]/90 shadow-[0_6px_16px_rgba(0,0,0,0.72)] border ${
               large
-                ? 'gap-[0.34rem] px-[0.48rem] py-[0.21rem] text-[0.78rem]'
-                : 'gap-[0.26rem] px-[0.38rem] py-[0.14rem] text-[0.5rem]'
+                ? 'gap-[0.4rem] px-[0.58rem] py-[0.26rem] text-[0.96rem]'
+                : 'gap-[0.3rem] px-[0.44rem] py-[0.18rem] text-[0.64rem]'
             }`}
             style={{
               borderColor: style.border,
@@ -336,13 +336,13 @@ export function CountryLabelsOverlay({
           >
             {m.prefix && (
               <span
-                className="font-mono-num text-[0.46rem] font-bold tracking-[0.04em] leading-none"
+                className={`font-mono-num font-bold tracking-[0.04em] leading-none ${large ? 'text-[0.84rem]' : 'text-[0.58rem]'}`}
                 style={{ color: style.value }}
               >
                 {m.prefix}
               </span>
             )}
-            <span className={`font-display font-bold tracking-[0.04em] text-[#f5f9ff] uppercase leading-none ${large ? 'text-[0.86rem]' : 'text-[0.58rem]'}`}>
+            <span className={`font-display font-bold tracking-[0.04em] text-[#f5f9ff] uppercase leading-none ${large ? 'text-[1.06rem]' : 'text-[0.72rem]'}`}>
               {m.title}
             </span>
             <span className="text-[#7892b4] leading-none">·</span>

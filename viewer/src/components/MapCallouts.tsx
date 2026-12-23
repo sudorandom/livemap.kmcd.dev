@@ -17,7 +17,7 @@ interface NetworkRow {
 
 export function NetworkRows({ networks }: { networks: NetworkRow[] }) {
   return networks.map(({ asn, name, flaps }) => (
-    <div key={asn} className="flex gap-[0.6em] items-baseline text-[0.8em] leading-[1.2] text-[#e2eefb]">
+    <div key={asn} className="flex gap-[0.55em] items-baseline text-[0.86em] leading-[1.2] text-[#e2eefb]">
       <span className="font-mono-num shrink-0 text-[#b6c4df]">{asn}</span>
       <span className="truncate font-semibold">{name}</span>
       {flaps !== undefined && (
@@ -89,7 +89,7 @@ export function MapCallouts({ anchors, aspect, accent, cardClassName, ranking }:
         );
       })}
       {overflow.length > 0 && (
-        <div className="absolute left-[1.1%] top-[6.6%] text-[0.85rem] font-semibold" style={{ color: accent }}>
+        <div className="absolute left-[1.1%] top-[6.6%] text-[0.98rem] font-semibold" style={{ color: accent }}>
           Showing {cards.length} of {anchors.length} {ranking}
         </div>
       )}
@@ -101,9 +101,9 @@ export function MapCallouts({ anchors, aspect, accent, cardClassName, ranking }:
             data-snow-surface={`callout:${marker.id}`}
             role="img"
             aria-label={marker.label}
-            className={`absolute flex flex-col rounded-[0.35em] border px-[0.65em] py-[0.32em] leading-tight shadow-lg ${cardClassName}`}
+            className={`absolute flex flex-col rounded-[0.35em] border px-[0.62em] py-[0.32em] leading-tight shadow-lg ${cardClassName}`}
             style={{
-              left: `${cardLeft}%`, top: `${anchorY}%`, fontSize: `${size}vw`, width: '17em',
+              left: `${cardLeft}%`, top: `${anchorY}%`, fontSize: `${size}vw`, width: '16.2em',
               transform: side ? 'translateY(-50%)' : anchorEdge === 'bottom' ? 'translateY(-100%)' : undefined,
             }}
           >

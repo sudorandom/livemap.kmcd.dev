@@ -2,12 +2,12 @@
 
 /* Shared type scale for the live lower third, relative to the broadcast frame. */
 @theme {
-  --text-deck-label: 0.75rem;
-  --text-deck-detail: 0.82rem;
-  --text-deck-value: 0.90rem;
-  --text-deck-body: 0.96rem;
-  --text-deck-emphasis: 1.05rem;
-  --text-deck-title: 1.21rem;
+  --text-deck-label: 0.82rem;
+  --text-deck-detail: 0.90rem;
+  --text-deck-value: 0.98rem;
+  --text-deck-body: 1.05rem;
+  --text-deck-emphasis: 1.15rem;
+  --text-deck-title: 1.32rem;
 }
 
 :root {

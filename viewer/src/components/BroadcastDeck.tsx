@@ -195,30 +195,30 @@ function StreamStatsBlock({ telemetry }: { telemetry: TelemetrySnapshot }) {
   }
 
   return (
-    <div className="border-l hud-divider -mr-[1.15rem] -my-[0.38rem] flex flex-col font-mono-num leading-none min-w-0">
+    <div className="border-l hud-divider -mr-[1.15rem] -my-[0.46rem] flex flex-col font-mono-num leading-none min-w-0">
       {/* Top: Emphasized Global Routing Table Counts (ASNs / IPv4 / IPv6) */}
-      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] px-[0.35rem] pt-[0.46rem] pb-[0.42rem] border-b hud-divider shrink-0">
-        <div className="flex flex-col items-center justify-center gap-[0.16rem] px-[0.3rem]">
-          <span className="text-[1.18rem] font-bold tracking-[-0.01em] text-[#f7fafe]">
+      <div className="grid grid-cols-3 divide-x divide-[rgba(140,188,236,0.16)] px-[0.35rem] pt-[0.52rem] pb-[0.48rem] border-b hud-divider shrink-0">
+        <div className="flex flex-col items-center justify-center gap-[0.18rem] px-[0.3rem]">
+          <span className="text-[1.28rem] font-bold tracking-[-0.01em] text-[#f7fafe]">
             {formatShortNumber(asnCount)}
           </span>
-          <span className="text-[0.66rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
+          <span className="text-[0.74rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
             ASNs
           </span>
         </div>
-        <div className="flex flex-col items-center justify-center gap-[0.16rem] px-[0.3rem]">
-          <span className="text-[1.18rem] font-bold tracking-[-0.01em] text-[#5fd4ff]">
+        <div className="flex flex-col items-center justify-center gap-[0.18rem] px-[0.3rem]">
+          <span className="text-[1.28rem] font-bold tracking-[-0.01em] text-[#5fd4ff]">
             {formatShortNumber(ipv4PrefixCount)}
           </span>
-          <span className="text-[0.66rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
+          <span className="text-[0.74rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
             IPv4
           </span>
         </div>
-        <div className="flex flex-col items-center justify-center gap-[0.16rem] px-[0.3rem]">
-          <span className="text-[1.18rem] font-bold tracking-[-0.01em] text-[#d4a6ff]">
+        <div className="flex flex-col items-center justify-center gap-[0.18rem] px-[0.3rem]">
+          <span className="text-[1.28rem] font-bold tracking-[-0.01em] text-[#d4a6ff]">
             {formatShortNumber(ipv6PrefixCount)}
           </span>
-          <span className="text-[0.66rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
+          <span className="text-[0.74rem] font-semibold uppercase tracking-[0.09em] text-[#8ea8c4]">
             IPv6
           </span>
         </div>
@@ -226,15 +226,15 @@ function StreamStatsBlock({ telemetry }: { telemetry: TelemetrySnapshot }) {
 
       {/* Bottom: Edge-to-Edge Live BGP Throughput Graph */}
       <div className="relative flex-1 min-h-0 flex flex-col justify-between bg-[rgba(4,10,20,0.48)]">
-        <div className="relative z-10 flex items-baseline justify-between gap-[0.45rem] px-[0.85rem] pt-[0.36rem]">
-          <span className="text-[0.68rem] font-semibold uppercase tracking-[0.07em] text-[#8ea8c4] truncate">
+        <div className="relative z-10 flex items-baseline justify-between gap-[0.45rem] px-[0.85rem] pt-[0.4rem]">
+          <span className="text-[0.76rem] font-semibold uppercase tracking-[0.07em] text-[#8ea8c4] truncate">
             Live BGP Throughput
           </span>
-          <div className="flex items-baseline gap-[0.2rem] shrink-0">
-            <span className="text-[#f7fafe] font-bold text-[1.02rem]">
+          <div className="flex items-baseline gap-[0.22rem] shrink-0">
+            <span className="text-[#f7fafe] font-bold text-[1.12rem]">
               {isDisconnected ? '0' : formatRate(messagesPerSecond)}
             </span>
-            <span className="text-[#8ea8c4] text-[0.66rem] font-semibold uppercase">msg/s</span>
+            <span className="text-[#8ea8c4] text-[0.74rem] font-semibold uppercase">msg/s</span>
           </div>
         </div>
 
@@ -304,7 +304,7 @@ function StateBreakdownColumn({
         withDivider ? ' border-r hud-divider pr-[1.05rem]' : ''
       }`}
     >
-      <div className="grid grid-cols-[1.15rem_minmax(5.6rem,1.25fr)_minmax(3.4rem,0.85fr)_minmax(3.2rem,0.8fr)_minmax(3.5rem,0.85fr)_minmax(3.5rem,0.85fr)] items-baseline gap-x-[0.35rem] font-mono-num text-deck-label font-semibold text-[#8ea8c4] uppercase pb-[0.12rem] border-b hud-divider">
+      <div className="grid grid-cols-[1.15rem_minmax(6.0rem,1.25fr)_minmax(3.6rem,0.85fr)_minmax(3.4rem,0.8fr)_minmax(3.7rem,0.85fr)_minmax(3.7rem,0.85fr)] items-baseline gap-x-[0.35rem] font-mono-num text-deck-label font-semibold text-[#8ea8c4] uppercase pb-[0.14rem] border-b hud-divider">
         <span />
         <span>Type</span>
         <span className="text-right">MSG/s</span>
@@ -322,7 +322,7 @@ function StateBreakdownColumn({
           return (
             <div
               key={row.type}
-              className="relative grid grid-cols-[1.15rem_minmax(5.6rem,1.25fr)_minmax(3.4rem,0.85fr)_minmax(3.2rem,0.8fr)_minmax(3.5rem,0.85fr)_minmax(3.5rem,0.85fr)] items-center gap-x-[0.35rem] py-[0.06rem] px-[0.2rem] rounded-[0.22rem]"
+              className="relative grid grid-cols-[1.15rem_minmax(6.0rem,1.25fr)_minmax(3.6rem,0.85fr)_minmax(3.4rem,0.8fr)_minmax(3.7rem,0.85fr)_minmax(3.7rem,0.85fr)] items-center gap-x-[0.35rem] py-[0.08rem] px-[0.2rem] rounded-[0.22rem]"
               style={{ opacity: active ? 1 : 0.42 }}
             >
               {barPct > 0 && (
@@ -1019,7 +1019,7 @@ export function BroadcastDeck({
   return (
     <section
       data-snow-surface="deck"
-      className="hud-panel relative rounded-[0.55rem] h-[8.45rem] w-full overflow-hidden"
+      className="hud-panel relative rounded-[0.55rem] h-[9.6rem] w-full overflow-hidden"
     >
       {/* Subtle thematic top-edge sweep on panel transitions */}
       <div
@@ -1033,7 +1033,7 @@ export function BroadcastDeck({
 
       {/* Unified Lower-Third Layout: Left Title/Summary + Middle Content + Right Stats/Visualizations */}
       <div className="relative min-w-0 h-full overflow-hidden">
-        <div className="grid grid-cols-[22rem_1fr] h-full px-[1.15rem] py-[0.38rem] gap-[1.15rem]">
+        <div className="grid grid-cols-[23.5rem_1fr] h-full px-[1.15rem] py-[0.46rem] gap-[1.15rem]">
           {/* Left Context Column: Title, Queue Progress, Summary */}
           <div className="border-r hud-divider pr-[1.05rem] py-[0.1rem] flex flex-col gap-[0.32rem] min-w-0">
             <div className="flex items-center justify-between gap-[0.5rem]">

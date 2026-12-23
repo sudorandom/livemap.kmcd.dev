@@ -18,10 +18,10 @@ function centers(start: number, end: number, length: number, gap: number) {
 }
 
 const margin = 1.1;
-const bottom = 82.1;
+const bottom = 80.1;
 
 function perimeter(points: MapPoint[], aspect: number, size: number, height: number, dense = false) {
-  const width = 17 * size;
+  const width = 16.2 * size;
   const h = height * size * aspect;
   const slots: Slot[] = [];
   // Both horizontal rows have equal priority. Leave the title and music
@@ -30,7 +30,7 @@ function perimeter(points: MapPoint[], aspect: number, size: number, height: num
     slots.push({ zone: 'row', cardLeft: x - width / 2, cardCenterY: bottom - h / 2,
       anchorX: x, anchorY: bottom - h, anchorEdge: 'top' });
   }
-  for (const x of centers(30.5, 78, width, 1)) {
+  for (const x of centers(35.0, 79.0, width, 1)) {
     slots.push({ zone: 'row', cardLeft: x - width / 2, cardCenterY: 1.4 + h / 2,
       anchorX: x, anchorY: 1.4 + h, anchorEdge: 'bottom' });
   }
@@ -50,7 +50,7 @@ function perimeter(points: MapPoint[], aspect: number, size: number, height: num
   const pacific: Slot[] = [];
   if (dense && available.length < points.length) {
     const left = margin + width + 1.25;
-    for (const y of centers(53, bottom - h - 1.25, h, 1).reverse()) {
+    for (const y of centers(51, bottom - h - 1.25, h, 1).reverse()) {
       if (available.length + pacific.length >= points.length) break;
       const slot: Slot = { zone: 'pacific', cardLeft: left, cardCenterY: y,
         anchorX: left + width, anchorY: y, anchorEdge: 'right' };
@@ -64,9 +64,9 @@ export function placeMitigations<T extends MapPoint & { id: string; height?: num
   points: T[], aspect: number, height: number,
 ) {
   const scale = Math.min(1, (16 / 9) / aspect);
-  let layout = perimeter(points, aspect, scale, height);
+  let layout = perimeter(points, aspect, scale * 1.12, height);
   if (layout.slots.length < points.length) {
-    const compact = perimeter(points, aspect, scale * 0.9, height, true);
+    const compact = perimeter(points, aspect, scale * 0.95, height, true);
     if (compact.slots.length > layout.slots.length) layout = compact;
   }
   const { slots, size, width, h, pacific } = layout;

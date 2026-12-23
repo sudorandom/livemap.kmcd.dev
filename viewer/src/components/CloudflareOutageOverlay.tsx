@@ -368,7 +368,7 @@ export function computePlacedAlerts({
     ? []
     : [
         // Top-left broadcast badge
-        { left: 0, right: 27, top: 0, bottom: 7.5 },
+        { left: 0, right: 34.5, top: 0, bottom: 8.2 },
       ];
   const dotBoxes: { ownerId: string; box: Box }[] = rawMarkers
     .filter((m) => m.hasLocation)
@@ -395,8 +395,8 @@ export function computePlacedAlerts({
     // Tightly calibrated 4K pill bounding box including optional scale tag + 4-bar magnitude meter
     const scaleExtra = m.scaleTag ? m.scaleTag.length + 3 : 0;
     const charCount = m.title.length + m.subtitle.length + scaleExtra + 5;
-    const wPct = Math.max(4.8, charCount * 0.27 + 1.05);
-    const hPct = 2.15;
+    const wPct = Math.max(5.8, charCount * 0.34 + 1.25);
+    const hPct = 2.65;
     const halfW = wPct / 2;
     const halfH = hPct / 2;
 
@@ -423,7 +423,7 @@ export function computePlacedAlerts({
     ];
 
     const topMin = fullFrame ? 8.2 : 7.2;
-    const bottomMax = fullFrame ? 90.5 : 75.5;
+    const bottomMax = fullFrame ? 90.5 : 74.0;
     const fitsCleanly = (box: Box): boolean => {
       if (box.left < 1.5 || box.right > 98.5 || box.top < topMin || box.bottom > bottomMax) {
         return false;
@@ -492,12 +492,12 @@ export function computePlacedAlerts({
 const OUTSKIRT_MARGIN_X = 1.1;
 const FULLFRAME_TOP_LEFT_BOUND = 13.5; // Keep far corners open while giving 3 wide timelapse cards room
 const FULLFRAME_TOP_RIGHT_BOUND = 86.5;
-const BROADCAST_TOP_LEFT_BOUND = 30.5; // Clearance for livemap.kmcd.dev + UTC clock + alert badge
-const BROADCAST_TOP_RIGHT_BOUND = 78.0; // Clearance for OBS music overlay
+const BROADCAST_TOP_LEFT_BOUND = 35.0; // Clearance for livemap.kmcd.dev + status + UTC clock + alert badge
+const BROADCAST_TOP_RIGHT_BOUND = 79.5; // Clearance for music overlay
 const FULLFRAME_TOP_ROW_Y = 11.4; // Clears enlarged top moment banner cleanly
 const FULLFRAME_BOTTOM_SHELF_Y = 85.4; // Clears enlarged timelapse legend bar cleanly
-const BROADCAST_TOP_ROW_Y = 6.2;
-const BROADCAST_BOTTOM_SHELF_Y = 77.6; // Sits snugly over Antarctica right above BroadcastDeck
+const BROADCAST_TOP_ROW_Y = 6.0;
+const BROADCAST_BOTTOM_SHELF_Y = 75.5; // Sits snugly over Antarctica right above BroadcastDeck
 const CARD_HALF_H_PCT = 4.6; // Approx half-height of broadcast-legible card in % at 16:9
 
 const MAX_TOP_ROW_CARDS_FULLFRAME = 3;
@@ -586,7 +586,7 @@ function computeOutskirtCards(
     ...placeCardRow(finalTop, {
       left: fullFrame ? FULLFRAME_TOP_LEFT_BOUND : BROADCAST_TOP_LEFT_BOUND,
       right: fullFrame ? FULLFRAME_TOP_RIGHT_BOUND : BROADCAST_TOP_RIGHT_BOUND,
-      width: 23.2, gap: 1.1, centerY: topRowY, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'bottom',
+      width: fullFrame ? 23.2 : 21.6, gap: 1.1, centerY: topRowY, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'bottom',
     }),
     ...placeCardRow(finalBottom, {
       left: OUTSKIRT_MARGIN_X, right: 100 - OUTSKIRT_MARGIN_X,
@@ -1193,20 +1193,20 @@ export function CloudflareOutageOverlay({
                     />
                   ))}
                 </span>
-                <span className="font-display font-bold text-[0.72rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none">
+                <span className="font-display font-bold text-[0.92rem] tracking-[0.04em] text-[#f7fafe] uppercase leading-none">
                   {m.title}
                 </span>
-                <span className="text-[#829ab4] text-[0.60rem] leading-none">·</span>
+                <span className="text-[#829ab4] text-[0.78rem] leading-none">·</span>
                 <span
-                  className="font-mono-num text-[0.60rem] font-semibold tracking-[0.04em] leading-none"
+                  className="font-mono-num text-[0.78rem] font-semibold tracking-[0.04em] leading-none"
                   style={{ color: subColor }}
                 >
                   {m.subtitle}
                 </span>
                 {m.scaleTag && (
                   <>
-                    <span className="text-[#627b96] text-[0.54rem] leading-none">·</span>
-                    <span className="font-mono-num text-[0.56rem] font-semibold tracking-[0.04em] text-[#d6e6f7] leading-none">
+                    <span className="text-[#627b96] text-[0.72rem] leading-none">·</span>
+                    <span className="font-mono-num text-[0.74rem] font-semibold tracking-[0.04em] text-[#d6e6f7] leading-none">
                       {m.scaleTag}
                     </span>
                   </>

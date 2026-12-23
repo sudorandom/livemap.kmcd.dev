@@ -56,11 +56,11 @@ export function FlappingMarkers({ countries, camera, mapScale, aspect }: Props) 
         <>
           <div className="flex items-baseline justify-between gap-[0.4em] font-bold">
             <span className="font-display text-white truncate">{title}</span>
-            <span className="shrink-0 text-[0.82em] font-semibold text-[#ffca7a]">{flaps}</span>
+            <span className="shrink-0 text-[0.86em] font-semibold text-[#ffca7a]">{flaps}</span>
           </div>
           <NetworkRows networks={leaders} />
           {remaining > 0 && (
-            <div className="mt-[0.15em] text-[0.76em] font-semibold text-[#ffca7a]/85">
+            <div className="mt-[0.15em] text-[0.82em] font-semibold text-[#ffca7a]/85">
               +{remaining} more {remaining === 1 ? 'ASN' : 'ASNs'}
             </div>
           )}

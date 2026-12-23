@@ -35,21 +35,21 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
   const alertLabelColor = '#ff5959';
 
   return (
-    <header className="hud-panel rounded-[0.42rem] px-[0.8rem] py-[0.44rem] inline-flex items-center gap-[0.58rem]">
-      <div className="inline-flex items-center gap-[0.48rem]">
+    <header className="hud-panel rounded-[0.42rem] px-[0.86rem] py-[0.48rem] inline-flex items-center gap-[0.62rem]">
+      <div className="inline-flex items-center gap-[0.5rem]">
         <span
-          className="inline-block w-[0.52rem] h-[0.52rem] rounded-full animate-live-dot"
+          className="inline-block w-[0.54rem] h-[0.54rem] rounded-full animate-live-dot"
           style={{
             backgroundColor: badge.dot,
             boxShadow: `0 0 10px ${badge.dot}`,
           }}
         />
-        <span className="font-display font-bold tracking-[0.05em] text-[1.05rem] leading-none text-[#f7fafe]">
+        <span className="font-display font-bold tracking-[0.05em] text-[1.18rem] leading-none text-[#f7fafe]">
           livemap.kmcd.dev
         </span>
         {badge.label && (
           <span
-            className="font-mono-num text-[0.66rem] font-bold tracking-[0.08em] px-[0.4rem] py-[0.14rem] rounded-[0.2rem] bg-white/8 border border-white/15"
+            className="font-mono-num text-[0.76rem] font-bold tracking-[0.08em] px-[0.42rem] py-[0.15rem] rounded-[0.2rem] bg-white/8 border border-white/15"
             style={{ color: badge.text }}
           >
             {badge.label}
@@ -57,37 +57,37 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
         )}
       </div>
 
-      <div className="h-[0.92rem] w-px bg-[rgba(140,188,236,0.22)]" />
+      <div className="h-[1.02rem] w-px bg-[rgba(140,188,236,0.22)]" />
 
       <time
         dateTime={utcIso}
         className="inline-flex items-baseline gap-[0.3rem] font-mono-num leading-none"
       >
-        <span className="text-[0.8rem] font-semibold tracking-[0.05em] text-[#eaf4ff]">
+        <span className="text-[0.92rem] font-semibold tracking-[0.05em] text-[#eaf4ff]">
           {utcTime}
         </span>
-        <span className="text-[0.62rem] font-bold tracking-[0.08em] text-[#8aa9c8]">
+        <span className="text-[0.72rem] font-bold tracking-[0.08em] text-[#8aa9c8]">
           UTC
         </span>
       </time>
 
       {activeAlertCount > 0 && (
         <>
-          <div className="h-[0.92rem] w-px bg-[rgba(140,188,236,0.22)]" />
+          <div className="h-[1.02rem] w-px bg-[rgba(140,188,236,0.22)]" />
 
-          <div className="inline-flex items-center gap-[0.38rem] font-mono-num leading-none">
+          <div className="inline-flex items-center gap-[0.4rem] font-mono-num leading-none">
             <span
-              className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
+              className="inline-block w-[0.44rem] h-[0.44rem] rounded-full shrink-0"
               style={{
                 backgroundColor: alertDot,
                 boxShadow: `0 0 8px ${alertDot}`,
               }}
             />
-            <span className="text-[0.8rem] font-bold text-[#f7fafe]">
+            <span className="text-[0.92rem] font-bold text-[#f7fafe]">
               {activeAlertCount}
             </span>
             <span
-              className="text-[0.64rem] font-bold uppercase tracking-[0.07em]"
+              className="text-[0.74rem] font-bold uppercase tracking-[0.07em]"
               style={{ color: alertLabelColor }}
             >
               {activeAlertCount === 1 ? 'Alert' : 'Alerts'}

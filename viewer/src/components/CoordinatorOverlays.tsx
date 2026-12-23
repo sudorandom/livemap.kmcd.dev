@@ -44,9 +44,9 @@ export function CoordinatorOverlays({
           case 'top_center':
             return 'top-[0.85rem] left-1/2 -translate-x-1/2';
           case 'bottom_right':
-            return 'bottom-[9.4rem] right-[1rem]';
+            return 'bottom-[10.6rem] right-[1rem]';
           default:
-            return 'bottom-[9.4rem] left-1/2 -translate-x-1/2';
+            return 'bottom-[10.6rem] left-1/2 -translate-x-1/2';
         }
       })();
 
@@ -81,7 +81,7 @@ export function CoordinatorOverlays({
               style={{ transform: track.playing ? undefined : 'scaleY(0.28)', transformOrigin: 'bottom' }}
             />
           </span>
-          <span className="text-[0.84rem] font-semibold text-[#f4f8fd] truncate leading-none">
+          <span className="text-[0.96rem] font-semibold text-[#f4f8fd] truncate leading-none">
             {track.title}
           </span>
         </div>
