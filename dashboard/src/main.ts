@@ -1925,11 +1925,16 @@ function renderStatus(st) {
     valueId: string,
     totalPct: number,
     slices: Array<{ id: string; label: string; percent: number }>,
+    opts?: {
+      valueText?: string;
+      formatLegend?: (pct: number) => string;
+      formatTooltip?: (pct: number) => string;
+    },
   ) => {
     const clamped = Math.min(100, Math.max(0, totalPct));
     const valEl = $(valueId);
     if (valEl) {
-      valEl.textContent = `${Math.round(clamped)}%`;
+      valEl.textContent = opts?.valueText ?? `${Math.round(clamped)}%`;
       valEl.className = `stacked-v mono${clamped >= 90 ? ' is-err' : clamped >= 75 ? ' is-warn' : ''}`;
     }
 
@@ -1953,7 +1958,8 @@ function renderStatus(st) {
         const w = Math.min(100, Math.max(0, s.percent));
         const segId = escapeHtml(s.id || 'other');
         const label = escapeHtml(s.label || s.id || 'Other');
-        return `<div class="meter-seg seg-${segId}" style="width:${w.toFixed(2)}%" title="${label}: ${w.toFixed(1)}%"></div>`;
+        const tip = opts?.formatTooltip ? opts.formatTooltip(w) : `${w.toFixed(1)}%`;
+        return `<div class="meter-seg seg-${segId}" style="width:${w.toFixed(2)}%" title="${label}: ${escapeHtml(tip)}"></div>`;
       })
       .join('');
 
@@ -1963,8 +1969,10 @@ function renderStatus(st) {
         .map((s) => {
           const segId = escapeHtml(s.id || 'other');
           const label = escapeHtml(s.label || s.id || 'Other');
-          const pctText = s.percent >= 10 ? Math.round(s.percent).toString() : s.percent.toFixed(1);
-          return `<span class="sys-breakdown-item mono"><i class="seg-dot seg-${segId}"></i>${label} ${pctText}%</span>`;
+          const valText = opts?.formatLegend
+            ? opts.formatLegend(s.percent)
+            : `${s.percent >= 10 ? Math.round(s.percent).toString() : s.percent.toFixed(1)}%`;
+          return `<span class="sys-breakdown-item mono"><i class="seg-dot seg-${segId}"></i>${label} ${escapeHtml(valText)}</span>`;
         })
         .join('');
     }
@@ -1980,11 +1988,19 @@ function renderStatus(st) {
   if ($('sys-cpu-sub')) $('sys-cpu-sub').textContent = sys.os || 'Host CPU';
   if ($('sys-uptime')) $('sys-uptime').textContent = fmtUptime(sys.uptime_seconds);
 
-  const memPct = sys.memory_total_bytes ? (sys.memory_used_bytes / sys.memory_total_bytes) * 100 : 0;
-  if ($('sys-mem-pct')) {
-    $('sys-mem-pct').textContent = `${fmtBytesGb(sys.memory_used_bytes)} / ${fmtBytesGb(sys.memory_total_bytes)} GB (${Math.round(memPct)}%)`;
-  }
-  setMeter('bar-mem', memPct);
+  const memTotalBytes = sys.memory_total_bytes || 0;
+  const memPct = memTotalBytes ? (sys.memory_used_bytes / memTotalBytes) * 100 : 0;
+  const fmtMemSlice = (pct: number) => {
+    const bytes = (pct / 100) * memTotalBytes;
+    const gb = bytes / (1024 * 1024 * 1024);
+    if (gb >= 1) return `${gb.toFixed(1)}G`;
+    return `${Math.round(bytes / (1024 * 1024))}M`;
+  };
+  setStackedMeter('bar-mem', 'sys-mem-breakdown', 'sys-mem-pct', memPct, sys.memory_breakdown || [], {
+    valueText: `${fmtBytesGb(sys.memory_used_bytes)} / ${fmtBytesGb(memTotalBytes)} GB (${Math.round(memPct)}%)`,
+    formatLegend: memTotalBytes ? fmtMemSlice : undefined,
+    formatTooltip: memTotalBytes ? (pct) => `${fmtMemSlice(pct)} (${pct.toFixed(1)}%)` : undefined,
+  });
 
   const gpuPct = Math.min(100, Math.max(0, sys.gpu_percent || 0));
   setStackedMeter('bar-gpu', 'sys-gpu-breakdown', 'sys-gpu', gpuPct, sys.gpu_breakdown || []);

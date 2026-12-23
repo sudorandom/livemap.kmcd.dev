@@ -155,6 +155,7 @@ message SystemStatus {
     uint64 disk_total_bytes = 13;
     repeated ResourceSlice cpu_breakdown = 14;
     repeated ResourceSlice gpu_breakdown = 15;
+    repeated ResourceSlice memory_breakdown = 16;
 }
 
 message TrackInfo {

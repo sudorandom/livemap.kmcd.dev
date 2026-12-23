@@ -203,6 +203,7 @@ function mapSystem(s?: SystemStatus) {
     disk_total_bytes: Number(s?.diskTotalBytes ?? 0n),
     cpu_breakdown: mapResourceSlices(s?.cpuBreakdown),
     gpu_breakdown: mapResourceSlices(s?.gpuBreakdown),
+    memory_breakdown: mapResourceSlices(s?.memoryBreakdown),
   };
 }
 

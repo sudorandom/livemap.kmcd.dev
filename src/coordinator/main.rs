@@ -382,6 +382,16 @@ impl CoordinatorState {
                         ..Default::default()
                     })
                     .collect(),
+                memory_breakdown: sys
+                    .memory_breakdown
+                    .into_iter()
+                    .map(|s| ProtoResourceSlice {
+                        id: s.id,
+                        label: s.label,
+                        percent: s.percent,
+                        ..Default::default()
+                    })
+                    .collect(),
                 ..Default::default()
             }),
             outputs,

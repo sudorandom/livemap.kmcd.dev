@@ -34,6 +34,7 @@ pub struct MachineTelemetry {
     pub disk_total_bytes: u64,
     pub cpu_breakdown: Vec<ResourceSlice>,
     pub gpu_breakdown: Vec<ResourceSlice>,
+    pub memory_breakdown: Vec<ResourceSlice>,
 }
 
 pub struct SystemMonitor {
@@ -74,8 +75,13 @@ impl SystemMonitor {
             let (memory_used_bytes, memory_total_bytes) = sample_linux_mem();
             let (gpu_percent, gpu_temp_c, gpu_vram_used_bytes, gpu_vram_total_bytes, gpu_name) =
                 sample_linux_gpu();
-            let (cpu_breakdown, gpu_breakdown) =
-                self.sample_linux_breakdowns(cpu_percent, dt_total_jiffies, gpu_percent);
+            let (cpu_breakdown, gpu_breakdown, memory_breakdown) = self.sample_linux_breakdowns(
+                cpu_percent,
+                dt_total_jiffies,
+                gpu_percent,
+                memory_used_bytes,
+                memory_total_bytes,
+            );
             let uptime_seconds =
                 sample_linux_uptime().unwrap_or_else(|| self.start_instant.elapsed().as_secs());
             let (disk_used_bytes, disk_total_bytes) = sample_disk_usage("/");
@@ -95,6 +101,7 @@ impl SystemMonitor {
                 disk_total_bytes,
                 cpu_breakdown,
                 gpu_breakdown,
+                memory_breakdown,
             }
         }
 
@@ -121,6 +128,7 @@ impl SystemMonitor {
                 disk_total_bytes,
                 cpu_breakdown: Vec::new(),
                 gpu_breakdown: Vec::new(),
+                memory_breakdown: Vec::new(),
             }
         }
 
@@ -177,14 +185,17 @@ impl SystemMonitor {
         cpu_percent: f32,
         dt_total_jiffies: u64,
         gpu_percent: f32,
-    ) -> (Vec<ResourceSlice>, Vec<ResourceSlice>) {
+        memory_used_bytes: u64,
+        memory_total_bytes: u64,
+    ) -> (Vec<ResourceSlice>, Vec<ResourceSlice>, Vec<ResourceSlice>) {
         let Ok(entries) = std::fs::read_dir("/proc") else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         };
 
         let mut cur_proc_cpu: HashMap<u32, u64> = HashMap::new();
         let mut pid_bucket: HashMap<u32, &'static str> = HashMap::new();
         let mut cur_drm: HashMap<(u32, u64), (&'static str, u64)> = HashMap::new();
+        let mut mem_by_bucket: HashMap<&'static str, u64> = HashMap::new();
 
         for entry in entries.flatten() {
             let fname = entry.file_name();
@@ -195,7 +206,7 @@ impl SystemMonitor {
             let Ok(stat) = std::fs::read_to_string(proc_dir.join("stat")) else {
                 continue;
             };
-            let Some((comm, jiffies)) = parse_proc_stat(&stat) else {
+            let Some((comm, jiffies, rss_pages)) = parse_proc_stat(&stat) else {
                 continue;
             };
             let Some(bucket) = classify_process(comm) else {
@@ -203,6 +214,7 @@ impl SystemMonitor {
             };
             cur_proc_cpu.insert(pid, jiffies);
             pid_bucket.insert(pid, bucket);
+            *mem_by_bucket.entry(bucket).or_insert(0) += rss_pages.saturating_mul(4096);
 
             if matches!(bucket, "browser" | "compositor" | "encoder") {
                 read_proc_drm_fdinfo(pid, bucket, &proc_dir, &mut cur_drm);
@@ -271,12 +283,24 @@ impl SystemMonitor {
             }
         };
 
-        (cpu_breakdown, gpu_breakdown)
+        let memory_breakdown = if memory_total_bytes == 0 {
+            Vec::new()
+        } else {
+            let total_mem_pct =
+                (memory_used_bytes as f64 / memory_total_bytes as f64 * 100.0) as f32;
+            let raw: Vec<(&'static str, f32)> = mem_by_bucket
+                .into_iter()
+                .map(|(k, bytes)| (k, (bytes as f64 / memory_total_bytes as f64 * 100.0) as f32))
+                .collect();
+            build_breakdown_slices(&raw, total_mem_pct, 0.2)
+        };
+
+        (cpu_breakdown, gpu_breakdown, memory_breakdown)
     }
 }
 
 #[cfg(target_os = "linux")]
-fn parse_proc_stat(stat: &str) -> Option<(&str, u64)> {
+fn parse_proc_stat(stat: &str) -> Option<(&str, u64, u64)> {
     let open = stat.find('(')?;
     let close = stat.rfind(')')?;
     if close <= open {
@@ -285,10 +309,15 @@ fn parse_proc_stat(stat: &str) -> Option<(&str, u64)> {
     let comm = &stat[open + 1..close];
     let rest = stat.get(close + 2..)?;
     let mut fields = rest.split_whitespace();
-    // After ") ", field 0 is state (stat field 3), so utime (field 14) is index 11 and stime (field 15) is index 12.
+    // After ") ", field 0 is state (stat field 3), so utime (field 14) is index 11,
+    // stime (field 15) is index 12, and rss (field 24) is index 21.
     let utime = fields.nth(11)?.parse::<u64>().ok()?;
     let stime = fields.next()?.parse::<u64>().ok()?;
-    Some((comm, utime.saturating_add(stime)))
+    let rss_pages = fields
+        .nth(8)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((comm, utime.saturating_add(stime), rss_pages))
 }
 
 #[cfg(target_os = "linux")]
