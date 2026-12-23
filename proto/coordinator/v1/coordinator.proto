@@ -133,6 +133,12 @@ message OutputStatus {
     repeated QueueMetric queues = 29;
 }
 
+message ResourceSlice {
+    string id = 1;
+    string label = 2;
+    float percent = 3;
+}
+
 message SystemStatus {
     float cpu_percent = 1;
     uint64 memory_used_bytes = 2;
@@ -147,6 +153,8 @@ message SystemStatus {
     uint64 uptime_seconds = 11;
     uint64 disk_used_bytes = 12;
     uint64 disk_total_bytes = 13;
+    repeated ResourceSlice cpu_breakdown = 14;
+    repeated ResourceSlice gpu_breakdown = 15;
 }
 
 message TrackInfo {

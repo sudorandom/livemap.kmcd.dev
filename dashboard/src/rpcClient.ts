@@ -25,6 +25,7 @@ import {
   type PipConfig,
   type PreviewMeta,
   type QueueMetric,
+  type ResourceSlice,
   type StreamKeysStatus,
   type StreamMetadataConfig,
   type SystemStatus,
@@ -177,6 +178,14 @@ function mapAudio(a?: AudioState) {
   };
 }
 
+function mapResourceSlices(slices?: ResourceSlice[]) {
+  return (slices ?? []).map((sl) => ({
+    id: sl.id,
+    label: sl.label,
+    percent: sl.percent,
+  }));
+}
+
 function mapSystem(s?: SystemStatus) {
   return {
     cpu_percent: s?.cpuPercent ?? 0,
@@ -192,6 +201,8 @@ function mapSystem(s?: SystemStatus) {
     uptime_seconds: Number(s?.uptimeSeconds ?? 0n),
     disk_used_bytes: Number(s?.diskUsedBytes ?? 0n),
     disk_total_bytes: Number(s?.diskTotalBytes ?? 0n),
+    cpu_breakdown: mapResourceSlices(s?.cpuBreakdown),
+    gpu_breakdown: mapResourceSlices(s?.gpuBreakdown),
   };
 }
 

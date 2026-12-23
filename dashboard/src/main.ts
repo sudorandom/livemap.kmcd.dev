@@ -1919,14 +1919,64 @@ function renderStatus(st) {
     el.className = `meter-fill${clamped >= 90 ? ' is-err' : clamped >= 75 ? ' is-warn' : ''}`;
   };
 
+  const setStackedMeter = (
+    meterId: string,
+    legendId: string,
+    valueId: string,
+    totalPct: number,
+    slices: Array<{ id: string; label: string; percent: number }>,
+  ) => {
+    const clamped = Math.min(100, Math.max(0, totalPct));
+    const valEl = $(valueId);
+    if (valEl) {
+      valEl.textContent = `${Math.round(clamped)}%`;
+      valEl.className = `stacked-v mono${clamped >= 90 ? ' is-err' : clamped >= 75 ? ' is-warn' : ''}`;
+    }
+
+    const container = $(meterId);
+    const legend = $(legendId);
+    if (!container) return;
+
+    const valid = Array.isArray(slices) ? slices.filter((s) => (s.percent || 0) >= 0.2) : [];
+    if (valid.length === 0) {
+      const cls = `meter-fill${clamped >= 90 ? ' is-err' : clamped >= 75 ? ' is-warn' : ''}`;
+      container.innerHTML = `<div class="${cls}" style="width:${clamped}%"></div>`;
+      if (legend) {
+        legend.hidden = true;
+        legend.innerHTML = '';
+      }
+      return;
+    }
+
+    container.innerHTML = valid
+      .map((s) => {
+        const w = Math.min(100, Math.max(0, s.percent));
+        const segId = escapeHtml(s.id || 'other');
+        const label = escapeHtml(s.label || s.id || 'Other');
+        return `<div class="meter-seg seg-${segId}" style="width:${w.toFixed(2)}%" title="${label}: ${w.toFixed(1)}%"></div>`;
+      })
+      .join('');
+
+    if (legend) {
+      legend.hidden = false;
+      legend.innerHTML = valid
+        .map((s) => {
+          const segId = escapeHtml(s.id || 'other');
+          const label = escapeHtml(s.label || s.id || 'Other');
+          const pctText = s.percent >= 10 ? Math.round(s.percent).toString() : s.percent.toFixed(1);
+          return `<span class="sys-breakdown-item mono"><i class="seg-dot seg-${segId}"></i>${label} ${pctText}%</span>`;
+        })
+        .join('');
+    }
+  };
+
   const sys = st.system || {};
   const hostLine = `${sys.hostname || 'host'} · ${sys.os || ''}`;
   if ($('host-meta')) $('host-meta').textContent = hostLine;
   if ($('sys-host-meta')) $('sys-host-meta').textContent = hostLine;
 
   const cpuPct = Math.min(100, Math.max(0, sys.cpu_percent || 0));
-  if ($('sys-cpu')) $('sys-cpu').textContent = `${Math.round(cpuPct)}%`;
-  setMeter('bar-cpu', cpuPct);
+  setStackedMeter('bar-cpu', 'sys-cpu-breakdown', 'sys-cpu', cpuPct, sys.cpu_breakdown || []);
   if ($('sys-cpu-sub')) $('sys-cpu-sub').textContent = sys.os || 'Host CPU';
   if ($('sys-uptime')) $('sys-uptime').textContent = fmtUptime(sys.uptime_seconds);
 
@@ -1937,8 +1987,7 @@ function renderStatus(st) {
   setMeter('bar-mem', memPct);
 
   const gpuPct = Math.min(100, Math.max(0, sys.gpu_percent || 0));
-  if ($('sys-gpu')) $('sys-gpu').textContent = `${Math.round(gpuPct)}%`;
-  setMeter('bar-gpu', gpuPct);
+  setStackedMeter('bar-gpu', 'sys-gpu-breakdown', 'sys-gpu', gpuPct, sys.gpu_breakdown || []);
 
   const diskPct = sys.disk_total_bytes ? (sys.disk_used_bytes / sys.disk_total_bytes) * 100 : 0;
   if ($('sys-disk-pct')) {

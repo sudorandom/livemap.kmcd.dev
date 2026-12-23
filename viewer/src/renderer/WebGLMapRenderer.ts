@@ -1072,7 +1072,11 @@ export class WebGLMapRenderer {
 
     this.destroyFbos();
     this.mapFbo = this.createFbo(w, h, false);
-    this.pulseFbo = this.createFbo(w, h, this.supportsHalfFloat);
+    // Half-res HDR pulse FBO above 1080p cuts pulse VRAM (66 MB -> 16.5 MB at 4K) and
+    // Pass 2/3 overdraw & texture bandwidth by 4x while keeping mapFbo and HUD at native 4K.
+    const pw = w > 1920 ? Math.max(1, Math.floor(w / 2)) : w;
+    const ph = w > 1920 ? Math.max(1, Math.floor(h / 2)) : h;
+    this.pulseFbo = this.createFbo(pw, ph, this.supportsHalfFloat);
     // Quarter-res bloom cuts bloom VRAM and fragment fill-rate by 75% while preserving wide glow
     const bw = Math.max(1, Math.floor(w / 4));
     const bh = Math.max(1, Math.floor(h / 4));

@@ -1642,6 +1642,76 @@ textarea {
   background: var(--danger);
 }
 
+.meter-stacked {
+  display: flex;
+  gap: 1px;
+}
+
+.meter-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 220ms var(--ease);
+}
+
+.meter-seg:first-child {
+  border-radius: 999px 0 0 999px;
+}
+
+.meter-seg:last-child {
+  border-radius: 0 999px 999px 0;
+}
+
+.meter-seg:only-child {
+  border-radius: 999px;
+}
+
+.seg-browser {
+  background: #38bdf8;
+}
+
+.seg-compositor {
+  background: #a78bfa;
+}
+
+.seg-encoder {
+  background: #f59e0b;
+}
+
+.seg-collector {
+  background: #34d399;
+}
+
+.seg-coordinator {
+  background: #f472b6;
+}
+
+.seg-other {
+  background: #64748b;
+}
+
+.sys-breakdown-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--text-muted);
+}
+
+.sys-breakdown-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.seg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
 .stacked-v.is-warn {
   color: var(--warn);
 }

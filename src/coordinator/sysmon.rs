@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Mutex;
 #[cfg(target_os = "linux")]
@@ -7,6 +9,13 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 use std::time::Instant;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ResourceSlice {
+    pub id: String,
+    pub label: String,
+    pub percent: f32,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MachineTelemetry {
@@ -23,12 +32,18 @@ pub struct MachineTelemetry {
     pub uptime_seconds: u64,
     pub disk_used_bytes: u64,
     pub disk_total_bytes: u64,
+    pub cpu_breakdown: Vec<ResourceSlice>,
+    pub gpu_breakdown: Vec<ResourceSlice>,
 }
 
 pub struct SystemMonitor {
     start_instant: Instant,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     prev_cpu: Mutex<Option<(u64, u64)>>,
+    #[cfg(target_os = "linux")]
+    prev_proc_cpu: Mutex<HashMap<u32, u64>>,
+    #[cfg(target_os = "linux")]
+    prev_drm_gpu: Mutex<Option<(Instant, HashMap<(u32, u64), u64>)>>,
 }
 
 impl Default for SystemMonitor {
@@ -42,6 +57,10 @@ impl SystemMonitor {
         Self {
             start_instant: Instant::now(),
             prev_cpu: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            prev_proc_cpu: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "linux")]
+            prev_drm_gpu: Mutex::new(None),
         }
     }
 
@@ -51,10 +70,12 @@ impl SystemMonitor {
 
         #[cfg(target_os = "linux")]
         {
-            let cpu_percent = self.sample_linux_cpu();
+            let (cpu_percent, dt_total_jiffies) = self.sample_linux_cpu();
             let (memory_used_bytes, memory_total_bytes) = sample_linux_mem();
             let (gpu_percent, gpu_temp_c, gpu_vram_used_bytes, gpu_vram_total_bytes, gpu_name) =
                 sample_linux_gpu();
+            let (cpu_breakdown, gpu_breakdown) =
+                self.sample_linux_breakdowns(cpu_percent, dt_total_jiffies, gpu_percent);
             let uptime_seconds =
                 sample_linux_uptime().unwrap_or_else(|| self.start_instant.elapsed().as_secs());
             let (disk_used_bytes, disk_total_bytes) = sample_disk_usage("/");
@@ -72,6 +93,8 @@ impl SystemMonitor {
                 uptime_seconds,
                 disk_used_bytes,
                 disk_total_bytes,
+                cpu_breakdown,
+                gpu_breakdown,
             }
         }
 
@@ -96,6 +119,8 @@ impl SystemMonitor {
                 uptime_seconds,
                 disk_used_bytes,
                 disk_total_bytes,
+                cpu_breakdown: Vec::new(),
+                gpu_breakdown: Vec::new(),
             }
         }
 
@@ -111,12 +136,12 @@ impl SystemMonitor {
     }
 
     #[cfg(target_os = "linux")]
-    fn sample_linux_cpu(&self) -> f32 {
+    fn sample_linux_cpu(&self) -> (f32, u64) {
         let Ok(content) = std::fs::read_to_string("/proc/stat") else {
-            return 0.0;
+            return (0.0, 0);
         };
         let Some(first) = content.lines().next() else {
-            return 0.0;
+            return (0.0, 0);
         };
         let vals: Vec<u64> = first
             .split_whitespace()
@@ -124,26 +149,278 @@ impl SystemMonitor {
             .filter_map(|v| v.parse::<u64>().ok())
             .collect();
         if vals.len() < 4 {
-            return 0.0;
+            return (0.0, 0);
         }
         let idle = vals[3] + vals.get(4).copied().unwrap_or(0);
         let total: u64 = vals.iter().sum();
 
         let mut guard = self.prev_cpu.lock().unwrap();
-        let pct = if let Some((prev_total, prev_idle)) = *guard {
+        let (pct, dt) = if let Some((prev_total, prev_idle)) = *guard {
             let dt = total.saturating_sub(prev_total);
             let di = idle.saturating_sub(prev_idle);
-            if dt > 0 {
+            let p = if dt > 0 {
                 ((dt.saturating_sub(di)) as f64 / dt as f64 * 100.0) as f32
             } else {
                 0.0
-            }
+            };
+            (p, dt)
         } else {
-            0.0
+            (0.0, 0)
         };
         *guard = Some((total, idle));
-        pct.clamp(0.0, 100.0)
+        (pct.clamp(0.0, 100.0), dt)
     }
+
+    #[cfg(target_os = "linux")]
+    fn sample_linux_breakdowns(
+        &self,
+        cpu_percent: f32,
+        dt_total_jiffies: u64,
+        gpu_percent: f32,
+    ) -> (Vec<ResourceSlice>, Vec<ResourceSlice>) {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return (Vec::new(), Vec::new());
+        };
+
+        let mut cur_proc_cpu: HashMap<u32, u64> = HashMap::new();
+        let mut pid_bucket: HashMap<u32, &'static str> = HashMap::new();
+        let mut cur_drm: HashMap<(u32, u64), (&'static str, u64)> = HashMap::new();
+
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid) = fname.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            let proc_dir = entry.path();
+            let Ok(stat) = std::fs::read_to_string(proc_dir.join("stat")) else {
+                continue;
+            };
+            let Some((comm, jiffies)) = parse_proc_stat(&stat) else {
+                continue;
+            };
+            let Some(bucket) = classify_process(comm) else {
+                continue;
+            };
+            cur_proc_cpu.insert(pid, jiffies);
+            pid_bucket.insert(pid, bucket);
+
+            if matches!(bucket, "browser" | "compositor" | "encoder") {
+                read_proc_drm_fdinfo(pid, bucket, &proc_dir, &mut cur_drm);
+            }
+        }
+
+        // Compute per-bucket CPU delta percentages
+        let cpu_breakdown = {
+            let mut prev = self.prev_proc_cpu.lock().unwrap();
+            let mut by_bucket: HashMap<&'static str, u64> = HashMap::new();
+            if dt_total_jiffies > 0 && !prev.is_empty() {
+                for (&pid, &cur_j) in &cur_proc_cpu {
+                    if let Some(&prev_j) = prev.get(&pid)
+                        && let Some(&bucket) = pid_bucket.get(&pid)
+                    {
+                        let dj = cur_j.saturating_sub(prev_j);
+                        *by_bucket.entry(bucket).or_insert(0) += dj;
+                    }
+                }
+            }
+            *prev = cur_proc_cpu;
+
+            if dt_total_jiffies == 0 {
+                Vec::new()
+            } else {
+                let raw: Vec<(&'static str, f32)> = by_bucket
+                    .into_iter()
+                    .map(|(k, dj)| (k, (dj as f64 / dt_total_jiffies as f64 * 100.0) as f32))
+                    .collect();
+                build_breakdown_slices(&raw, cpu_percent, 0.2)
+            }
+        };
+
+        // Compute per-bucket DRM GPU engine delta percentages
+        let gpu_breakdown = {
+            let now = Instant::now();
+            let mut prev = self.prev_drm_gpu.lock().unwrap();
+            let mut by_bucket: HashMap<&'static str, u64> = HashMap::new();
+            let dt_ns = if let Some((prev_t, ref prev_map)) = *prev {
+                let elapsed = now.duration_since(prev_t).as_nanos() as f64;
+                if elapsed > 0.0 {
+                    for (&key, &(bucket, cur_ns)) in &cur_drm {
+                        if let Some(&prev_ns) = prev_map.get(&key) {
+                            let dns = cur_ns.saturating_sub(prev_ns);
+                            *by_bucket.entry(bucket).or_insert(0) += dns;
+                        }
+                    }
+                }
+                elapsed
+            } else {
+                0.0
+            };
+
+            let next_map: HashMap<(u32, u64), u64> =
+                cur_drm.into_iter().map(|(k, (_, ns))| (k, ns)).collect();
+            *prev = Some((now, next_map));
+
+            if dt_ns <= 0.0 {
+                Vec::new()
+            } else {
+                let raw: Vec<(&'static str, f32)> = by_bucket
+                    .into_iter()
+                    .map(|(k, dns)| (k, (dns as f64 / dt_ns * 100.0) as f32))
+                    .collect();
+                build_breakdown_slices(&raw, gpu_percent, 0.3)
+            }
+        };
+
+        (cpu_breakdown, gpu_breakdown)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_proc_stat(stat: &str) -> Option<(&str, u64)> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let comm = &stat[open + 1..close];
+    let rest = stat.get(close + 2..)?;
+    let mut fields = rest.split_whitespace();
+    // After ") ", field 0 is state (stat field 3), so utime (field 14) is index 11 and stime (field 15) is index 12.
+    let utime = fields.nth(11)?.parse::<u64>().ok()?;
+    let stime = fields.next()?.parse::<u64>().ok()?;
+    Some((comm, utime.saturating_add(stime)))
+}
+
+#[cfg(target_os = "linux")]
+fn classify_process(comm: &str) -> Option<&'static str> {
+    if comm.starts_with("chrom") {
+        Some("browser")
+    } else if comm == "sway" || comm == "cage" {
+        Some("compositor")
+    } else if comm == "wf-recorder"
+        || comm == "ffmpeg"
+        || comm.starts_with("gst-launch")
+        || comm.starts_with("livemap-streame")
+    {
+        Some("encoder")
+    } else if comm.starts_with("bgp-collector") {
+        Some("collector")
+    } else if comm.starts_with("livemap-coordin") {
+        Some("coordinator")
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn bucket_label(id: &str) -> &'static str {
+    match id {
+        "browser" => "Browser",
+        "compositor" => "Compositor",
+        "encoder" => "Encoder",
+        "collector" => "Collector",
+        "coordinator" => "Coordinator",
+        _ => "Other",
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_proc_drm_fdinfo(
+    pid: u32,
+    bucket: &'static str,
+    proc_dir: &std::path::Path,
+    out: &mut HashMap<(u32, u64), (&'static str, u64)>,
+) {
+    let Ok(fds) = std::fs::read_dir(proc_dir.join("fdinfo")) else {
+        return;
+    };
+    for fd in fds.flatten() {
+        let Ok(text) = std::fs::read_to_string(fd.path()) else {
+            continue;
+        };
+        let mut client_id: Option<u64> = None;
+        let mut engine_ns: u64 = 0;
+        let mut saw_engine = false;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("drm-client-id:") {
+                client_id = rest.trim().parse::<u64>().ok();
+            } else if line.starts_with("drm-engine-")
+                && let Some((_, val)) = line.split_once(':')
+                && let Some(num_str) = val.trim().strip_suffix("ns")
+                && let Ok(ns) = num_str.trim().parse::<u64>()
+            {
+                engine_ns = engine_ns.saturating_add(ns);
+                saw_engine = true;
+            }
+        }
+        if let Some(cid) = client_id
+            && saw_engine
+        {
+            out.entry((pid, cid))
+                .and_modify(|e| {
+                    if engine_ns > e.1 {
+                        e.1 = engine_ns;
+                    }
+                })
+                .or_insert((bucket, engine_ns));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn build_breakdown_slices(
+    raw: &[(&'static str, f32)],
+    total_pct: f32,
+    min_pct: f32,
+) -> Vec<ResourceSlice> {
+    const ORDER: [&str; 5] = [
+        "browser",
+        "compositor",
+        "encoder",
+        "collector",
+        "coordinator",
+    ];
+    let mut vals: Vec<(&'static str, f32)> = ORDER
+        .iter()
+        .filter_map(|&id| {
+            let v = raw
+                .iter()
+                .filter(|(k, _)| *k == id)
+                .map(|(_, p)| *p)
+                .sum::<f32>();
+            if v > 0.0 { Some((id, v)) } else { None }
+        })
+        .collect();
+
+    let known_sum: f32 = vals.iter().map(|(_, v)| *v).sum();
+    if known_sum > total_pct && known_sum > 0.0 {
+        let scale = total_pct / known_sum;
+        for (_, v) in &mut vals {
+            *v *= scale;
+        }
+    }
+
+    let scaled_sum: f32 = vals.iter().map(|(_, v)| *v).sum();
+    let other = (total_pct - scaled_sum).max(0.0);
+
+    let mut slices: Vec<ResourceSlice> = vals
+        .into_iter()
+        .filter(|(_, v)| *v >= min_pct)
+        .map(|(id, percent)| ResourceSlice {
+            id: id.to_string(),
+            label: bucket_label(id).to_string(),
+            percent,
+        })
+        .collect();
+
+    if other >= min_pct {
+        slices.push(ResourceSlice {
+            id: "other".to_string(),
+            label: "Other".to_string(),
+            percent: other,
+        });
+    }
+    slices
 }
 
 fn read_hostname() -> String {

@@ -55,9 +55,9 @@ use crate::proto::coordinator::v1::{
     GetEventLogRequest, GetEventLogResponse, GetRecentDailyPostsResponse, NetworkConfig,
     OutputActionRequest, OutputIdRequest, OutputPlatform, OutputState, OutputStatus,
     OverlayMessageConfig, OverlayPosition, PipConfig, PipPosition, PlatformAccountRequest,
-    PreviewMeta as ProtoPreviewMeta, QueueMetric as ProtoQueueMetric, SaveOutputRequest,
-    StreamKeysStatus, StreamMetadataConfig, SystemStatus,
-    TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
+    PreviewMeta as ProtoPreviewMeta, QueueMetric as ProtoQueueMetric,
+    ResourceSlice as ProtoResourceSlice, SaveOutputRequest, StreamKeysStatus, StreamMetadataConfig,
+    SystemStatus, TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
     TimelapseStatus as ProtoTimelapseStatus, TitleScheduleRule, TrackInfo,
     TriggerDailyUploadRequest, UpdateCaptureConfigRequest, UpdateNetworkConfigRequest,
     UpdateOutputKeyRequest, UpdateOutputResponse, UpdateOutputVisibilityRequest,
@@ -362,6 +362,26 @@ impl CoordinatorState {
                 uptime_seconds: sys.uptime_seconds,
                 disk_used_bytes: sys.disk_used_bytes,
                 disk_total_bytes: sys.disk_total_bytes,
+                cpu_breakdown: sys
+                    .cpu_breakdown
+                    .into_iter()
+                    .map(|s| ProtoResourceSlice {
+                        id: s.id,
+                        label: s.label,
+                        percent: s.percent,
+                        ..Default::default()
+                    })
+                    .collect(),
+                gpu_breakdown: sys
+                    .gpu_breakdown
+                    .into_iter()
+                    .map(|s| ProtoResourceSlice {
+                        id: s.id,
+                        label: s.label,
+                        percent: s.percent,
+                        ..Default::default()
+                    })
+                    .collect(),
                 ..Default::default()
             }),
             outputs,
