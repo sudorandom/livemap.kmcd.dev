@@ -8,10 +8,12 @@ use axum::routing::get;
 use buffa::{EnumValue, MessageField};
 use chrono::{Timelike, Utc};
 use clap::{Parser, Subcommand};
+use connectrpc::websocket::WebSocketConfig;
 use connectrpc::{
-    ConnectError, RequestContext, Response as ServiceResponse, ServiceRequest, ServiceResult,
-    ServiceStream,
+    ConnectError, ConnectRpcService, InboundStream, RequestContext, Response as ServiceResponse,
+    ServiceRequest, ServiceResult, ServiceStream,
 };
+use futures::StreamExt;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -58,8 +60,9 @@ use crate::proto::coordinator::v1::{
     TimelapseStatus as ProtoTimelapseStatus, TitleScheduleRule, TrackInfo,
     TriggerDailyUploadRequest, UpdateCaptureConfigRequest, UpdateNetworkConfigRequest,
     UpdateOutputKeyRequest, UpdateOutputResponse, UpdateOutputVisibilityRequest,
-    UpdateOutputVisibilityResponse, UpdateStreamKeysRequest, ViewCommand, ViewState, ViewerCommand,
-    ViewerHello, ViewerSessionInfo as ProtoViewerSessionInfo, ViewerTelemetry,
+    UpdateOutputVisibilityResponse, UpdateStreamKeysRequest, ViewCommand, ViewState,
+    ViewerClientMessage, ViewerCommand, ViewerHello, ViewerSessionInfo as ProtoViewerSessionInfo,
+    ViewerTelemetry, viewer_client_message,
 };
 
 const FILE_DESCRIPTOR_SET: &[u8] =
@@ -491,6 +494,95 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
             message: "ok".to_string(),
             ..Default::default()
         }))
+    }
+
+    async fn viewer_channel(
+        &self,
+        _ctx: RequestContext,
+        mut requests: InboundStream<ViewerClientMessage>,
+    ) -> ServiceResult<ServiceStream<ViewerCommand>> {
+        let initial = self.state.build_viewer_command(false);
+        let mut rx_bcast = self.state.viewer_cmd_tx.subscribe();
+        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        let streams_ref = self.state.streams.clone();
+        tokio::spawn(async move {
+            if tx.send(Ok(initial)).await.is_err() {
+                return;
+            }
+            let mut registered_sid: Option<String> = None;
+            let mut is_preview = false;
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    inbound = requests.next() => {
+                        match inbound {
+                            Some(Ok(msg_ref)) => {
+                                let msg = msg_ref.to_owned_message();
+                                match msg.payload {
+                                    Some(viewer_client_message::Payload::Hello(hello)) => {
+                                        is_preview = pipeline::is_preview_session(
+                                            &hello.session_id,
+                                            &hello.mode,
+                                        );
+                                        if !is_preview {
+                                            streams_ref.register_viewer_hello(
+                                                &hello.session_id,
+                                                &hello.mode,
+                                            );
+                                            log::info!(
+                                                "[ViewerC2] Connected viewer (ConnectRPC WS) session={} mode={}",
+                                                hello.session_id,
+                                                hello.mode
+                                            );
+                                            registered_sid = Some(hello.session_id);
+                                        }
+                                    }
+                                    Some(viewer_client_message::Payload::Telemetry(t)) => {
+                                        if !is_preview {
+                                            let sid = if t.session_id.is_empty() {
+                                                registered_sid.as_deref().unwrap_or("")
+                                            } else {
+                                                t.session_id.as_str()
+                                            };
+                                            if !sid.is_empty() {
+                                                streams_ref.record_viewer_telemetry(
+                                                    sid,
+                                                    t.ready,
+                                                    t.fps,
+                                                    t.js_heap_used_bytes,
+                                                    &t.last_error,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            Some(Err(_)) | None => break,
+                        }
+                    }
+                    msg = rx_bcast.recv() => {
+                        match msg {
+                            Ok(cmd) => {
+                                if tx.send(Ok(cmd)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+            if let Some(sid) = registered_sid {
+                streams_ref.unregister_viewer_session(&sid);
+                log::info!(
+                    "[ViewerC2] Disconnected viewer (ConnectRPC WS) session={}",
+                    sid
+                );
+            }
+        });
+        Ok(ServiceResponse::new(Box::pin(ReceiverStream::new(rx))))
     }
 
     async fn start_output(
@@ -3030,7 +3122,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_state(state.clone());
 
-    let rpc_service = rpc_router.into_axum_service();
+    let mut allowed_ws_origins = vec![
+        "http://127.0.0.1:5173".to_string(),
+        "http://localhost:5173".to_string(),
+    ];
+    if !cli.public_url.trim().is_empty() {
+        allowed_ws_origins.push(cli.public_url.trim_end_matches('/').to_string());
+    }
+    let ws_config = WebSocketConfig::new().with_allowed_origins(allowed_ws_origins);
+    let rpc_service = ConnectRpcService::new(rpc_router).with_websocket(ws_config);
     let app = axum::Router::new()
         .merge(api_router)
         .route(

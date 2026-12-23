@@ -28,7 +28,7 @@ bytes = "1.11.1"
 chrono = "0.4.44"
 crc32fast = "1.5"
 flate2 = "1.1"
-connectrpc = { version = "0.10.0", features = ["server", "client", "axum"] }
+connectrpc = { version = "0.10.0", features = ["server", "client", "axum", "websocket"] }
 connectrpc-reflection = "0.10.0"
 futures = "0.3.31"
 ipnet = { version = "2.12.0", features = ["serde"] }

@@ -1,8 +1,11 @@
+import { create, type MessageInitShape } from '@bufbuild/protobuf';
 import { createClient } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
 import {
   CoordinatorService,
   OverlayPosition,
+  ViewerClientMessageSchema,
+  type ViewerClientMessage,
   type ViewerCommand,
 } from '../gen/coordinator/v1/coordinator_pb';
 import type { SlideId } from '../engine/slideRotation';
@@ -143,7 +146,9 @@ interface TelemetryProvider {
 }
 
 /**
- * Resilient ConnectRPC client for CoordinatorService.
+ * Resilient ConnectRPC client for CoordinatorService using ConnectRPC's
+ * bidirectional WebSocket streaming RPC (`ViewerChannel`), so commands and
+ * periodic browser telemetry share a single persistent WebSocket connection.
  * If the coordinator is offline or unreachable, the map viewer continues working
  * completely normally and silently retries with exponential backoff.
  */
@@ -156,6 +161,7 @@ export class CoordinatorClient {
   private abortController: AbortController | null = null;
   private initialTelemetryTimer: number | null = null;
   private telemetryTimer: number | null = null;
+  private closeRequestStream: (() => void) | null = null;
   private stopped = false;
 
   constructor(
@@ -180,42 +186,18 @@ export class CoordinatorClient {
     });
     const client = createClient(CoordinatorService, transport);
 
-    void this.runCommandStream(client);
-
-    // Ephemeral preview screenshot captures subscribe to layout/overlay state only
-    // and never report telemetry or appear as active viewers.
-    if (this.mode === 'preview') {
-      return;
-    }
-
-    const sendTelemetry = () => {
-      if (this.stopped) return;
-      const perfMem = (performance as Performance & {
-        memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
-      }).memory;
-      void client
-        .reportViewerTelemetry({
-          sessionId: this.sessionId,
-          ready: true,
-          fps: this.telemetryProvider.getFps(),
-          jsHeapUsedBytes: BigInt(Math.round(perfMem?.usedJSHeapSize ?? 0)),
-          jsHeapLimitBytes: BigInt(Math.round(perfMem?.jsHeapSizeLimit ?? 0)),
-          activeSlide: this.telemetryProvider.getActiveSlide(),
-          lastError: this.telemetryProvider.getLastError(),
-          timestamp: BigInt(Math.floor(Date.now() / 1000)),
-        })
-        .catch(() => {
-          // Silently ignore while coordinator is offline
-        });
-    };
-
-    this.initialTelemetryTimer = window.setTimeout(sendTelemetry, 1000);
-    this.telemetryTimer = window.setInterval(sendTelemetry, 5000);
+    void this.runViewerChannel(client);
   }
 
   stop(): void {
     this.stopped = true;
+    this.clearTelemetryTimers();
+    this.closeRequestStream?.();
+    this.closeRequestStream = null;
     this.abortController?.abort();
+  }
+
+  private clearTelemetryTimers(): void {
     if (this.initialTelemetryTimer !== null) {
       window.clearTimeout(this.initialTelemetryTimer);
       this.initialTelemetryTimer = null;
@@ -226,17 +208,111 @@ export class CoordinatorClient {
     }
   }
 
-  private async runCommandStream(
+  private buildTelemetryMessage(): ViewerClientMessage {
+    const perfMem = (performance as Performance & {
+      memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+    }).memory;
+    return create(ViewerClientMessageSchema, {
+      payload: {
+        case: 'telemetry',
+        value: {
+          sessionId: this.sessionId,
+          ready: true,
+          fps: this.telemetryProvider.getFps(),
+          jsHeapUsedBytes: BigInt(Math.round(perfMem?.usedJSHeapSize ?? 0)),
+          jsHeapLimitBytes: BigInt(Math.round(perfMem?.jsHeapSizeLimit ?? 0)),
+          activeSlide: this.telemetryProvider.getActiveSlide(),
+          lastError: this.telemetryProvider.getLastError(),
+          timestamp: BigInt(Math.floor(Date.now() / 1000)),
+        },
+      },
+    });
+  }
+
+  private createRequestQueue() {
+    const buffer: ViewerClientMessage[] = [];
+    let waiting: ((res: IteratorResult<ViewerClientMessage>) => void) | null = null;
+    let closed = false;
+
+    const push = (init: MessageInitShape<typeof ViewerClientMessageSchema>) => {
+      if (closed) return;
+      const msg = create(ViewerClientMessageSchema, init);
+      if (waiting) {
+        const resolve = waiting;
+        waiting = null;
+        resolve({ value: msg, done: false });
+      } else {
+        buffer.push(msg);
+      }
+    };
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (waiting) {
+        const resolve = waiting;
+        waiting = null;
+        resolve({ value: undefined, done: true });
+      }
+    };
+
+    const iterable: AsyncIterable<ViewerClientMessage> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next(): Promise<IteratorResult<ViewerClientMessage>> {
+            if (buffer.length > 0) {
+              return Promise.resolve({ value: buffer.shift()!, done: false });
+            }
+            if (closed) {
+              return Promise.resolve({ value: undefined, done: true });
+            }
+            return new Promise((resolve) => {
+              waiting = resolve;
+            });
+          },
+          return(): Promise<IteratorResult<ViewerClientMessage>> {
+            close();
+            return Promise.resolve({ value: undefined, done: true });
+          },
+        };
+      },
+    };
+
+    return { iterable, push, close };
+  }
+
+  private async runViewerChannel(
     client: ReturnType<typeof createClient<typeof CoordinatorService>>,
   ): Promise<void> {
     let backoffMs = 2000;
     while (!this.stopped) {
       this.abortController = new AbortController();
+      const queue = this.createRequestQueue();
+      this.closeRequestStream = queue.close;
+
+      // First message identifies this viewer session and mode over the bidi WebSocket.
+      queue.push({
+        payload: {
+          case: 'hello',
+          value: { sessionId: this.sessionId, mode: this.mode },
+        },
+      });
+
+      // Ephemeral preview screenshot captures subscribe to layout/overlay state only
+      // and never report telemetry or appear as active viewers.
+      if (this.mode !== 'preview') {
+        const pushTelemetry = () => {
+          if (this.stopped) return;
+          queue.push(this.buildTelemetryMessage());
+        };
+        this.initialTelemetryTimer = window.setTimeout(pushTelemetry, 1000);
+        this.telemetryTimer = window.setInterval(pushTelemetry, 5000);
+      }
+
       try {
-        const stream = client.subscribeViewerCommands(
-          { sessionId: this.sessionId, mode: this.mode },
-          { signal: this.abortController.signal },
-        );
+        const stream = client.viewerChannel(queue.iterable, {
+          signal: this.abortController.signal,
+        });
         for await (const cmd of stream) {
           if (this.stopped) break;
           backoffMs = 2000;
@@ -252,6 +328,12 @@ export class CoordinatorClient {
         }
       } catch {
         // Coordinator unreachable; keep viewer running normally and retry periodically
+      } finally {
+        this.clearTelemetryTimers();
+        queue.close();
+        if (this.closeRequestStream === queue.close) {
+          this.closeRequestStream = null;
+        }
       }
 
       if (this.stopped) break;

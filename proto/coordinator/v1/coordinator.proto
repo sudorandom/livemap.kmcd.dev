@@ -503,6 +503,13 @@ message ViewerTelemetry {
     int64 timestamp = 8;
 }
 
+message ViewerClientMessage {
+    oneof payload {
+        ViewerHello hello = 1;
+        ViewerTelemetry telemetry = 2;
+    }
+}
+
 message GetChatHistoryRequest {
     uint32 limit = 1;
 }
@@ -555,6 +562,7 @@ service CoordinatorService {
     rpc StreamStatus(Empty) returns (stream CoordinatorStatus);
     rpc SubscribeViewerCommands(ViewerHello) returns (stream ViewerCommand);
     rpc ReportViewerTelemetry(ViewerTelemetry) returns (Ack);
+    rpc ViewerChannel(stream ViewerClientMessage) returns (stream ViewerCommand);
     rpc StartOutput(OutputActionRequest) returns (Ack);
     rpc StopOutput(OutputActionRequest) returns (Ack);
     rpc RestartOutput(OutputActionRequest) returns (Ack);
