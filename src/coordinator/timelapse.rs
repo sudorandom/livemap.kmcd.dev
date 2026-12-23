@@ -248,8 +248,11 @@ impl TimelapseManager {
         let file_name = format!("livemap-timelapse-{stamp}.mp4");
         let out_mp4 = self.timelapse_dir.join(&file_name);
 
+        // Target ~288 keyframes across the window (e.g. 5-min buckets for 24h) so the viewer's
+        // C2 Cubic B-Spline interpolates smoothly without downloading 1,440 1-minute frames (~600 MB).
+        let bucket_sec = ((hours * 3600) / 288).clamp(60, 1800);
         let viewer_url = format!(
-            "{}/viewer/?endpoint={}&mode=timelapse&hours={hours}&duration={duration_sec}&loop=0&autoplay=1&legend=1",
+            "{}/viewer/?endpoint={}&mode=timelapse&hours={hours}&bucket={bucket_sec}&duration={duration_sec}&loop=0&autoplay=1&legend=1",
             self.local_viewer_base.trim_end_matches('/'),
             self.collector_url.trim_end_matches('/'),
         );

@@ -105,8 +105,9 @@ function readConfigFromUrl(): ViewerConfig {
     const hoursRaw = Number.parseFloat(params.get('hours') ?? '');
     const hours = Number.isFinite(hoursRaw) && hoursRaw > 0 && hoursRaw <= 72 ? hoursRaw : 24;
     const bucketRaw = Number.parseInt(params.get('bucket') ?? params.get('window') ?? '', 10);
+    const defaultBucket = Math.min(1800, Math.max(60, Math.round((hours * 3600) / 288)));
     const bucketSeconds =
-      Number.isFinite(bucketRaw) && bucketRaw >= 60 && bucketRaw <= 3600 ? bucketRaw : 60;
+      Number.isFinite(bucketRaw) && bucketRaw >= 60 && bucketRaw <= 3600 ? bucketRaw : defaultBucket;
     const speedRaw = Number.parseFloat(params.get('speed') ?? params.get('fps') ?? '');
     const framesPerSecond =
       Number.isFinite(speedRaw) && speedRaw >= 0.5 && speedRaw <= 60 ? speedRaw : 6;

@@ -802,12 +802,15 @@ pub async fn record_timelapse_mp4(
         }
 
         on_progress(10, "Loading collector history & WebGL assets...".to_string());
-        let load_deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        let load_deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         let mut eval_id: u64 = 10;
+        let mut last_state_dbg = "null".to_string();
         let total_frames: u64;
         loop {
             if std::time::Instant::now() >= load_deadline {
-                return Err("Timed out waiting for timelapse history to load".to_string());
+                return Err(format!(
+                    "Timed out waiting for timelapse history to load (last state: {last_state_dbg})"
+                ));
             }
             eval_id += 1;
             let cmd = serde_json::json!({
@@ -832,6 +835,7 @@ pub async fn record_timelapse_mp4(
                     && val.get("id").and_then(|v| v.as_u64()) == Some(eval_id)
                 {
                     if let Some(s) = val.pointer("/result/result/value").and_then(|v| v.as_str()) {
+                        last_state_dbg = s.to_string();
                         state_val = serde_json::from_str::<Value>(s).ok();
                     }
                     break;
