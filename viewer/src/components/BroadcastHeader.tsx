@@ -18,7 +18,7 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
   const utcIso = utcDate.toISOString();
   const utcTime = utcIso.slice(11, 19);
 
-  const badge =
+  const badge: { label: string | null; dot: string; text: string } =
     connectionState === 'demo'
       ? { label: 'SIMULATION', dot: '#ffa033', text: '#ffd08f' }
       : connectionState === 'reconnecting'
@@ -27,7 +27,7 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
           ? { label: 'CONNECTING', dot: '#5fd4ff', text: '#b3ebff' }
           : loadingHistorical
             ? { label: 'SYNCING', dot: '#c285ff', text: '#e3ccff' }
-            : { label: 'LIVE', dot: '#ff3b4e', text: '#ff737e' };
+            : { label: null, dot: '#ff3b4e', text: '#ff737e' };
 
   const activeAlertCount = cloudflareOutages.filter((o) => o.ongoing).length;
 
@@ -47,12 +47,14 @@ export function BroadcastTitleBadge({ telemetry }: BroadcastHeaderProps) {
         <span className="font-display font-bold tracking-[0.05em] text-[1.05rem] leading-none text-[#f7fafe]">
           livemap.kmcd.dev
         </span>
-        <span
-          className="font-mono-num text-[0.66rem] font-bold tracking-[0.08em] px-[0.4rem] py-[0.14rem] rounded-[0.2rem] bg-white/8 border border-white/15"
-          style={{ color: badge.text }}
-        >
-          {badge.label}
-        </span>
+        {badge.label && (
+          <span
+            className="font-mono-num text-[0.66rem] font-bold tracking-[0.08em] px-[0.4rem] py-[0.14rem] rounded-[0.2rem] bg-white/8 border border-white/15"
+            style={{ color: badge.text }}
+          >
+            {badge.label}
+          </span>
+        )}
       </div>
 
       <div className="h-[0.92rem] w-px bg-[rgba(140,188,236,0.22)]" />
