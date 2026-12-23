@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::RwLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -222,6 +223,7 @@ impl FlvBroadcaster {
         out_name: String,
         out_fifo: PathBuf,
         mut stop_rx: watch::Receiver<bool>,
+        video_started: Arc<AtomicBool>,
     ) -> tokio::task::JoinHandle<()> {
         let mut rx = self.tx.subscribe();
         let mut closed_rx = self.closed_rx.clone();
@@ -322,6 +324,7 @@ impl FlvBroadcaster {
                     }
                     if ts_base.is_none() {
                         ts_base = Some(tag.timestamp_ms);
+                        video_started.store(true, Ordering::Release);
                     }
                     synced = true;
                 }

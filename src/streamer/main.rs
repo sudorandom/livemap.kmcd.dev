@@ -955,7 +955,11 @@ impl StreamerState {
             _ => "null".to_string(),
         };
 
-        // Per-output audio FIFO fed from the streamer's continuous audio/silence broadcast hub
+        // Per-output audio FIFO fed from the streamer's continuous audio/silence broadcast hub.
+        // For shared Wayland FLV fan-out, `audio_gate` holds audio writes after FFmpeg's initial
+        // 32 KB probe until the first IDR keyframe is written to `video_fifo`, preventing the
+        // 0-2s IDR wait from stuffing `audio_fifo` ahead of video.
+        let audio_gate = Arc::new(AtomicBool::new(false));
         let mut audio_fifo_path: Option<PathBuf> = None;
         let mut audio_fifo_probe: Option<std::fs::File> = None;
         let mut audio_task: Option<tokio::task::JoinHandle<()>> = None;
@@ -968,6 +972,7 @@ impl StreamerState {
                 let audio_tx = self.audio_tx.clone();
                 let fifo_for_writer = fifo.clone();
                 let out_name_aud = req.name.clone();
+                let gate_for_writer = audio_gate.clone();
                 let writer_handle = tokio::spawn(async move {
                     // Open write end in a loop; blocks until FFmpeg opens read end
                     loop {
@@ -978,9 +983,16 @@ impl StreamerState {
                         {
                             Ok(mut file) => {
                                 let mut rx = audio_tx.subscribe();
+                                let mut probe_bytes = 0usize;
                                 loop {
                                     match rx.recv().await {
                                         Ok(chunk) => {
+                                            if !gate_for_writer.load(Ordering::Acquire) {
+                                                if probe_bytes >= 32_768 {
+                                                    continue;
+                                                }
+                                                probe_bytes += chunk.len();
+                                            }
                                             if file.write_all(&chunk).await.is_err() {
                                                 break;
                                             }
@@ -1110,7 +1122,8 @@ impl StreamerState {
             video_fifo_probe = expand_fifo_buffer(&vfifo, target_fifo_bytes);
 
             let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-            let fanout_handle = flv.subscribe_to_fifo(req.name.clone(), vfifo.clone(), stop_rx);
+            let fanout_handle =
+                flv.subscribe_to_fifo(req.name.clone(), vfifo.clone(), stop_rx, audio_gate.clone());
             wayland_fanout_stop = Some(stop_tx);
             wayland_fanout_task = Some(fanout_handle);
             video_fifo_path = Some(vfifo.clone());
@@ -1238,6 +1251,8 @@ impl StreamerState {
                 "48000".into(),
             ]);
         } else {
+            // Non-Wayland outputs do not wait on a shared FLV IDR keyframe, so open the audio gate immediately.
+            audio_gate.store(true, Ordering::Release);
             // Reserve AMD VCN's single hardware MJPEG decoder (`-hwaccel vaapi`) for >1080p outputs
             // (e.g. 4K YouTube). For <=1080p outputs sharing a 4K CDP source, CPU MJPEG half-IDCT
             // (`-lowres 1`) decodes 4K -> 1080p directly at ~47fps with zero VCN decode contention.
