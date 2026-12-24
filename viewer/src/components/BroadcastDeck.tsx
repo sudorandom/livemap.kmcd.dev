@@ -298,13 +298,17 @@ function StateBreakdownColumn({
   maxRate: number;
   withDivider?: boolean;
 }) {
+  const colTemplate =
+    'grid-cols-[1.15rem_minmax(0,1.65fr)_minmax(0,0.78fr)_minmax(0,0.72fr)_minmax(0,0.82fr)_minmax(0,0.72fr)]';
   return (
     <div
-      className={`flex flex-col h-full py-[0.02rem] leading-tight min-w-0${
-        withDivider ? ' border-r hud-divider pr-[1.05rem]' : ''
+      className={`flex flex-col h-full py-[0.02rem] leading-tight min-w-0 overflow-hidden${
+        withDivider ? ' border-r hud-divider pr-[0.8rem]' : ''
       }`}
     >
-      <div className="grid grid-cols-[1.15rem_minmax(6.0rem,1.25fr)_minmax(3.6rem,0.85fr)_minmax(3.4rem,0.8fr)_minmax(3.7rem,0.85fr)_minmax(3.7rem,0.85fr)] items-baseline gap-x-[0.35rem] font-mono-num text-deck-label font-semibold text-[#8ea8c4] uppercase pb-[0.14rem] border-b hud-divider">
+      <div
+        className={`grid ${colTemplate} items-baseline gap-x-[0.3rem] px-[0.2rem] font-mono-num text-deck-label font-semibold text-[#8ea8c4] uppercase pb-[0.14rem] border-b hud-divider shrink-0`}
+      >
         <span />
         <span>Type</span>
         <span className="text-right">MSG/s</span>
@@ -313,7 +317,7 @@ function StateBreakdownColumn({
         <span className="text-right">IPv6</span>
       </div>
 
-      <div className="flex-1 flex flex-col justify-evenly gap-[0.04rem] pt-[0.06rem] min-h-0">
+      <div className="flex-1 grid grid-rows-4 gap-[0.04rem] pt-[0.06rem] min-h-0">
         {rows.map((row) => {
           const active = row.rate > 0 || row.ipv4Count > 0n || row.ipv6PrefixCount > 0;
           const barPct = active
@@ -322,7 +326,7 @@ function StateBreakdownColumn({
           return (
             <div
               key={row.type}
-              className="relative grid grid-cols-[1.15rem_minmax(6.0rem,1.25fr)_minmax(3.6rem,0.85fr)_minmax(3.4rem,0.8fr)_minmax(3.7rem,0.85fr)_minmax(3.7rem,0.85fr)] items-center gap-x-[0.35rem] py-[0.08rem] px-[0.2rem] rounded-[0.22rem]"
+              className={`relative grid ${colTemplate} items-center gap-x-[0.3rem] py-[0.08rem] px-[0.2rem] rounded-[0.22rem]`}
               style={{ opacity: active ? 1 : 0.42 }}
             >
               {barPct > 0 && (
@@ -344,18 +348,18 @@ function StateBreakdownColumn({
                 {row.name}
               </span>
               <span
-                className="relative z-10 font-mono-num text-deck-value text-right font-bold"
+                className="relative z-10 font-mono-num text-deck-value text-right font-bold whitespace-nowrap"
                 style={{ color: active ? '#f7fafe' : '#859db6' }}
               >
                 {formatRate(row.rate)}
               </span>
-              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#d0e1f2]">
+              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#d0e1f2] whitespace-nowrap">
                 {formatShortNumber(row.asnCount)}
               </span>
-              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#eef5fd]">
+              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#eef5fd] whitespace-nowrap">
                 {formatShortNumber(row.ipv4PrefixCount)}
               </span>
-              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#d0e1f2]">
+              <span className="relative z-10 font-mono-num text-deck-value text-right text-[#d0e1f2] whitespace-nowrap">
                 {formatShortNumber(row.ipv6PrefixCount)}
               </span>
             </div>
@@ -1231,7 +1235,7 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'states' && (
-              <div className="grid grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)_minmax(19.5rem,0.84fr)] gap-x-[0.85rem] items-stretch h-full">
+              <div className="grid grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)_minmax(18.5rem,0.82fr)] gap-x-[0.8rem] items-stretch h-full">
                 <StateBreakdownColumn rows={leftStateRows} maxRate={maxRate} withDivider />
                 <StateBreakdownColumn rows={rightStateRows} maxRate={maxRate} />
                 <StreamStatsBlock telemetry={telemetry} />
