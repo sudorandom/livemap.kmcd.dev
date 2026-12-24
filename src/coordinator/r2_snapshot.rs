@@ -36,7 +36,10 @@ impl R2SnapshotConfig {
         let endpoint = std::env::var("R2_ENDPOINT").ok()?.trim().to_string();
         let bucket = std::env::var("R2_BUCKET").ok()?.trim().to_string();
         let access_key_id = std::env::var("R2_ACCESS_KEY_ID").ok()?.trim().to_string();
-        let secret_access_key = std::env::var("R2_SECRET_ACCESS_KEY").ok()?.trim().to_string();
+        let secret_access_key = std::env::var("R2_SECRET_ACCESS_KEY")
+            .ok()?
+            .trim()
+            .to_string();
 
         if endpoint.is_empty()
             || bucket.is_empty()
@@ -85,7 +88,10 @@ async fn post_collector_json(client: &reqwest::Client, url: &str, body: Value) -
 
 fn json_u64(v: &Value, key: &str) -> u64 {
     match v.get(key) {
-        Some(Value::Number(n)) => n.as_u64().or_else(|| n.as_f64().map(|f| f.max(0.0) as u64)).unwrap_or(0),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))
+            .unwrap_or(0),
         Some(Value::String(s)) => s.parse::<u64>().unwrap_or(0),
         _ => 0,
     }
@@ -153,7 +159,7 @@ pub fn build_snapshot_payload(
             a
         })
         .collect();
-    alert_list.sort_by(|a, b| json_u64(b, "timestamp").cmp(&json_u64(a, "timestamp")));
+    alert_list.sort_by_key(|b| std::cmp::Reverse(json_u64(b, "timestamp")));
 
     // 3. Flappiest Networks & Countries (prefer full GetFlappiestNetworks list over summary leaders)
     let flappiest_full = json_array(flappiest, "flappiestNetworks");
@@ -163,7 +169,7 @@ pub fn build_snapshot_payload(
         json_array(summary, "flappiestNetworkStats")
     };
     let mut flapping_countries = json_array(summary, "flappingCountries");
-    flapping_countries.sort_by(|a, b| json_u64(b, "flapCount").cmp(&json_u64(a, "flapCount")));
+    flapping_countries.sort_by_key(|b| std::cmp::Reverse(json_u64(b, "flapCount")));
 
     // 4. DDoS Mitigation (all countries and all origin networks)
     let mut mitigation_countries = json_array(summary, "mitigationCountries");
@@ -173,7 +179,7 @@ pub fn build_snapshot_payload(
         bt.cmp(&at)
     });
     let mut mitigation_networks = json_array(summary, "mitigations");
-    mitigation_networks.sort_by(|a, b| json_u64(b, "prefixCount").cmp(&json_u64(a, "prefixCount")));
+    mitigation_networks.sort_by_key(|b| std::cmp::Reverse(json_u64(b, "prefixCount")));
 
     // 5. Exploited CVEs (all recent CISA KEV entries + full trailing year weekly)
     let vuln_items: Vec<Value> = json_array(vulns, "vulnerabilities");
@@ -403,15 +409,13 @@ fn sign_sigv4_put(
     );
     let signed_headers = "cache-control;content-type;host;x-amz-content-sha256;x-amz-date";
 
-    let canonical_request = format!(
-        "PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-    );
+    let canonical_request =
+        format!("PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
     let canonical_request_hash = hex_encode(&sha256(canonical_request.as_bytes()));
 
     let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
-    let string_to_sign = format!(
-        "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_request_hash}"
-    );
+    let string_to_sign =
+        format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_request_hash}");
 
     let k_secret = format!("AWS4{secret_access_key}");
     let k_date = hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes());

@@ -28,9 +28,9 @@ pub mod chat;
 pub mod db;
 pub mod digest;
 pub mod oauth;
-pub mod r2_snapshot;
 pub mod pipeline;
 pub mod platform_api;
+pub mod r2_snapshot;
 pub mod sysmon;
 pub mod timelapse;
 
