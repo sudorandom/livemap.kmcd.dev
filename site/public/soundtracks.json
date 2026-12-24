@@ -1,8 +1,32 @@
 {
   "album": "BGP Live Stream Sessions",
   "artist": "livemap.kmcd.dev",
-  "count": 24,
+  "count": 37,
   "tracks": [
+    {
+      "slug": "Anycast_Skyline",
+      "title": "Anycast Skyline",
+      "genre": "80s Outrun / Synthwave",
+      "style": "synthwave",
+      "styleLabel": "Synthwave",
+      "badgeClass": "is-chill",
+      "bpm": 108,
+      "durationSec": 186,
+      "sizeLabel": "4.2 MB",
+      "source": "Anycast_Skyline.csd"
+    },
+    {
+      "slug": "Daytime_Moon",
+      "title": "Daytime Moon",
+      "genre": "90s Anime Twilight / Dream Synth",
+      "style": "synthwave",
+      "styleLabel": "Synthwave",
+      "badgeClass": "is-chill",
+      "bpm": 98,
+      "durationSec": 187,
+      "sizeLabel": "4.3 MB",
+      "source": "Daytime_Moon.csd"
+    },
     {
       "slug": "Midnight_Compiler_Loop",
       "title": "Midnight Compiler Loop",
@@ -50,6 +74,18 @@
       "durationSec": 201,
       "sizeLabel": "4.6 MB",
       "source": "Dark_Mode_Telemetry.csd"
+    },
+    {
+      "slug": "Neon_Rain",
+      "title": "Neon Rain",
+      "genre": "Rain Noir / Cinematic Synth",
+      "style": "chillwave",
+      "styleLabel": "Chillwave",
+      "badgeClass": "is-chill",
+      "bpm": 76,
+      "durationSec": 197,
+      "sizeLabel": "4.5 MB",
+      "source": "Neon_Rain.csd"
     },
     {
       "slug": "Resonance_Drift",
@@ -100,6 +136,30 @@
       "source": "Submarine_Fiber_Pulse.csd"
     },
     {
+      "slug": "Abyssal_Drift",
+      "title": "Abyssal Drift",
+      "genre": "Deep Space / Underwater Ambient",
+      "style": "ambient",
+      "styleLabel": "Ambient",
+      "badgeClass": "is-ambient",
+      "bpm": 74,
+      "durationSec": 193,
+      "sizeLabel": "4.4 MB",
+      "source": "Abyssal_Drift.csd"
+    },
+    {
+      "slug": "Cold_Cathedral",
+      "title": "Cold Cathedral",
+      "genre": "Dark Gothic Ambient",
+      "style": "ambient",
+      "styleLabel": "Ambient",
+      "badgeClass": "is-ambient",
+      "bpm": 72,
+      "durationSec": 183,
+      "sizeLabel": "4.2 MB",
+      "source": "Cold_Cathedral.csd"
+    },
+    {
       "slug": "Coral_Thermocline",
       "title": "Coral Thermocline",
       "genre": "Ambient / Underwater Electronica",
@@ -110,6 +170,30 @@
       "durationSec": 233,
       "sizeLabel": "5.3 MB",
       "source": "Coral_Thermocline.csd"
+    },
+    {
+      "slug": "Glass_Lullaby",
+      "title": "Glass Lullaby",
+      "genre": "Ethereal Music-Box Ambient",
+      "style": "ambient",
+      "styleLabel": "Ambient",
+      "badgeClass": "is-ambient",
+      "bpm": 84,
+      "durationSec": 194,
+      "sizeLabel": "4.4 MB",
+      "source": "Glass_Lullaby.csd"
+    },
+    {
+      "slug": "Northern_Road",
+      "title": "Northern Road",
+      "genre": "Pastoral Folk Ambient",
+      "style": "ambient",
+      "styleLabel": "Ambient",
+      "badgeClass": "is-ambient",
+      "bpm": 90,
+      "durationSec": 184,
+      "sizeLabel": "4.2 MB",
+      "source": "Northern_Road.csd"
     },
     {
       "slug": "Amber_Leaf_Latency",
@@ -196,6 +280,18 @@
       "source": "Packet_Loss_at_3AM.csd"
     },
     {
+      "slug": "Acid_Trace",
+      "title": "Acid Trace",
+      "genre": "Dark Acid / Industrial Electro",
+      "style": "acid_house",
+      "styleLabel": "Acid House",
+      "badgeClass": "is-acid",
+      "bpm": 126,
+      "durationSec": 181,
+      "sizeLabel": "4.1 MB",
+      "source": "Acid_Trace.csd"
+    },
+    {
       "slug": "Convergence_Wave",
       "title": "Convergence Wave",
       "genre": "Progressive Acid House",
@@ -218,6 +314,18 @@
       "durationSec": 302,
       "sizeLabel": "6.9 MB",
       "source": "Autonomous_System_Zero.csd"
+    },
+    {
+      "slug": "Ghost_Signal",
+      "title": "Ghost Signal",
+      "genre": "Cyber Breakbeat / SAC Electro",
+      "style": "tech_noir",
+      "styleLabel": "Tech Noir",
+      "badgeClass": "is-acid",
+      "bpm": 134,
+      "durationSec": 183,
+      "sizeLabel": "4.2 MB",
+      "source": "Ghost_Signal.csd"
     },
     {
       "slug": "Kernel_Panic_Sequence",
@@ -251,8 +359,8 @@
       "styleLabel": "Suspense Suite",
       "badgeClass": "is-suspense",
       "bpm": 114,
-      "durationSec": 51,
-      "sizeLabel": "1.2 MB",
+      "durationSec": 554,
+      "sizeLabel": "13 MB",
       "source": "Blackout_Cascade_Suite.csd"
     },
     {
@@ -290,6 +398,54 @@
       "durationSec": 303,
       "sizeLabel": "6.9 MB",
       "source": "Zero_Day_Intrusion.csd"
+    },
+    {
+      "slug": "Iron_Elegy",
+      "title": "Iron Elegy",
+      "genre": "Orchestral Elegy / Anime Score",
+      "style": "lofi",
+      "styleLabel": "Orchestral Elegy",
+      "badgeClass": "is-house",
+      "bpm": 88,
+      "durationSec": 185,
+      "sizeLabel": "4.2 MB",
+      "source": "Iron_Elegy.csd"
+    },
+    {
+      "slug": "Midnight_Terminal",
+      "title": "Midnight Terminal",
+      "genre": "Lo-Fi Synthwave",
+      "style": "lofi",
+      "styleLabel": "Lo-Fi Synthwave",
+      "badgeClass": "is-house",
+      "bpm": 92,
+      "durationSec": 170,
+      "sizeLabel": "3.9 MB",
+      "source": "Midnight_Terminal.csd"
+    },
+    {
+      "slug": "Orbital_Lounge",
+      "title": "Orbital Lounge",
+      "genre": "Space Jazz / Bebop Noir",
+      "style": "lofi",
+      "styleLabel": "Space Jazz",
+      "badgeClass": "is-house",
+      "bpm": 112,
+      "durationSec": 182,
+      "sizeLabel": "4.2 MB",
+      "source": "Orbital_Lounge.csd"
+    },
+    {
+      "slug": "Rain_Cassette",
+      "title": "Rain Cassette",
+      "genre": "Dusty Tape Lo-Fi",
+      "style": "lofi",
+      "styleLabel": "Dusty Tape Lo-Fi",
+      "badgeClass": "is-house",
+      "bpm": 82,
+      "durationSec": 184,
+      "sizeLabel": "4.2 MB",
+      "source": "Rain_Cassette.csd"
     }
   ]
 }

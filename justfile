@@ -84,6 +84,9 @@ fauxrpc:
 		--addr=127.0.0.1:50051
 
 music out="music/out":
+	python3 music/render.py --in music/tracks/ --out "{{out}}"
+
+music-force out="music/out":
 	python3 music/render.py --in music/tracks/ --out "{{out}}" --force
 
 music-metadata out="music/out":

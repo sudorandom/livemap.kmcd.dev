@@ -202,6 +202,43 @@ def verify_mp3(mp3_path: Path) -> tuple[bool, float, float, float, str, list[int
     return ok, dur, min_body, tail_db, " | ".join(kept), silent_secs
 
 
+INCLUDE_RE = re.compile(r'^\s*#include\s+"([^"]+)"')
+
+
+def collect_dependencies(csd_path: Path) -> list[Path]:
+    """Return csd_path plus all transitively #included local files."""
+    seen: set[Path] = set()
+    stack: list[Path] = [csd_path.resolve()]
+    deps: list[Path] = []
+    while stack:
+        cur = stack.pop()
+        if cur in seen or not cur.is_file():
+            continue
+        seen.add(cur)
+        deps.append(cur)
+        try:
+            text = cur.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            m = INCLUDE_RE.match(line)
+            if m:
+                inc = (cur.parent / m.group(1)).resolve()
+                if inc not in seen and inc.is_file():
+                    stack.append(inc)
+    return deps
+
+
+def is_up_to_date(csd_path: Path, mp3_path: Path) -> bool:
+    if not mp3_path.exists() or mp3_path.stat().st_size <= 100_000:
+        return False
+    mp3_mtime = mp3_path.stat().st_mtime
+    for dep in collect_dependencies(csd_path):
+        if dep.stat().st_mtime > mp3_mtime:
+            return False
+    return True
+
+
 def process_one(
     csd_path: Path,
     out_dir: Path,
@@ -212,8 +249,8 @@ def process_one(
     force: bool,
 ) -> tuple[bool, float, str]:
     mp3_path = out_dir / f"{csd_path.stem}.mp3"
-    if not force and mp3_path.exists() and mp3_path.stat().st_size > 100_000:
-        return True, 0.0, f"SKIP {mp3_path.name} (exists)"
+    if not force and is_up_to_date(csd_path, mp3_path):
+        return True, 0.0, f"SKIP {mp3_path.name} (up to date)"
 
     meta = parse_csd_meta(csd_path)
     wav_path = tmp_dir / f"{csd_path.stem}.wav"
