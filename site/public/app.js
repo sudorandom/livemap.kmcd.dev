@@ -1,4 +1,5 @@
 import { initSoundtrackPlayer } from './player.js';
+import { initSnapshotExplorer } from './snapshot.js';
 
 const CHANNEL_ID = 'UCA9eO4Gt-Ua6lAEGzWQHQFA';
 const CHANNEL_URL = `https://www.youtube.com/channel/${CHANNEL_ID}`;
@@ -529,4 +530,5 @@ function initGallery() {
 
 initGallery();
 initSoundtrackPlayer();
+void initSnapshotExplorer();
 void detectAndMountStream();

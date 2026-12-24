@@ -16,3 +16,4 @@ __pycache__/
 /.pnpm-store/
 /dashboard/node_modules
 /dashboard/dist
+site/public/summary.local.json

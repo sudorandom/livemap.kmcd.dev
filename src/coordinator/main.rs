@@ -28,6 +28,7 @@ pub mod chat;
 pub mod db;
 pub mod digest;
 pub mod oauth;
+pub mod r2_snapshot;
 pub mod pipeline;
 pub mod platform_api;
 pub mod sysmon;
@@ -141,6 +142,15 @@ enum Commands {
         dry_run: bool,
         #[arg(long)]
         publish: bool,
+    },
+    /// Build a public R2 summary snapshot once (write to file, stdout, or upload to R2)
+    R2Snapshot {
+        /// Optional local file path to write the JSON snapshot to
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Upload the generated snapshot to Cloudflare R2 using R2_* env vars
+        #[arg(long)]
+        upload: bool,
     },
 }
 
@@ -2937,6 +2947,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
 
+    if let Some(Commands::R2Snapshot { out, upload }) = cli.command {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()?;
+        let (payload, _) = r2_snapshot::fetch_snapshot(&client, &cli.collector_url, 600)
+            .await
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Collector at {} unreachable, warming up, or returned empty summary",
+                    cli.collector_url
+                )
+            })?;
+        let pretty = serde_json::to_string_pretty(&payload)?;
+        if let Some(path) = out {
+            std::fs::write(&path, &pretty)?;
+            println!("Wrote {} ({} bytes)", path.display(), pretty.len());
+        } else if !upload {
+            println!("{pretty}");
+        }
+        if upload {
+            let cfg = r2_snapshot::R2SnapshotConfig::from_env().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Set R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY to upload"
+                )
+            })?;
+            let compact = serde_json::to_vec(&payload)?;
+            r2_snapshot::put_r2_object(&client, &cfg, &compact, "application/json; charset=utf-8")
+                .await?;
+            println!(
+                "Uploaded {}/{} ({} bytes)",
+                cfg.bucket,
+                cfg.key,
+                compact.len()
+            );
+        }
+        return Ok(());
+    }
+
     let db = db::CoordinatorDb::open(&cli.db_path)?;
 
     if let Some(Commands::DailyPost { dry_run, publish }) = cli.command {
@@ -3091,6 +3139,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         timelapse,
         viewer_cmd_tx,
     });
+
+    // Periodic Cloudflare R2 public snapshot publisher (for livemap.kmcd.dev explorer)
+    r2_snapshot::spawn_r2_snapshot_publisher(cli.collector_url.clone());
 
     // Live BGP Collector health poller (immediate check + every 5s)
     {
