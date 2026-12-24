@@ -118,10 +118,12 @@ fn json_array(v: &Value, key: &str) -> Vec<Value> {
 
 /// Builds the curated public snapshot JSON from collector RPC responses.
 /// Returns `None` if the collector is still warming up or returned empty global counts.
+#[allow(clippy::too_many_arguments)]
 pub fn build_snapshot_payload(
     summary: &Value,
     outages: &Value,
     alerts: &Value,
+    live_alerts: &Value,
     vulns: &Value,
     flappiest: &Value,
     interval_secs: u64,
@@ -149,12 +151,36 @@ pub fn build_snapshot_payload(
         })
     });
 
-    // 2. Recent BGP Alerts (every alert, trimmed of bulky sampleEvents)
+    // 2. Recent BGP Alerts (tag liveOnly alerts with `live: true`, trim bulky sampleEvents)
+    let live_keys: std::collections::HashSet<(u64, u64, String)> =
+        json_array(live_alerts, "alerts")
+            .into_iter()
+            .map(|a| {
+                (
+                    json_u64(&a, "asn"),
+                    json_u64(&a, "timestamp"),
+                    a.get("classification")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            })
+            .collect();
     let mut alert_list: Vec<Value> = json_array(alerts, "alerts")
         .into_iter()
         .map(|mut a| {
+            let key = (
+                json_u64(&a, "asn"),
+                json_u64(&a, "timestamp"),
+                a.get("classification")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            let is_live = live_keys.contains(&key);
             if let Some(obj) = a.as_object_mut() {
                 obj.remove("sampleEvents");
+                obj.insert("live".to_string(), json!(is_live));
             }
             a
         })
@@ -447,9 +473,10 @@ pub async fn fetch_snapshot(
     let alerts_url = format!("{base}/livemap.v1.LiveMapService/GetRecentAlerts");
     let vulns_url = format!("{base}/livemap.v1.LiveMapService/GetRecentVulnerabilities");
     let flappiest_url = format!("{base}/livemap.v1.LiveMapService/GetFlappiestNetworks");
-    let (outages, alerts, vulns, flappiest) = tokio::join!(
+    let (outages, alerts, live_alerts, vulns, flappiest) = tokio::join!(
         post_collector_json(client, &outages_url, json!({})),
         post_collector_json(client, &alerts_url, json!({ "liveOnly": false })),
+        post_collector_json(client, &alerts_url, json!({ "liveOnly": true })),
         post_collector_json(client, &vulns_url, json!({})),
         post_collector_json(client, &flappiest_url, json!({ "limit": 100 })),
     );
@@ -459,6 +486,7 @@ pub async fn fetch_snapshot(
         &summary,
         &outages.unwrap_or(Value::Null),
         &alerts.unwrap_or(Value::Null),
+        &live_alerts.unwrap_or(Value::Null),
         &vulns.unwrap_or(Value::Null),
         &flappiest.unwrap_or(Value::Null),
         interval_secs,
@@ -694,6 +722,7 @@ mod tests {
                 &Value::Null,
                 &Value::Null,
                 &Value::Null,
+                &Value::Null,
                 600,
                 "2026-12-24T17:00:00Z"
             )
@@ -717,6 +746,7 @@ mod tests {
             &summary,
             &json!({ "outages": [{ "id": "o1", "ongoing": true, "scope": "Test" }] }),
             &json!({ "alerts": [{ "asn": 64500, "timestamp": 100, "sampleEvents": [1, 2, 3] }] }),
+            &json!({ "alerts": [{ "asn": 64500, "timestamp": 100 }] }),
             &json!({ "vulnerabilities": [{ "cveId": "CVE-2026-0001" }], "weekly": [] }),
             &json!({ "flappiestNetworks": [{ "asn": 64501, "flapCount": 120 }] }),
             600,
@@ -729,6 +759,7 @@ mod tests {
         assert_eq!(payload["rpki"]["countries"][0]["countryCode"], "DE");
         assert_eq!(payload["ipv6"]["countries"][0]["countryCode"], "DE");
         assert_eq!(payload["flappiest"]["networks"][0]["asn"], 64501);
+        assert_eq!(payload["alerts"][0]["live"], true);
         assert!(payload["alerts"][0].get("sampleEvents").is_none());
 
         // Same data with a later timestamp must yield the exact same content hash.
@@ -736,6 +767,7 @@ mod tests {
             &summary,
             &json!({ "outages": [{ "id": "o1", "ongoing": true, "scope": "Test" }] }),
             &json!({ "alerts": [{ "asn": 64500, "timestamp": 100, "sampleEvents": [1, 2, 3] }] }),
+            &json!({ "alerts": [{ "asn": 64500, "timestamp": 100 }] }),
             &json!({ "vulnerabilities": [{ "cveId": "CVE-2026-0001" }], "weekly": [] }),
             &json!({ "flappiestNetworks": [{ "asn": 64501, "flapCount": 120 }] }),
             600,

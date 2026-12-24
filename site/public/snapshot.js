@@ -27,13 +27,23 @@ function fmtShort(n) {
   return Math.round(v).toLocaleString('en-US');
 }
 
-function fmtRelativeTime(isoOrUnix) {
-  let ts = 0;
+function parseTimestampMs(isoOrUnix) {
   if (typeof isoOrUnix === 'number') {
-    ts = isoOrUnix > 1e12 ? isoOrUnix : isoOrUnix * 1000;
-  } else if (typeof isoOrUnix === 'string') {
-    ts = Date.parse(isoOrUnix);
+    return isoOrUnix > 1e12 ? isoOrUnix : isoOrUnix * 1000;
   }
+  if (typeof isoOrUnix === 'string') {
+    const trimmed = isoOrUnix.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      return n > 1e12 ? n : n * 1000;
+    }
+    return Date.parse(trimmed);
+  }
+  return 0;
+}
+
+function fmtRelativeTime(isoOrUnix) {
+  const ts = parseTimestampMs(isoOrUnix);
   if (!ts || Number.isNaN(ts)) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return 'just now';
@@ -45,12 +55,7 @@ function fmtRelativeTime(isoOrUnix) {
 }
 
 function fmtDuration(startIsoOrUnix) {
-  let ts = 0;
-  if (typeof startIsoOrUnix === 'number') {
-    ts = startIsoOrUnix > 1e12 ? startIsoOrUnix : startIsoOrUnix * 1000;
-  } else if (typeof startIsoOrUnix === 'string') {
-    ts = Date.parse(startIsoOrUnix);
-  }
+  const ts = parseTimestampMs(startIsoOrUnix);
   if (!ts || Number.isNaN(ts)) return '';
   const mins = Math.max(1, Math.floor((Date.now() - ts) / 60_000));
   if (mins < 60) return `${mins}m`;
@@ -237,10 +242,36 @@ function buildFilterableView({ totalCount, placeholder, emptyText, renderContent
   return container;
 }
 
+function isRecentAlert(a, refMs) {
+  if (typeof a.live === 'boolean') return a.live;
+  const ts = parseTimestampMs(a.timestamp);
+  const v4 = Number(a.impactedIpv4Ips || 0);
+  const v6 = Number(a.impactedIpv6Prefixes || 0);
+  if (v4 <= 0 && v6 <= 0) return false;
+  if (!ts || Number.isNaN(ts)) return false;
+  return refMs - ts <= 30 * 60_000;
+}
+
+function formatAlertImpact(a) {
+  const v4 = Number(a.impactedIpv4Ips || 0);
+  const v6 = Number(a.impactedIpv6Prefixes || 0);
+  const parts = [];
+  if (v4 > 0) parts.push(`${fmtShort(v4)} IPv4 IPs`);
+  if (v6 > 0) parts.push(`${fmtShort(v6)} IPv6 prefixes`);
+  if (parts.length === 0) {
+    const ev = Number(a.eventsCount || 0);
+    parts.push(ev > 0 ? `${fmtShort(ev)} events` : '--');
+  }
+  const pct = Math.round(Number(a.percentageIncrease || 0));
+  return pct > 0 ? `${parts.join(' · ')} (+${pct}%)` : parts.join(' · ');
+}
+
 function renderDisruptionsAndAlerts(data, tab) {
   const outages = Array.isArray(data.disruptions) ? data.disruptions : [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+  const refMs = parseTimestampMs(data.generatedAt) || Date.now();
   const totalCount = outages.length + alerts.length;
+
   if (totalCount === 0) {
     return renderEmpty('No active disruptions or recent BGP routing alerts in this snapshot.');
   }
@@ -278,6 +309,7 @@ function renderDisruptionsAndAlerts(data, tab) {
               a.country,
               countryName(a.country),
               a.location?.city,
+              countryName(a.location?.country),
             ]
               .filter(Boolean)
               .join(' ')
@@ -348,7 +380,7 @@ function renderDisruptionsAndAlerts(data, tab) {
         const block = el('div', 'snap-subblock');
         const subhead = el('div', 'snap-subhead');
         subhead.append(
-          el('h4', 'snap-subhead-title', 'Automated BGP Alerts'),
+          el('h4', 'snap-subhead-title', 'Automated BGP Alerts (Past 24h)'),
           el('span', 'snap-pill is-amber mono', String(filteredAlerts.length)),
         );
         block.append(subhead);
@@ -359,9 +391,8 @@ function renderDisruptionsAndAlerts(data, tab) {
         for (const [label, cls] of [
           ['Type', ''],
           ['Target', ''],
-          ['Prefixes', 'is-num'],
-          ['Delta', 'is-num'],
-          ['Seen', 'is-num'],
+          ['Estimated Impact', 'is-num'],
+          ['Detected', 'is-num'],
         ]) {
           hr.append(el('th', cls, label));
         }
@@ -373,20 +404,34 @@ function renderDisruptionsAndAlerts(data, tab) {
           const tr = el('tr');
           const badge = formatAlertClass(a.classification);
           const tdType = el('td');
-          tdType.append(el('span', `snap-pill ${badge.cls}`, badge.label));
+          const typeWrap = el('div', 'snap-badges');
+          typeWrap.append(el('span', `snap-pill ${badge.cls}`, badge.label));
+          if (isRecentAlert(a, refMs)) {
+            typeWrap.append(el('span', 'snap-pill is-red', 'Recent'));
+          }
+          tdType.append(typeWrap);
 
           const targetParts = [];
           if (a.asName) targetParts.push(a.asName);
           if (a.asn) targetParts.push(`AS${a.asn}`);
           if (a.organization && !a.asName) targetParts.push(a.organization);
-          if (a.country) targetParts.push(countryName(a.country));
-          const targetText = targetParts.join(' · ') || a.location?.city || 'Global';
+          const locParts = [];
+          if (a.location?.city) locParts.push(a.location.city);
+          const countryCode = a.country || a.location?.country;
+          if (countryCode) locParts.push(countryName(countryCode));
+
+          const tdTarget = el('td');
+          tdTarget.append(
+            el('div', 'snap-cell-primary', targetParts.join(' · ') || locParts.join(', ') || 'Global'),
+          );
+          if (targetParts.length > 0 && locParts.length > 0) {
+            tdTarget.append(el('div', 'snap-sub-line', locParts.join(', ')));
+          }
 
           tr.append(
             tdType,
-            el('td', 'snap-cell-primary', targetText),
-            el('td', 'is-num mono', fmtShort(a.eventsCount)),
-            el('td', 'is-num mono', a.delta ? `+${fmtShort(a.delta)}` : '--'),
+            tdTarget,
+            el('td', 'is-num mono', formatAlertImpact(a)),
             el('td', 'is-num mono snap-muted', fmtRelativeTime(a.timestamp) || '--'),
           );
           tbody.append(tr);
@@ -931,18 +976,21 @@ function buildDemoSnapshot() {
         asn: 64512,
         asName: 'Example Transit',
         country: 'DE',
+        impactedIpv4Ips: 168960,
         eventsCount: 42,
-        delta: 38,
+        percentageIncrease: 340,
         timestamp: nowSec - 420,
+        live: true,
       },
       {
         classification: 'FLAP',
         asn: 64518,
         asName: 'Example Mobile',
         country: 'BR',
+        impactedIpv4Ips: 10496,
         eventsCount: 19,
-        delta: 14,
-        timestamp: nowSec - 780,
+        timestamp: nowSec - 5400,
+        live: false,
       },
     ],
     flappiest: {
@@ -1059,11 +1107,14 @@ export async function initSnapshotExplorer() {
     }
   }
 
+  const refMs = parseTimestampMs(data.generatedAt) || Date.now();
   const ongoingDisruptions = (Array.isArray(data.disruptions) ? data.disruptions : []).filter(
     (d) => d.ongoing,
   ).length;
-  const alertCount = Array.isArray(data.alerts) ? data.alerts.length : 0;
-  const totalAlertBadge = ongoingDisruptions + alertCount;
+  const activeAlertCount = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) =>
+    isRecentAlert(a, refMs),
+  ).length;
+  const totalAlertBadge = ongoingDisruptions + activeAlertCount;
 
   let activeId = TABS[0].id;
   const tabButtons = new Map();
