@@ -22,7 +22,7 @@ impl Default for DailyScheduleConfig {
             publishing_enabled: false,
             auto_publish: false,
             publish_hour_utc: 23,
-            publish_youtube: true,
+            publish_youtube: false,
             publish_twitch: true,
             webhook_url: String::new(),
         }
@@ -97,7 +97,7 @@ pub async fn generate_daily_digest(
     ))
 }
 
-/// Publishes a generated daily recap to YouTube (Community Posts API with Live Chat fallback),
+/// Publishes a generated daily recap to YouTube (Community Posts API),
 /// Twitch Helix Chat Announcements, and an optional external webhook.
 pub async fn publish_daily_digest(
     post: &mut StoredDailyPost,
@@ -140,7 +140,7 @@ pub async fn publish_daily_digest(
 
     let mut published_any = false;
 
-    // 1. YouTube: Try Community Posts API (`posts.insert`), fall back to active Live Chat
+    // 1. YouTube: Community Posts API (`posts.insert`)
     let youtube = if !schedule.publish_youtube {
         "Skipped (disabled)".to_string()
     } else if let Some(token) =
@@ -153,76 +153,50 @@ pub async fn publish_daily_digest(
         {
             channel_id = ch.id;
         }
-        let mut yt_msg = String::new();
-        let mut yt_ok = false;
 
-        if !channel_id.is_empty() {
+        if channel_id.is_empty() {
+            "Not published (YouTube Channel ID not configured)".to_string()
+        } else {
             let body = serde_json::json!({
                 "snippet": {
                     "channelId": channel_id,
                     "textDisplay": post.youtube_post,
                 }
             });
-            if let Ok(resp) = client
+            match client
                 .post("https://youtube.googleapis.com/youtube/v3/posts?part=snippet")
                 .bearer_auth(&token)
                 .json(&body)
                 .send()
                 .await
             {
-                if resp.status().is_success() {
-                    yt_ok = true;
-                    yt_msg = "Published to YouTube Community Posts".to_string();
-                } else if resp.status().as_u16() == 404 {
-                    yt_msg = "Posts API returned 404 (pilot access required)".to_string();
-                } else {
-                    yt_msg = format!("Posts API HTTP {}", resp.status().as_u16());
+                Ok(resp) if resp.status().is_success() => {
+                    published_any = true;
+                    "Published to YouTube Community Posts".to_string()
                 }
-            }
-        }
-
-        if !yt_ok {
-            // Fallback: post summary into the active YouTube Live Chat
-            if let Ok(b_resp) = client
-                .get("https://www.googleapis.com/youtube/v3/liveBroadcasts?broadcastStatus=active&part=snippet")
-                .bearer_auth(&token)
-                .send()
-                .await
-                && let Ok(b_json) = b_resp.json::<Value>().await
-                && let Some(chat_id) = b_json.pointer("/items/0/snippet/liveChatId").and_then(|v| v.as_str())
-            {
-                let short_msg: String = post.twitch_post.chars().take(200).collect();
-                let chat_body = serde_json::json!({
-                    "snippet": {
-                        "liveChatId": chat_id,
-                        "type": "textMessageEvent",
-                        "textMessageDetails": { "messageText": short_msg }
+                Ok(resp) if resp.status().as_u16() == 404 => {
+                    "Posts API returned 404 (Google Cloud project requires YouTube Posts API pilot access)"
+                        .to_string()
+                }
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let detail = resp
+                        .json::<Value>()
+                        .await
+                        .ok()
+                        .and_then(|j| {
+                            j.pointer("/error/message")
+                                .and_then(|v| v.as_str())
+                                .map(String::from)
+                        });
+                    match detail {
+                        Some(msg) => format!("Posts API HTTP {status}: {msg}"),
+                        None => format!("Posts API HTTP {status}"),
                     }
-                });
-                if let Ok(c_resp) = client
-                    .post("https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet")
-                    .bearer_auth(&token)
-                    .json(&chat_body)
-                    .send()
-                    .await
-                    && c_resp.status().is_success()
-                {
-                    yt_ok = true;
-                    yt_msg = if yt_msg.is_empty() {
-                        "Posted to active YouTube Live Chat".to_string()
-                    } else {
-                        format!("Posted to active YouTube Live Chat ({yt_msg})")
-                    };
                 }
-            } else if yt_msg.is_empty() {
-                yt_msg = "Set YouTube Channel ID for Community Posts or start a live broadcast for chat".to_string();
+                Err(e) => format!("YouTube Posts request failed: {e}"),
             }
         }
-
-        if yt_ok {
-            published_any = true;
-        }
-        yt_msg
     } else {
         "Not published (YouTube OAuth token not configured)".to_string()
     };

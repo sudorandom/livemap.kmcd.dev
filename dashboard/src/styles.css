@@ -1696,6 +1696,36 @@ textarea {
   font-size: 10px;
   line-height: 1.25;
   color: var(--text-muted);
+  max-height: 0;
+  margin-top: -6px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    max-height 180ms var(--ease),
+    opacity 160ms var(--ease),
+    margin-top 180ms var(--ease);
+}
+
+.sys-breakdown-legend[hidden] {
+  display: none;
+}
+
+.sys-flat-meters:hover .sys-breakdown-legend:not([hidden]),
+.sys-flat-meters:focus-within .sys-breakdown-legend:not([hidden]) {
+  max-height: 64px;
+  margin-top: 0;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .sys-breakdown-legend:not([hidden]) {
+    max-height: 64px;
+    margin-top: 0;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .sys-breakdown-item {

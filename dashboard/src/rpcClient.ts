@@ -430,7 +430,7 @@ function mapDailySchedule(s?: DailyScheduleConfig) {
     publishing_enabled: !!s?.publishingEnabled,
     auto_publish: !!s?.autoPublish,
     publish_hour_utc: s?.publishHourUtc ?? 23,
-    publish_youtube: s ? s.publishYoutube : true,
+    publish_youtube: s ? s.publishYoutube : false,
     publish_twitch: s ? s.publishTwitch : true,
     webhook_url: s?.webhookUrl ?? '',
   };

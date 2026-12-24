@@ -2445,7 +2445,7 @@ function renderStatus(st) {
     $('sch-enabled').checked = !!sched.publishing_enabled;
     $('sch-auto').checked = !!sched.auto_publish;
     $('sch-hour').value = String(sched.publish_hour_utc ?? 23);
-    $('sch-yt').checked = sched.publish_youtube !== false;
+    $('sch-yt').checked = !!sched.publish_youtube;
     $('sch-tw').checked = sched.publish_twitch !== false;
     $('sch-webhook').value = sched.webhook_url || '';
     syncPublishingEnabledUI();
