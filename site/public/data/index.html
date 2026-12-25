@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Explore the data | livemap.kmcd.dev</title>
+    <meta
+      name="description"
+      content="Explore periodic snapshots of live global BGP alerts, flapping networks, DDoS blackholing, CISA KEV CVEs, regional routing volatility, RPKI security, IPv6 adoption, and internet backbone capacity."
+    />
+    <meta name="author" content="Kevin McDonald" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#070a0f" />
+    <link rel="canonical" href="https://livemap.kmcd.dev/data/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+    <script
+      src="https://analytics.ahrefs.com/analytics.js"
+      data-key="2eNO7jS4q3dKAsgvccIzbw"
+      async
+    ></script>
+  </head>
+  <body class="page-data">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <a href="/" class="brand-link">
+            <span id="status-dot" class="status-dot is-checking" aria-hidden="true"></span>
+            <span class="brand-name">livemap.kmcd.dev</span>
+          </a>
+          <span id="status-pill" class="status-pill is-checking" role="status" aria-live="polite">
+            CHECKING
+          </span>
+        </div>
+
+        <nav class="top-nav" aria-label="Primary links">
+          <a href="/" class="nav-link nav-link-page">
+            Stream
+          </a>
+          <a href="/data/" class="nav-link nav-link-page is-current" aria-current="page">
+            Data
+          </a>
+          <a href="/music/" class="nav-link nav-link-page">
+            Music
+          </a>
+          <span class="nav-divider" aria-hidden="true"></span>
+          <a href="https://bgp.kmcd.dev/" target="_blank" rel="noopener noreferrer" class="nav-link">
+            BGP Guide
+          </a>
+          <a href="https://map.kmcd.dev/" target="_blank" rel="noopener noreferrer" class="nav-link">
+            Interactive Map
+          </a>
+          <span class="nav-divider" aria-hidden="true"></span>
+          <a
+            id="youtube-channel-link"
+            href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="nav-link nav-link-channel nav-link-youtube"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+            <span>YouTube</span>
+          </a>
+          <a
+            id="twitch-channel-link"
+            href="https://www.twitch.tv/sudorandom"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="nav-link nav-link-channel nav-link-twitch"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M4.3 2 2 5.9v14.2h5.2V23l3.1-2.9h4.6L21 14V2H4.3zm14.7 11-3.1 3.1h-5l-2.7 2.5v-2.5H4.9V4.2h14.1V13z" />
+              <rect x="14.2" y="7" width="2" height="5.2" />
+              <rect x="9.6" y="7" width="2" height="5.2" />
+            </svg>
+            <span>Twitch</span>
+          </a>
+          <a
+            href="https://github.com/sudorandom/livemap.kmcd.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="nav-link nav-link-icon"
+            aria-label="GitHub repository"
+            title="GitHub"
+          >
+            <svg class="icon-github" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 1.27a11 11 0 00-3.48 21.46c.55.09.73-.28.73-.55v-1.84c-3.03.64-3.67-1.46-3.67-1.46-.55-1.29-1.28-1.65-1.28-1.65-.92-.65.1-.65.1-.65 1.1 0 1.73 1.1 1.73 1.1.92 1.65 2.57 1.2 3.21.92a2.16 2.16 0 01.64-1.47c-2.47-.27-5.04-1.19-5.04-5.5 0-1.1.46-2.1 1.2-2.84a3.76 3.76 0 010-2.93s.91-.28 3.11 1.1c1.8-.49 3.7-.49 5.5 0 2.1-1.38 3.02-1.1 3.02-1.1a3.76 3.76 0 010 2.93c.83.74 1.2 1.74 1.2 2.94 0 4.21-2.57 5.13-5.04 5.4.45.37.82.92.82 2.02v3.03c0 .27.1.64.73.55A11 11 0 0012 1.27z" />
+            </svg>
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page page-data-main">
+      <section id="snapshot-section" class="content-section" aria-labelledby="snapshot-heading">
+        <div class="section-head snapshot-head">
+          <div class="section-head-copy">
+            <h1 id="snapshot-heading" class="hero-title">Explore the data</h1>
+            <p id="snapshot-updated" class="section-note">Loading latest collector snapshot...</p>
+          </div>
+          <div id="snapshot-globals" class="snap-globals" aria-label="Global routing table totals"></div>
+        </div>
+
+        <div class="snapshot-shell is-fullpage hud-panel">
+          <div id="snapshot-tabs" class="snap-tabs" role="tablist" aria-label="Network telemetry panels"></div>
+          <div id="snapshot-panel" class="snap-panel" role="tabpanel">
+            <p class="snap-empty">Loading snapshot...</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Docked live mini-player (stays hidden unless YouTube or Twitch is live) -->
+    <div id="data-pip-player" class="stage-media data-pip-host is-hidden-probe" aria-label="Live stream mini-player"></div>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <p class="footer-credit">
+          Telemetry from RIPE NCC RIS Live, RouteViews, Cloudflare Radar, and map.kmcd.dev.
+        </p>
+        <div class="footer-links">
+          <a href="/">Live Stream</a>
+          <a href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA" target="_blank" rel="noopener noreferrer">YouTube</a>
+          <a href="https://www.twitch.tv/sudorandom" target="_blank" rel="noopener noreferrer">Twitch</a>
+          <a href="/music/">Music</a>
+          <a href="https://bgp.kmcd.dev/" target="_blank" rel="noopener noreferrer">bgp.kmcd.dev</a>
+          <a href="https://map.kmcd.dev/" target="_blank" rel="noopener noreferrer">map.kmcd.dev</a>
+          <a href="https://kmcd.dev/posts/live-internet-map/" target="_blank" rel="noopener noreferrer">Writeup</a>
+          <a href="https://github.com/sudorandom/livemap.kmcd.dev" target="_blank" rel="noopener noreferrer">Source</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/data.js"></script>
+  </body>
+</html>

@@ -48,4 +48,14 @@
       <image:caption>New entries in CISA’s exploited vulnerabilities catalog and weekly trends by severity.</image:caption>
     </image:image>
   </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/data/</loc>
+    <changefreq>hourly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/music/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
 </urlset>

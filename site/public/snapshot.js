@@ -96,8 +96,8 @@ const TABS = [
   {
     id: 'disruptions',
     label: 'Alerts',
-    dot: '#ff3b4e',
-    placeholder: 'Filter outages or alerts by country, ASN, network, or type...',
+    dot: '#f25563',
+    placeholder: 'Filter alerts by network, ASN, or country...',
     explainer:
       'Verified internet outages from Cloudflare Radar alongside automated routing alerts spotted in RIPE RIS and RouteViews feeds (route leaks, hijacks, and sudden prefix drops).',
     references: [
@@ -109,8 +109,8 @@ const TABS = [
   {
     id: 'flappiest',
     label: 'Flappy Networks',
-    dot: '#ffa033',
-    placeholder: 'Filter by ASN, network name, or prefix...',
+    dot: '#f5a63d',
+    placeholder: 'Filter by ASN, network, or prefix...',
     explainer:
       'Networks ranked by confirmed route flaps over five minutes. Two collectors must each observe a prefix withdraw and return three times in three minutes.',
     references: [
@@ -121,8 +121,8 @@ const TABS = [
   {
     id: 'ddos',
     label: 'DDoS Mitigation',
-    dot: '#d296ff',
-    placeholder: 'Filter by ASN, network name, or prefix...',
+    dot: '#b388ff',
+    placeholder: 'Filter by ASN, network, or prefix...',
     explainer:
       'BGP blackhole community tags (RFC 7999) asking upstream peers to drop attack traffic before it saturates a link. Each prefix is counted once.',
     references: [
@@ -133,7 +133,7 @@ const TABS = [
   {
     id: 'vulnerabilities',
     label: 'CVEs',
-    dot: '#ff809e',
+    dot: '#f47295',
     placeholder: 'Filter by CVE ID, vendor, or product...',
     explainer:
       'Recent additions to CISA’s Known Exploited Vulnerabilities (KEV) catalog, tracking flaws actively abused in the wild alongside weekly severity trends.',
@@ -145,8 +145,8 @@ const TABS = [
   {
     id: 'volatility',
     label: 'Regional Volatility',
-    dot: '#ff6b4a',
-    placeholder: 'Filter by country name or ISO code...',
+    dot: '#f4704f',
+    placeholder: 'Filter by country or ISO code...',
     explainer:
       'Countries ranked by the share of announced prefixes experiencing unusual routing churn from power outages, fiber cuts, or maintenance.',
     references: [
@@ -157,8 +157,8 @@ const TABS = [
   {
     id: 'rpki',
     label: 'RPKI Security',
-    dot: '#00f5a0',
-    placeholder: 'Filter any country by name or ISO code...',
+    dot: '#2fd997',
+    placeholder: 'Filter by country or ISO code...',
     explainer:
       'Resource Public Key Infrastructure (RPKI) uses cryptographic Route Origin Authorizations (ROAs) to verify whether an ASN is authorized to announce a prefix.',
     references: [
@@ -171,7 +171,7 @@ const TABS = [
     id: 'ipv6',
     label: 'IPv6 Adoption',
     dot: '#7b9dff',
-    placeholder: 'Filter any country by name or ISO code...',
+    placeholder: 'Filter by country or ISO code...',
     explainer:
       'Share of globally routed prefixes using IPv6 versus IPv4 by country. Adoption varies sharply by regional carrier policy and address scarcity.',
     references: [
@@ -183,7 +183,7 @@ const TABS = [
   {
     id: 'backbone',
     label: 'Internet Backbone',
-    dot: '#5fd4ff',
+    dot: '#58ccf5',
     placeholder: 'Filter by city, country, or region...',
     explainer:
       'Regional peering exchange capacity, colocation facilities, and submarine fiber cable landings carrying intercontinental traffic.',
@@ -207,16 +207,50 @@ function renderEmpty(text) {
  * Wraps a list/table body with a filter input, live row count, and scrollable viewport.
  */
 function buildFilterableView({ totalCount, placeholder, emptyText, renderContent }) {
+  function buildSearchIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'snap-search-icon');
+    const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    c.setAttribute('cx', '11');
+    c.setAttribute('cy', '11');
+    c.setAttribute('r', '7');
+    const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    l.setAttribute('x1', '16.5');
+    l.setAttribute('y1', '16.5');
+    l.setAttribute('x2', '21');
+    l.setAttribute('y2', '21');
+    svg.append(c, l);
+    return svg;
+  }
+
   const container = el('div', 'snap-view');
   const toolbar = el('div', 'snap-toolbar');
+  const searchWrap = el('div', 'snap-search-wrap');
   const input = el('input', 'snap-search');
   input.type = 'search';
   input.placeholder = placeholder || 'Filter...';
   input.setAttribute('aria-label', placeholder || 'Filter rows');
+  searchWrap.append(buildSearchIcon(), input);
   const countEl = el('span', 'snap-count mono');
-  toolbar.append(input, countEl);
+  toolbar.append(searchWrap, countEl);
 
+  const scrollWrap = el('div', 'snap-scroll-wrap');
   const scroller = el('div', 'snap-scroll');
+  scrollWrap.append(scroller);
+
+  function syncScrollFade() {
+    const canScroll = scroller.scrollHeight - scroller.clientHeight > 6;
+    const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+    scrollWrap.classList.toggle('has-more', canScroll && !atBottom);
+  }
+  scroller.addEventListener('scroll', syncScrollFade, { passive: true });
 
   function update(rawQuery) {
     const q = String(rawQuery || '').trim().toLowerCase();
@@ -229,15 +263,17 @@ function buildFilterableView({ totalCount, placeholder, emptyText, renderContent
     } else {
       scroller.replaceChildren(node);
     }
+    scroller.scrollTop = 0;
+    requestAnimationFrame(syncScrollFade);
   }
 
   input.addEventListener('input', () => update(input.value));
   update('');
 
   if (totalCount > 5) {
-    container.append(toolbar, scroller);
+    container.append(toolbar, scrollWrap);
   } else {
-    container.append(scroller);
+    container.append(scrollWrap);
   }
   return container;
 }
@@ -421,10 +457,14 @@ function renderDisruptionsAndAlerts(data, tab) {
           if (countryCode) locParts.push(countryName(countryCode));
 
           const tdTarget = el('td');
-          tdTarget.append(
-            el('div', 'snap-cell-primary', targetParts.join(' · ') || locParts.join(', ') || 'Global'),
-          );
-          if (targetParts.length > 0 && locParts.length > 0) {
+          const primaryLine = el('div', 'snap-cell-primary');
+          const mainName = a.asName || a.organization || locParts.join(', ') || 'Global';
+          primaryLine.append(el('span', '', mainName));
+          if (a.asn) {
+            primaryLine.append(el('span', 'snap-sub-inline mono', `AS${a.asn}`));
+          }
+          tdTarget.append(primaryLine);
+          if ((a.asName || a.organization) && locParts.length > 0) {
             tdTarget.append(el('div', 'snap-sub-line', locParts.join(', ')));
           }
 
@@ -1053,14 +1093,17 @@ function buildDemoSnapshot() {
   };
 }
 
-async function fetchSnapshot() {
+async function fetchSnapshot({ bustCache = false } = {}) {
   const params = new URLSearchParams(window.location.search);
   const override = params.get('snapshot');
   if (override === 'demo') return buildDemoSnapshot();
 
   const url = override || DEFAULT_SNAPSHOT_URL;
   try {
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    const res = await fetch(url, {
+      cache: bustCache ? 'no-store' : 'default',
+      headers: { Accept: 'application/json' },
+    });
     if (!res.ok) return null;
     const json = await res.json();
     if (!json || typeof json !== 'object' || !json.globals) return null;
@@ -1070,7 +1113,226 @@ async function fetchSnapshot() {
   }
 }
 
-export async function initSnapshotExplorer() {
+function resolveTabIdFromHash() {
+  const raw = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === 'alerts') return 'disruptions';
+  if (raw === 'flappy') return 'flappiest';
+  if (raw === 'cves') return 'vulnerabilities';
+  const match = TABS.find((t) => t.id === raw);
+  return match ? match.id : null;
+}
+
+function hashSlugForTab(tabId) {
+  if (tabId === 'disruptions') return 'alerts';
+  if (tabId === 'vulnerabilities') return 'cves';
+  return tabId;
+}
+
+function renderGlobalsChips(container, globals) {
+  if (!container || !globals) return;
+  container.replaceChildren();
+  for (const [label, val, cls, tip] of [
+    ['ASNs', fmtShort(globals.asnCount), '', 'Distinct Autonomous Systems observed recently'],
+    [
+      'IPv4 Prefixes',
+      fmtShort(globals.ipv4PrefixCount),
+      'is-cyan',
+      'Distinct IPv4 CIDR address blocks observed recently',
+    ],
+    [
+      'IPv6 Prefixes',
+      fmtShort(globals.ipv6PrefixCount),
+      'is-purple',
+      'Distinct IPv6 CIDR address blocks observed recently',
+    ],
+  ]) {
+    const chip = el('div', 'snap-global-chip');
+    chip.title = tip;
+    chip.append(
+      el('span', `snap-global-val mono ${cls}`.trim(), val),
+      el('span', 'snap-global-key', label),
+    );
+    container.append(chip);
+  }
+}
+
+function fmtCountdown(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function createRefreshWidget(container, { showButton = false, onRefresh } = {}) {
+  if (!container) return null;
+  const ns = 'http://www.w3.org/2000/svg';
+  const radius = 6;
+  const circumference = 2 * Math.PI * radius;
+
+  const pill = el('div', 'snap-refresh-pill mono');
+
+  // Animated circular countdown ring
+  const ringSvg = document.createElementNS(ns, 'svg');
+  ringSvg.setAttribute('viewBox', '0 0 16 16');
+  ringSvg.setAttribute('aria-hidden', 'true');
+  ringSvg.setAttribute('class', 'snap-refresh-ring');
+  const track = document.createElementNS(ns, 'circle');
+  track.setAttribute('cx', '8');
+  track.setAttribute('cy', '8');
+  track.setAttribute('r', String(radius));
+  track.setAttribute('class', 'snap-ring-track');
+  const arc = document.createElementNS(ns, 'circle');
+  arc.setAttribute('cx', '8');
+  arc.setAttribute('cy', '8');
+  arc.setAttribute('r', String(radius));
+  arc.setAttribute('class', 'snap-ring-arc');
+  arc.style.strokeDasharray = circumference.toFixed(2);
+  arc.style.strokeDashoffset = circumference.toFixed(2);
+  ringSvg.append(track, arc);
+
+  const labelEl = el('span', 'snap-refresh-label', 'Auto-refresh');
+  const sep1 = el('span', 'snap-refresh-sep', '·');
+  const agoEl = el('span', 'snap-refresh-ago');
+  const sep2 = el('span', 'snap-refresh-sep', '·');
+  const nextEl = el('span', 'snap-refresh-next');
+
+  pill.append(ringSvg, labelEl, sep1, agoEl, sep2, nextEl);
+
+  let btn = null;
+  if (showButton && typeof onRefresh === 'function') {
+    btn = el('button', 'snap-refresh-btn');
+    btn.type = 'button';
+    btn.title = 'Check for fresh snapshot now';
+    btn.setAttribute('aria-label', 'Refresh snapshot now');
+    const iconSvg = document.createElementNS(ns, 'svg');
+    iconSvg.setAttribute('viewBox', '0 0 24 24');
+    iconSvg.setAttribute('fill', 'none');
+    iconSvg.setAttribute('stroke', 'currentColor');
+    iconSvg.setAttribute('stroke-width', '2.2');
+    iconSvg.setAttribute('stroke-linecap', 'round');
+    iconSvg.setAttribute('stroke-linejoin', 'round');
+    iconSvg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6');
+    iconSvg.appendChild(p);
+    btn.appendChild(iconSvg);
+    btn.addEventListener('click', () => void onRefresh(true));
+    pill.append(btn);
+  }
+
+  container.replaceChildren(pill);
+
+  let generatedMs = 0;
+  let intervalSec = 600;
+  let nextCheckMs = 0;
+  let fetching = false;
+  let justSyncedTimer = null;
+
+  function setFetching(state) {
+    fetching = state;
+    pill.classList.toggle('is-fetching', state);
+    if (btn) btn.disabled = state;
+    if (state) {
+      nextEl.textContent = 'Checking...';
+    }
+  }
+
+  function flashSynced() {
+    pill.classList.add('is-synced');
+    window.clearTimeout(justSyncedTimer);
+    justSyncedTimer = window.setTimeout(() => {
+      pill.classList.remove('is-synced');
+    }, 2400);
+  }
+
+  function updateData(data, { isFreshUpdate = false } = {}) {
+    generatedMs = parseTimestampMs(data.generatedAt) || Date.now();
+    intervalSec = Math.max(60, Number(data.intervalSeconds || 600));
+    const dueMs = generatedMs + (intervalSec + 12) * 1000;
+    nextCheckMs = dueMs > Date.now() + 10_000 ? dueMs : Date.now() + 60_000;
+    if (isFreshUpdate) flashSynced();
+    renderTick();
+  }
+
+  function renderTick() {
+    if (document.hidden) return;
+    const now = Date.now();
+    const ageSec = generatedMs ? Math.max(0, (now - generatedMs) / 1000) : 0;
+    const remSec = Math.max(0, (nextCheckMs - now) / 1000);
+    const progress = Math.max(0.04, Math.min(1, 1 - remSec / intervalSec));
+
+    arc.style.strokeDashoffset = (circumference * (1 - progress)).toFixed(2);
+    agoEl.textContent = generatedMs ? `Updated ${fmtRelativeTime(generatedMs)}` : 'Live snapshot';
+    if (!fetching) {
+      nextEl.textContent = remSec > 0 ? `Next in ${fmtCountdown(remSec)}` : 'Refreshing...';
+    }
+
+    if (!fetching && typeof onRefresh === 'function' && now >= nextCheckMs && ageSec >= 30) {
+      void onRefresh(false);
+    }
+  }
+
+  const timer = window.setInterval(renderTick, 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) renderTick();
+  });
+
+  return {
+    updateData,
+    setFetching,
+    destroy: () => window.clearInterval(timer),
+  };
+}
+
+export async function initSnapshotTeaser() {
+  const globalsEl = document.getElementById('teaser-globals');
+  const updatedEl = document.getElementById('teaser-updated');
+  const badgeEl = document.getElementById('teaser-alerts-badge');
+  if (!globalsEl && !updatedEl) return;
+
+  let currentData = await fetchSnapshot();
+  if (!currentData) return;
+
+  function applyTeaser(data) {
+    renderGlobalsChips(globalsEl, data.globals);
+    if (badgeEl) {
+      const refMs = parseTimestampMs(data.generatedAt) || Date.now();
+      const ongoing = (Array.isArray(data.disruptions) ? data.disruptions : []).filter((d) => d.ongoing).length;
+      const recent = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) => isRecentAlert(a, refMs)).length;
+      const count = ongoing + recent;
+      if (count > 0) {
+        badgeEl.hidden = false;
+        badgeEl.textContent = String(count);
+        badgeEl.className = ongoing > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
+      } else {
+        badgeEl.hidden = true;
+      }
+    }
+  }
+
+  applyTeaser(currentData);
+
+  const widget = createRefreshWidget(updatedEl, {
+    showButton: false,
+    async onRefresh(manual) {
+      widget?.setFetching(true);
+      const next = await fetchSnapshot({ bustCache: true });
+      widget?.setFetching(false);
+      if (next) {
+        const isFresh = next.generatedAt !== currentData.generatedAt;
+        currentData = next;
+        applyTeaser(currentData);
+        widget?.updateData(currentData, { isFreshUpdate: isFresh || manual });
+      } else {
+        widget?.updateData(currentData);
+      }
+    },
+  });
+  widget?.updateData(currentData);
+}
+
+export async function initSnapshotExplorer({ fullPage = false } = {}) {
   const section = document.getElementById('snapshot-section');
   const tabsEl = document.getElementById('snapshot-tabs');
   const panelEl = document.getElementById('snapshot-panel');
@@ -1078,50 +1340,50 @@ export async function initSnapshotExplorer() {
   const globalsEl = document.getElementById('snapshot-globals');
   if (!section || !tabsEl || !panelEl) return;
 
-  const data = await fetchSnapshot();
-  if (!data) return;
+  let data = await fetchSnapshot();
+  if (!data) {
+    if (fullPage) {
+      if (updatedEl) updatedEl.textContent = 'Collector snapshot is temporarily unavailable.';
+      panelEl.replaceChildren(
+        renderEmpty('Could not load the latest telemetry snapshot. Refresh in a moment or check the live stream.'),
+      );
+    }
+    return;
+  }
 
   section.hidden = false;
 
-  if (updatedEl) {
-    const mins = Math.max(1, Math.round((data.intervalSeconds || 600) / 60));
-    const ago = fmtRelativeTime(data.generatedAt);
-    updatedEl.textContent = ago
-      ? `Updated ${ago} · Refreshes every ${mins} min`
-      : `Refreshes every ${mins} min`;
-  }
+  let activeId = resolveTabIdFromHash() || TABS[0].id;
+  const tabButtons = new Map();
 
-  if (globalsEl && data.globals) {
-    globalsEl.replaceChildren();
-    for (const [label, val, cls] of [
-      ['ASNs', fmtShort(data.globals.asnCount), ''],
-      ['IPv4', fmtShort(data.globals.ipv4PrefixCount), 'is-cyan'],
-      ['IPv6', fmtShort(data.globals.ipv6PrefixCount), 'is-purple'],
-    ]) {
-      const chip = el('div', 'snap-global-chip');
-      chip.append(
-        el('span', `snap-global-val mono ${cls}`.trim(), val),
-        el('span', 'snap-global-key', label),
-      );
-      globalsEl.append(chip);
+  function updateAlertsTabBadge() {
+    const btn = tabButtons.get('disruptions');
+    if (!btn) return;
+    btn.querySelector('.snap-tab-badge')?.remove();
+    const refMs = parseTimestampMs(data.generatedAt) || Date.now();
+    const ongoingDisruptions = (Array.isArray(data.disruptions) ? data.disruptions : []).filter(
+      (d) => d.ongoing,
+    ).length;
+    const activeAlertCount = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) =>
+      isRecentAlert(a, refMs),
+    ).length;
+    const totalAlertBadge = ongoingDisruptions + activeAlertCount;
+    if (totalAlertBadge > 0) {
+      const badgeCls = ongoingDisruptions > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
+      btn.append(el('span', badgeCls, String(totalAlertBadge)));
     }
   }
 
-  const refMs = parseTimestampMs(data.generatedAt) || Date.now();
-  const ongoingDisruptions = (Array.isArray(data.disruptions) ? data.disruptions : []).filter(
-    (d) => d.ongoing,
-  ).length;
-  const activeAlertCount = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) =>
-    isRecentAlert(a, refMs),
-  ).length;
-  const totalAlertBadge = ongoingDisruptions + activeAlertCount;
+  function renderActive(tabId, { syncHash = false, preserveQuery = false } = {}) {
+    const prevInput = preserveQuery ? panelEl.querySelector('.snap-search') : null;
+    const savedQuery = prevInput ? prevInput.value : '';
 
-  let activeId = TABS[0].id;
-  const tabButtons = new Map();
-
-  function renderActive(tabId) {
     activeId = tabId;
     const tab = TABS.find((t) => t.id === tabId) || TABS[0];
+    if (syncHash && fullPage) {
+      const slug = hashSlugForTab(tab.id);
+      window.history.replaceState(null, '', `#${slug}`);
+    }
     for (const [id, btn] of tabButtons.entries()) {
       const selected = id === tab.id;
       btn.setAttribute('aria-selected', selected ? 'true' : 'false');
@@ -1171,6 +1433,14 @@ export async function initSnapshotExplorer() {
 
     layout.append(intro, body);
     panelEl.replaceChildren(layout);
+
+    if (savedQuery) {
+      const nextInput = panelEl.querySelector('.snap-search');
+      if (nextInput) {
+        nextInput.value = savedQuery;
+        nextInput.dispatchEvent(new Event('input'));
+      }
+    }
   }
 
   tabsEl.replaceChildren();
@@ -1180,16 +1450,45 @@ export async function initSnapshotExplorer() {
     btn.role = 'tab';
     btn.id = `snap-tab-${tab.id}`;
     btn.setAttribute('aria-controls', 'snapshot-panel');
-    const dot = el('span', 'snap-dot');
-    dot.style.background = tab.dot;
-    btn.append(dot, el('span', '', tab.label));
-    if (tab.id === 'disruptions' && totalAlertBadge > 0) {
-      const badgeCls = ongoingDisruptions > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
-      btn.append(el('span', badgeCls, String(totalAlertBadge)));
-    }
-    btn.addEventListener('click', () => renderActive(tab.id));
+    btn.style.setProperty('--tab-accent', tab.dot);
+    btn.append(el('span', '', tab.label));
+    btn.addEventListener('click', () => renderActive(tab.id, { syncHash: true }));
     tabsEl.append(btn);
     tabButtons.set(tab.id, btn);
+  }
+
+  renderGlobalsChips(globalsEl, data.globals);
+  updateAlertsTabBadge();
+
+  const widget = createRefreshWidget(updatedEl, {
+    showButton: true,
+    async onRefresh(manual) {
+      widget?.setFetching(true);
+      const next = await fetchSnapshot({ bustCache: true });
+      widget?.setFetching(false);
+      if (next) {
+        const isFresh = next.generatedAt !== data.generatedAt;
+        data = next;
+        renderGlobalsChips(globalsEl, data.globals);
+        updateAlertsTabBadge();
+        if (isFresh) {
+          renderActive(activeId, { preserveQuery: true });
+        }
+        widget?.updateData(data, { isFreshUpdate: isFresh || manual });
+      } else {
+        widget?.updateData(data);
+      }
+    },
+  });
+  widget?.updateData(data);
+
+  if (fullPage) {
+    window.addEventListener('hashchange', () => {
+      const target = resolveTabIdFromHash();
+      if (target && target !== activeId) {
+        renderActive(target);
+      }
+    });
   }
 
   renderActive(activeId);
