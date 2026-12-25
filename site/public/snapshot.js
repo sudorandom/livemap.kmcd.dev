@@ -1287,17 +1287,11 @@ function createRefreshWidget(container, { showButton = false, onRefresh } = {}) 
 
 export async function initSnapshotTeaser() {
   const globalsEl = document.getElementById('teaser-globals');
-  const updatedEl = document.getElementById('teaser-updated');
   const badgeEl = document.getElementById('teaser-alerts-badge');
-  if (!globalsEl && !updatedEl) return;
+  if (!globalsEl && !badgeEl) return;
 
   const data = await fetchSnapshot();
   if (!data) return;
-
-  if (updatedEl) {
-    const ago = fmtRelativeTime(data.generatedAt);
-    updatedEl.textContent = ago ? `Snapshot updated ${ago}` : '';
-  }
 
   renderGlobalsChips(globalsEl, data.globals);
   if (badgeEl) {
