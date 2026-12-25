@@ -1291,45 +1291,28 @@ export async function initSnapshotTeaser() {
   const badgeEl = document.getElementById('teaser-alerts-badge');
   if (!globalsEl && !updatedEl) return;
 
-  let currentData = await fetchSnapshot();
-  if (!currentData) return;
+  const data = await fetchSnapshot();
+  if (!data) return;
 
-  function applyTeaser(data) {
-    renderGlobalsChips(globalsEl, data.globals);
-    if (badgeEl) {
-      const refMs = parseTimestampMs(data.generatedAt) || Date.now();
-      const ongoing = (Array.isArray(data.disruptions) ? data.disruptions : []).filter((d) => d.ongoing).length;
-      const recent = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) => isRecentAlert(a, refMs)).length;
-      const count = ongoing + recent;
-      if (count > 0) {
-        badgeEl.hidden = false;
-        badgeEl.textContent = String(count);
-        badgeEl.className = ongoing > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
-      } else {
-        badgeEl.hidden = true;
-      }
-    }
+  if (updatedEl) {
+    const ago = fmtRelativeTime(data.generatedAt);
+    updatedEl.textContent = ago ? `Snapshot updated ${ago}` : '';
   }
 
-  applyTeaser(currentData);
-
-  const widget = createRefreshWidget(updatedEl, {
-    showButton: false,
-    async onRefresh(manual) {
-      widget?.setFetching(true);
-      const next = await fetchSnapshot({ bustCache: true });
-      widget?.setFetching(false);
-      if (next) {
-        const isFresh = next.generatedAt !== currentData.generatedAt;
-        currentData = next;
-        applyTeaser(currentData);
-        widget?.updateData(currentData, { isFreshUpdate: isFresh || manual });
-      } else {
-        widget?.updateData(currentData);
-      }
-    },
-  });
-  widget?.updateData(currentData);
+  renderGlobalsChips(globalsEl, data.globals);
+  if (badgeEl) {
+    const refMs = parseTimestampMs(data.generatedAt) || Date.now();
+    const ongoing = (Array.isArray(data.disruptions) ? data.disruptions : []).filter((d) => d.ongoing).length;
+    const recent = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) => isRecentAlert(a, refMs)).length;
+    const count = ongoing + recent;
+    if (count > 0) {
+      badgeEl.hidden = false;
+      badgeEl.textContent = String(count);
+      badgeEl.className = ongoing > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
+    } else {
+      badgeEl.hidden = true;
+    }
+  }
 }
 
 export async function initSnapshotExplorer({ fullPage = false } = {}) {
