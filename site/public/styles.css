@@ -2939,7 +2939,7 @@ html:has(.lightbox[open]) {
 }
 
 .snapshot-shell.is-fullpage .snap-table th {
-  top: calc(var(--topbar-height, 3.6rem) + 2.85rem);
+  position: static;
 }
 
 /* Docked mini-player on /data/ */
