@@ -432,42 +432,77 @@
             </p>
           </div>
 
-          <aside class="pulse-legend" aria-label="What the colors mean">
+          <aside class="pulse-legend" aria-label="What the shapes and colors mean">
             <h3 class="pulse-legend-heading mono">What the pulses mean</h3>
             <ul class="pulse-legend-list">
               <li class="pulse-legend-item">
-                <span class="pulse-swatch is-blue" aria-hidden="true"></span>
+                <svg class="pulse-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                  <circle cx="9" cy="9" r="6.2" fill="none" stroke="#f25563" stroke-width="1.8" />
+                  <circle cx="9" cy="9" r="2.2" fill="#f25563" />
+                </svg>
                 <div>
-                  <strong class="pulse-name">Routine updates</strong>
-                  <p class="pulse-desc">Normal route announcements and background table chatter.</p>
+                  <strong class="pulse-name">Outage</strong>
+                  <p class="pulse-desc">Sustained prefix withdrawals across a network or region.</p>
                 </div>
               </li>
               <li class="pulse-legend-item">
-                <span class="pulse-swatch is-purple" aria-hidden="true"></span>
+                <svg class="pulse-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                  <polygon points="9,2.2 15.8,9 9,15.8 2.2,9" fill="none" stroke="#f25563" stroke-width="1.8" stroke-linejoin="miter" />
+                  <rect x="7.4" y="7.4" width="3.2" height="3.2" transform="rotate(45 9 9)" fill="#f25563" />
+                </svg>
+                <div>
+                  <strong class="pulse-name">Route leak</strong>
+                  <p class="pulse-desc">Traffic announced through a network that should not be transiting it.</p>
+                </div>
+              </li>
+              <li class="pulse-legend-item">
+                <svg class="pulse-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                  <path d="M9 1.2 L10.3 7.7 L16.8 9 L10.3 10.3 L9 16.8 L7.7 10.3 L1.2 9 L7.7 7.7 Z" fill="#f25563" />
+                  <circle cx="9" cy="9" r="1.9" fill="#ffffff" />
+                </svg>
+                <div>
+                  <strong class="pulse-name">BGP hijack</strong>
+                  <p class="pulse-desc">An unexpected ASN announcing someone else's IP space.</p>
+                </div>
+              </li>
+              <li class="pulse-legend-item">
+                <svg class="pulse-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                  <circle cx="9" cy="9" r="6.2" fill="none" stroke="#f5a63d" stroke-width="1.8" />
+                  <circle cx="9" cy="9" r="2.2" fill="#f5a63d" />
+                </svg>
+                <div>
+                  <strong class="pulse-name">Link flap</strong>
+                  <p class="pulse-desc">Prefixes bouncing up and down from flaky gear or bad configs.</p>
+                </div>
+              </li>
+              <li class="pulse-legend-item">
+                <svg class="pulse-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                  <circle cx="9" cy="9" r="6.2" fill="none" stroke="#b388ff" stroke-width="1.8" />
+                  <circle cx="9" cy="9" r="2.2" fill="#b388ff" />
+                </svg>
                 <div>
                   <strong class="pulse-name">Path hunting</strong>
                   <p class="pulse-desc">Routers testing alternate paths while a broken link settles.</p>
                 </div>
               </li>
               <li class="pulse-legend-item">
-                <span class="pulse-swatch is-amber" aria-hidden="true"></span>
+                <svg class="pulse-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                  <path d="M9 1.35 L15.5 3.9 V8.25 C15.5 11.9 12.6 14.8 9 16.65 C5.4 14.8 2.5 11.9 2.5 8.25 V3.9 Z" fill="#d296ff" fill-opacity="0.16" stroke="#d296ff" stroke-width="1.65" stroke-linejoin="round" />
+                  <circle cx="9" cy="8.9" r="1.75" fill="#d296ff" />
+                </svg>
                 <div>
-                  <strong class="pulse-name">Link flaps</strong>
-                  <p class="pulse-desc">Prefixes bouncing up and down from flaky hardware or bad configs.</p>
+                  <strong class="pulse-name">DDoS mitigation</strong>
+                  <p class="pulse-desc">Networks asking upstream peers to blackhole attack traffic.</p>
                 </div>
               </li>
               <li class="pulse-legend-item">
-                <span class="pulse-swatch is-red" aria-hidden="true"></span>
+                <svg class="pulse-glyph" viewBox="0 0 18 18" aria-hidden="true">
+                  <circle cx="9" cy="9" r="6.2" fill="none" stroke="#58ccf5" stroke-width="1.8" />
+                  <circle cx="9" cy="9" r="2.2" fill="#58ccf5" />
+                </svg>
                 <div>
-                  <strong class="pulse-name">Outages, leaks &amp; hijacks</strong>
-                  <p class="pulse-desc">Sustained prefix drops, route leaks, and potential BGP hijacks.</p>
-                </div>
-              </li>
-              <li class="pulse-legend-item">
-                <span class="pulse-swatch is-shield" aria-hidden="true"></span>
-                <div>
-                  <strong class="pulse-name">DDoS blackholing</strong>
-                  <p class="pulse-desc">Networks asking upstream peers to drop attack traffic at the edge.</p>
+                  <strong class="pulse-name">Routine updates</strong>
+                  <p class="pulse-desc">Normal route announcements and background table chatter.</p>
                 </div>
               </li>
             </ul>
