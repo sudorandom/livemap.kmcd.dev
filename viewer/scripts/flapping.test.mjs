@@ -111,7 +111,7 @@ test('the three leaders share labeled columns with exact five-minute and daily c
   const panel = panelText({ flappiestNetworkStats: [100, 200, 300, 400].map(asn => ({
     asn, eventRate: 14.6, flapCount: 18420, prefix: '192.0.2.0/24',
   })) });
-  assert.match(panel, /NetworkFlaps · 5 minFlaps · 24 hFlapping for/);
+  assert.match(panel, /Network5m Flaps24h FlapsDuration/);
   assert.match(panel, /AS100192\.0\.2\.0\/244,38018,420/);
   assert.match(panel, /AS300/);
   assert.doesNotMatch(panel, /AS400|Ranked #1 for|K\/5m/);

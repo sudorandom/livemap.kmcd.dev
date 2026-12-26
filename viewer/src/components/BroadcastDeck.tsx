@@ -1283,21 +1283,21 @@ export function BroadcastDeck({
                 </p>
               ) : (
                 <div className="grid grid-cols-[1.55fr_1fr] gap-x-[1.15rem] items-center h-full">
-                  <table className="w-full table-fixed text-right leading-none" aria-label="Networks ranked by flaps in the last five minutes">
+                  <table className="w-full table-fixed text-right leading-none border-collapse" aria-label="Networks ranked by flaps in the last five minutes">
                     <colgroup>
-                      <col className="w-[1.55rem]" />
+                      <col className="w-[1.65rem]" />
                       <col />
-                      <col className="w-[6.8rem]" />
-                      <col className="w-[6.4rem]" />
-                      <col className="w-[6.4rem]" />
+                      <col className="w-[7.2rem]" />
+                      <col className="w-[6.9rem]" />
+                      <col className="w-[6.3rem]" />
                     </colgroup>
-                    <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.03em]">
-                      <tr className="h-[1.14rem]">
-                        <th scope="col" className="text-left">#</th>
-                        <th scope="col" className="text-left">Network</th>
-                        <th scope="col" className="text-[#ffca7a]" aria-sort="descending">Flaps · 5 min</th>
-                        <th scope="col">Flaps · 24 h</th>
-                        <th scope="col">Flapping for</th>
+                    <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.04em]">
+                      <tr className="h-[1.35rem]">
+                        <th scope="col" className="text-left pb-[0.2rem]">#</th>
+                        <th scope="col" className="text-left pr-[0.85rem] pb-[0.2rem]">Network</th>
+                        <th scope="col" className="text-[#ffca7a] whitespace-nowrap pl-[0.9rem] pr-[0.75rem] pb-[0.2rem] border-l border-white/[0.08]" aria-sort="descending">5m Flaps</th>
+                        <th scope="col" className="whitespace-nowrap pl-[0.9rem] pr-[0.75rem] pb-[0.2rem] border-l border-white/[0.08]">24h Flaps</th>
+                        <th scope="col" className="whitespace-nowrap pl-[0.9rem] pb-[0.2rem] border-l border-white/[0.08]">Duration</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1313,7 +1313,7 @@ export function BroadcastDeck({
                                 <img src="/assets/flappy.png" alt="New leader" className="w-[1.25rem] animate-flappy-hop" />
                               ) : idx + 1}
                             </td>
-                            <th scope="row" className="text-left">
+                            <th scope="row" className="text-left pr-[0.85rem]">
                               <div className="flex items-baseline gap-[0.42rem] text-deck-body text-[#f4f8fd]">
                                 <span className="truncate">{hasName ? net.networkName : asn}</span>
                                 {hasName && <span className="font-mono-num text-deck-detail text-[#9eb6cf] shrink-0">{asn}</span>}
@@ -1324,8 +1324,8 @@ export function BroadcastDeck({
                                 </div>
                               )}
                             </th>
-                            <td className="font-mono-num text-deck-emphasis font-bold text-[#ffca7a]">
-                              <div className="relative py-[0.12rem] pr-[0.15rem]">
+                            <td className="font-mono-num text-deck-emphasis font-bold text-[#ffca7a] pl-[0.9rem] pr-[0.75rem] border-l border-white/[0.08]">
+                              <div className="relative py-[0.12rem] px-[0.3rem]">
                                 <span
                                   aria-hidden="true"
                                   className="absolute inset-y-0 right-0 rounded-[0.16rem] pointer-events-none"
@@ -1337,10 +1337,10 @@ export function BroadcastDeck({
                                 <span className="relative z-10">{flaps5m.toLocaleString('en-US')}</span>
                               </div>
                             </td>
-                            <td className="font-mono-num text-deck-body text-[#e2eefb]">
+                            <td className="font-mono-num text-deck-body text-[#e2eefb] pl-[0.9rem] pr-[0.75rem] border-l border-white/[0.08]">
                               {net.flapCount.toLocaleString('en-US')}
                             </td>
-                            <td className="font-mono-num text-deck-value text-[#bed1e5]">
+                            <td className="font-mono-num text-deck-value text-[#bed1e5] pl-[0.9rem] border-l border-white/[0.08]">
                               {formatDurationSinceUnix(net.flappingSince, nowMs) || '—'}
                             </td>
                           </tr>
