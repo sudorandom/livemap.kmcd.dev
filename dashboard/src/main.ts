@@ -5,6 +5,7 @@ const SLIDES = [
   { id: 'states', label: 'BGP Events', dot: '#b0b0b0' },
   { id: 'flappiest', label: 'Flappiest', dot: '#ffa033' },
   { id: 'ddos', label: 'DDoS Mitigation', dot: '#d296ff' },
+  { id: 'seizures', label: 'Seizures', dot: '#f6c453' },
   { id: 'vulnerabilities', label: 'Exploited CVEs', dot: '#ff809e' },
   { id: 'countries', label: 'Volatility', dot: '#ff6b4a' },
   { id: 'rpki', label: 'RPKI', dot: '#00f5a0' },

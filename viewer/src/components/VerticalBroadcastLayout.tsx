@@ -27,6 +27,7 @@ const SLIDE_META: Record<SlideId, { title: string; dot: string }> = {
   warnings: { title: 'Live Alerts', dot: '#ffcf56' },
   flappiest: { title: 'Flappiest ASNs', dot: '#ffa033' },
   ddos: { title: 'DDoS Mitigation', dot: '#d296ff' },
+  seizures: { title: 'Seizures', dot: '#f6c453' },
   rpki: { title: 'RPKI Security', dot: '#00f5a0' },
   ipv6: { title: 'IPv6 Adoption', dot: '#7b9dff' },
   countries: { title: 'Volatility', dot: '#ff6b4a' },
@@ -47,6 +48,7 @@ const ROTATION_ORDER: SlideId[] = [
   'warnings',
   'flappiest',
   'ddos',
+  'seizures',
   'rpki',
   'ipv6',
   'countries',
@@ -187,6 +189,7 @@ export function VerticalBroadcastLayout({
     if (telemetry.anomalies.length > 0) list.push('warnings');
     if (telemetry.flappiestNetworks.length > 0) list.push('flappiest');
     if (telemetry.mitigations.length > 0) list.push('ddos');
+    if (telemetry.seizures.length > 0) list.push('seizures');
     if (
       telemetry.rpki.validIpv4 + telemetry.rpki.invalidIpv4 + telemetry.rpki.notFoundIpv4 > 0n
     ) {
@@ -750,6 +753,60 @@ export function VerticalBroadcastLayout({
                 label="24h Mitigated"
                 decimals={0}
               />
+            </div>
+          )}
+
+          {/* SEIZURES: Law Enforcement Seizures */}
+          {activeSlide === 'seizures' && (
+            <div className="flex-1 flex flex-col justify-around" style={{ gap: u(1.6) }}>
+              {telemetry.seizures
+                .flatMap((s) =>
+                  s.seizedAsns.length > 0
+                    ? s.seizedAsns.map((v) => ({
+                        key: `${s.id}:${v.asn}`,
+                        title: v.name || `AS${v.asn}`,
+                        subtitle: `AS${v.asn} · Seized by ${s.agencyOrg || s.agencyName || `AS${s.agencyAsn}`}`,
+                        metric:
+                          typeof v.seizedPct === 'number'
+                            ? `${v.seizedPct >= 99.5 ? '100' : Math.round(v.seizedPct)}%`
+                            : `${v.prefixCount.toLocaleString()}`,
+                        metricLabel: typeof v.seizedPct === 'number' ? 'Seized' : 'Blocks',
+                      }))
+                    : [
+                        {
+                          key: s.id,
+                          title: s.agencyName || s.agencyOrg || `AS${s.agencyAsn}`,
+                          subtitle: `AS${s.agencyAsn} · Law enforcement sinkhole`,
+                          metric: s.prefixCount.toLocaleString(),
+                          metricLabel: 'Blocks',
+                        },
+                      ],
+                )
+                .slice(0, 3)
+                .map((row) => (
+                  <div
+                    key={row.key}
+                    className="flex-1 bg-[rgba(18,22,38,0.88)] border border-[#f6c453]/40 flex items-center justify-between"
+                    style={{ borderRadius: u(1.4), padding: `${u(1.6)} ${u(2.2)}`, gap: u(1.6) }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#f4f8fd] truncate leading-tight" style={{ fontSize: u(3.3) }}>
+                        {row.title}
+                      </div>
+                      <div className="font-mono-num text-[#ffe18c] truncate" style={{ fontSize: u(2.2), marginTop: u(0.45) }}>
+                        {row.subtitle}
+                      </div>
+                    </div>
+                    <div className="font-mono-num text-right shrink-0">
+                      <div className="font-bold text-[#ffe18c] leading-none" style={{ fontSize: u(3.8) }}>
+                        {row.metric}
+                      </div>
+                      <div className="text-[#9eb6cf] uppercase font-semibold" style={{ fontSize: u(1.9), marginTop: u(0.35) }}>
+                        {row.metricLabel}
+                      </div>
+                    </div>
+                  </div>
+                ))}
             </div>
           )}
 

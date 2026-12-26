@@ -43,33 +43,59 @@ pub struct OriginTakeoverSample {
     pub old_asn: u32,
     pub prefix: String,
     pub prefix_net: Option<IpNet>,
+    pub lat: f32,
+    pub lon: f32,
+    pub city: Option<String>,
     pub country: Option<String>,
     pub timestamp: i64,
     pub new_as_name: String,
     pub new_as_org: String,
+    pub new_as_country: String,
     pub old_as_name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SeizedAsnInfo {
     pub asn: u32,
     pub name: String,
     pub prefix_count: u32,
+    #[serde(default)]
+    pub ipv4_ips: u64,
+    #[serde(default)]
+    pub total_ipv4_ips: u64,
+    #[serde(default)]
+    pub total_prefixes: u32,
+    #[serde(default)]
+    pub seized_pct: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeizedLocation {
+    pub city: String,
+    pub country: String,
+    pub lat: f32,
+    pub lon: f32,
+    pub prefix_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SeizureRecord {
     pub id: String,
     pub agency_asn: u32,
     pub agency_name: String,
     pub agency_org: String,
+    #[serde(default)]
+    pub agency_country: String,
     pub seized_asns: Vec<SeizedAsnInfo>,
     pub prefix_count: u32,
     pub ipv4_ips: u64,
     pub ipv6_prefixes: u32,
     pub countries: Vec<String>,
+    #[serde(default)]
+    pub locations: Vec<SeizedLocation>,
     pub sample_prefixes: Vec<String>,
     pub confidence: String,
     pub evidence: Vec<String>,
@@ -84,11 +110,13 @@ struct TakeoverCandidate {
     new_asn: u32,
     new_as_name: String,
     new_as_org: String,
+    new_as_country: String,
     first_seen_ts: i64,
     last_seen_ts: i64,
     prefixes: BTreeMap<String, (Option<IpNet>, u32)>,
     old_asns: HashMap<u32, (String, u32)>,
     countries: BTreeSet<String>,
+    locations: HashMap<(String, String), SeizedLocation>,
     rdap_checked: bool,
     retry_scheduled: bool,
     confirmed: bool,
@@ -104,11 +132,13 @@ impl TakeoverCandidate {
             new_asn: sample.new_asn,
             new_as_name: sample.new_as_name.clone(),
             new_as_org: sample.new_as_org.clone(),
+            new_as_country: sample.new_as_country.clone(),
             first_seen_ts: sample.timestamp,
             last_seen_ts: sample.timestamp,
             prefixes: BTreeMap::new(),
             old_asns: HashMap::new(),
             countries: BTreeSet::new(),
+            locations: HashMap::new(),
             rdap_checked: false,
             retry_scheduled: false,
             confirmed: false,
@@ -125,6 +155,9 @@ impl TakeoverCandidate {
         }
         if self.new_as_org.is_empty() && !sample.new_as_org.is_empty() {
             self.new_as_org = sample.new_as_org.clone();
+        }
+        if self.new_as_country.is_empty() && !sample.new_as_country.is_empty() {
+            self.new_as_country = sample.new_as_country.clone();
         }
         self.first_seen_ts = self.first_seen_ts.min(sample.timestamp);
         self.last_seen_ts = self.last_seen_ts.max(sample.timestamp);
@@ -146,18 +179,38 @@ impl TakeoverCandidate {
                 entry.0 = sample.old_as_name.clone();
             }
             entry.1 = entry.1.saturating_add(1);
+
+            if sample.lat != 0.0 || sample.lon != 0.0 {
+                let city = sample.city.clone().unwrap_or_default();
+                let country = sample.country.clone().unwrap_or_default();
+                let loc = self
+                    .locations
+                    .entry((city.clone(), country.clone()))
+                    .or_insert_with(|| SeizedLocation {
+                        city,
+                        country,
+                        lat: sample.lat,
+                        lon: sample.lon,
+                        prefix_count: 0,
+                    });
+                loc.prefix_count = loc.prefix_count.saturating_add(1);
+            }
         }
     }
 
     fn to_record(&self) -> SeizureRecord {
         let mut ipv4_ips: u64 = 0;
         let mut ipv6_prefixes: u32 = 0;
-        for (net_opt, _) in self.prefixes.values() {
+        let mut old_asn_ips: HashMap<u32, u64> = HashMap::new();
+        for (net_opt, old_asn) in self.prefixes.values() {
             match net_opt {
                 Some(IpNet::V4(v4)) => {
                     let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
                     if shift < 64 {
-                        ipv4_ips = ipv4_ips.saturating_add(1u64 << shift);
+                        let count = 1u64 << shift;
+                        ipv4_ips = ipv4_ips.saturating_add(count);
+                        let entry = old_asn_ips.entry(*old_asn).or_insert(0);
+                        *entry = entry.saturating_add(count);
                     }
                 }
                 Some(IpNet::V6(_)) => {
@@ -170,15 +223,23 @@ impl TakeoverCandidate {
         let mut seized_asns: Vec<SeizedAsnInfo> = self
             .old_asns
             .iter()
-            .map(|(&asn, (name, count))| SeizedAsnInfo {
-                asn,
-                name: name.clone(),
-                prefix_count: *count,
+            .map(|(&asn, (name, count))| {
+                let ips = old_asn_ips.get(&asn).copied().unwrap_or(0);
+                SeizedAsnInfo {
+                    asn,
+                    name: name.clone(),
+                    prefix_count: *count,
+                    ipv4_ips: ips,
+                    total_ipv4_ips: ips,
+                    total_prefixes: *count,
+                    seized_pct: 100.0,
+                }
             })
             .collect();
         seized_asns.sort_by(|a, b| {
-            b.prefix_count
-                .cmp(&a.prefix_count)
+            b.ipv4_ips
+                .cmp(&a.ipv4_ips)
+                .then_with(|| b.prefix_count.cmp(&a.prefix_count))
                 .then_with(|| a.asn.cmp(&b.asn))
         });
 
@@ -188,17 +249,27 @@ impl TakeoverCandidate {
 
         let sample_prefixes: Vec<String> = self.prefixes.keys().take(10).cloned().collect();
         let countries: Vec<String> = self.countries.iter().cloned().collect();
+        let mut locations: Vec<SeizedLocation> = self.locations.values().cloned().collect();
+        locations.sort_by(|a, b| {
+            b.prefix_count
+                .cmp(&a.prefix_count)
+                .then_with(|| a.country.cmp(&b.country))
+                .then_with(|| a.city.cmp(&b.city))
+        });
+        locations.truncate(30);
 
         SeizureRecord {
             id: format!("seizure:{}:{}", self.new_asn, day),
             agency_asn: self.new_asn,
             agency_name: self.new_as_name.clone(),
             agency_org: self.new_as_org.clone(),
+            agency_country: self.new_as_country.clone(),
             seized_asns,
             prefix_count: self.prefixes.len() as u32,
             ipv4_ips,
             ipv6_prefixes,
             countries,
+            locations,
             sample_prefixes,
             confidence: self.confidence.clone(),
             evidence: self.evidence.clone(),
@@ -278,7 +349,7 @@ pub fn match_law_enforcement_org(name: &str, org: &str) -> Option<String> {
     ];
     for &(needle, label) in PHRASES {
         if combined.contains(needle) {
-            return Some(format!("Agency org match: {label}"));
+            return Some(format!("ASN registered to {label}"));
         }
     }
 
@@ -290,7 +361,7 @@ pub fn match_law_enforcement_org(name: &str, org: &str) -> Option<String> {
     ];
     for &(acr, label) in ACRONYMS {
         if contains_word(&combined, acr) {
-            return Some(format!("Agency org match: {label}"));
+            return Some(format!("ASN registered to {label}"));
         }
     }
 
@@ -594,7 +665,29 @@ async fn enrich_candidate_via_rdap(
     found_rdap
 }
 
-fn persist_and_cache(record: SeizureRecord, db: &Db, cache: &Arc<RwLock<Vec<SeizureRecord>>>) {
+pub fn enrich_seized_asn_percentages(record: &mut SeizureRecord, db: &Db) {
+    for info in &mut record.seized_asns {
+        let (remaining_prefixes, remaining_ips) = db.get_asn_prefix_and_ip_totals(info.asn);
+        let total_ips = info.ipv4_ips.saturating_add(remaining_ips);
+        let total_prefixes = info.prefix_count.saturating_add(remaining_prefixes);
+        info.total_ipv4_ips = total_ips;
+        info.total_prefixes = total_prefixes;
+        info.seized_pct = if total_prefixes > 0 {
+            ((info.prefix_count as f64 / total_prefixes as f64) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            100.0
+        };
+    }
+    record.seized_asns.sort_by(|a, b| {
+        b.prefix_count
+            .cmp(&a.prefix_count)
+            .then_with(|| b.ipv4_ips.cmp(&a.ipv4_ips))
+            .then_with(|| a.asn.cmp(&b.asn))
+    });
+}
+
+fn persist_and_cache(mut record: SeizureRecord, db: &Db, cache: &Arc<RwLock<Vec<SeizureRecord>>>) {
+    enrich_seized_asn_percentages(&mut record, db);
     db.upsert_seizure(&record);
     let mut list = cache.write();
     if let Some(existing) = list.iter_mut().find(|r| r.id == record.id) {
@@ -711,6 +804,28 @@ async fn startup_scan_active_agency_asns(
             }
         }
 
+        // Reuse existing RDAP confirmation if already persisted (e.g., if rdap.org momentarily throttles)
+        let existing_for_asn = seizure_cache
+            .read()
+            .iter()
+            .find(|r| r.agency_asn == *asn)
+            .cloned();
+
+        if rdap_evidence.is_empty() {
+            if let Some(ref prev) = existing_for_asn
+                && prev.confidence == "rdap_confirmed"
+                && !prev.evidence.is_empty()
+            {
+                rdap_evidence = prev
+                    .evidence
+                    .iter()
+                    .filter(|e| e.starts_with("RDAP "))
+                    .cloned()
+                    .collect();
+                rdap_urls = prev.rdap_urls.clone();
+            }
+        }
+
         if rdap_evidence.is_empty() {
             debug!(
                 "[Seizure] Startup scan skipped AS{asn} ({name}): no explicit RDAP seizure markers on sample prefixes"
@@ -722,18 +837,21 @@ async fn startup_scan_active_agency_asns(
         let mut ipv4_ips: u64 = 0;
         let mut ipv6_prefixes: u32 = 0;
         let mut countries: BTreeSet<String> = BTreeSet::new();
-        let mut old_asns: HashMap<u32, u32> = HashMap::new();
+        let mut locations_map: HashMap<(String, String), SeizedLocation> = HashMap::new();
+        let mut old_asns: HashMap<u32, (u32, u64)> = HashMap::new();
         let mut first_ts = i64::MAX;
         let mut last_ts = 0i64;
         let mut sample_prefixes: Vec<String> = Vec::new();
 
         for (prefix, ts, state_json) in &rows {
+            let mut pfx_v4_ips = 0u64;
             if let Ok(net) = IpNet::from_str(prefix) {
                 match net {
                     IpNet::V4(v4) => {
                         let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
                         if shift < 64 {
-                            ipv4_ips = ipv4_ips.saturating_add(1u64 << shift);
+                            pfx_v4_ips = 1u64 << shift;
+                            ipv4_ips = ipv4_ips.saturating_add(pfx_v4_ips);
                         }
                     }
                     IpNet::V6(_) => ipv6_prefixes = ipv6_prefixes.saturating_add(1),
@@ -752,19 +870,68 @@ async fn startup_scan_active_agency_asns(
                 {
                     first_ts = first_ts.min(st_start);
                 }
-                if let Some(cc) = st.get("country").and_then(Value::as_str)
-                    && !cc.is_empty()
-                {
-                    countries.insert(cc.to_string());
+                let cc = st
+                    .get("country")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !cc.is_empty() {
+                    countries.insert(cc.clone());
                 }
+                let lat = st.get("lat").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let lon = st.get("lon").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                if lat != 0.0 || lon != 0.0 {
+                    let city = st
+                        .get("city")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let loc = locations_map
+                        .entry((city.clone(), cc.clone()))
+                        .or_insert_with(|| SeizedLocation {
+                            city,
+                            country: cc,
+                            lat,
+                            lon,
+                            prefix_count: 0,
+                        });
+                    loc.prefix_count = loc.prefix_count.saturating_add(1);
+                }
+                let mut prev_asn: Option<u32> = None;
                 for key in ["historical_origin_asn", "victim_asn"] {
                     if let Some(old) = st.get(key).and_then(Value::as_u64) {
                         let old = old as u32;
                         if old != 0 && old != *asn {
-                            *old_asns.entry(old).or_insert(0) += 1;
+                            prev_asn = Some(old);
                             break;
                         }
                     }
+                }
+                if prev_asn.is_none()
+                    && let Some(ko) = st.get("known_origins").and_then(Value::as_object)
+                {
+                    let mut best: Option<(u32, i64)> = None;
+                    for (k, v) in ko {
+                        if let Ok(old) = k.parse::<u32>()
+                            && old != 0
+                            && old != *asn
+                        {
+                            let last_seen = v
+                                .as_array()
+                                .and_then(|arr| arr.get(1))
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0);
+                            if best.map(|(_, ts)| last_seen > ts).unwrap_or(true) {
+                                best = Some((old, last_seen));
+                            }
+                        }
+                    }
+                    prev_asn = best.map(|(old, _)| old);
+                }
+                if let Some(old) = prev_asn {
+                    let entry = old_asns.entry(old).or_insert((0, 0));
+                    entry.0 = entry.0.saturating_add(1);
+                    entry.1 = entry.1.saturating_add(pfx_v4_ips);
                 }
             }
         }
@@ -777,17 +944,31 @@ async fn startup_scan_active_agency_asns(
 
         let mut seized_asns: Vec<SeizedAsnInfo> = old_asns
             .into_iter()
-            .map(|(old_asn, count)| SeizedAsnInfo {
+            .map(|(old_asn, (count, ips))| SeizedAsnInfo {
                 asn: old_asn,
                 name: classifier.get_as_name(old_asn).unwrap_or_default(),
                 prefix_count: count,
+                ipv4_ips: ips,
+                total_ipv4_ips: ips,
+                total_prefixes: count,
+                seized_pct: 100.0,
             })
             .collect();
         seized_asns.sort_by(|a, b| {
-            b.prefix_count
-                .cmp(&a.prefix_count)
+            b.ipv4_ips
+                .cmp(&a.ipv4_ips)
+                .then_with(|| b.prefix_count.cmp(&a.prefix_count))
                 .then_with(|| a.asn.cmp(&b.asn))
         });
+
+        let mut locations: Vec<SeizedLocation> = locations_map.into_values().collect();
+        locations.sort_by(|a, b| {
+            b.prefix_count
+                .cmp(&a.prefix_count)
+                .then_with(|| a.country.cmp(&b.country))
+                .then_with(|| a.city.cmp(&b.city))
+        });
+        locations.truncate(30);
 
         let mut evidence = vec![agency_ev.clone()];
         evidence.extend(rdap_evidence);
@@ -797,15 +978,20 @@ async fn startup_scan_active_agency_asns(
             .unwrap_or_else(|| "unknown".to_string());
 
         let record = SeizureRecord {
-            id: format!("seizure:{asn}:{day}"),
+            id: existing_for_asn
+                .as_ref()
+                .map(|r| r.id.clone())
+                .unwrap_or_else(|| format!("seizure:{asn}:{day}")),
             agency_asn: *asn,
             agency_name: name.clone(),
             agency_org: org.clone(),
+            agency_country: classifier.get_as_country(*asn).unwrap_or_default(),
             seized_asns,
             prefix_count: rows.len() as u32,
             ipv4_ips,
             ipv6_prefixes,
             countries: countries.into_iter().collect(),
+            locations,
             sample_prefixes,
             confidence: "rdap_confirmed".to_string(),
             evidence,
@@ -1114,22 +1300,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn candidate_aggregates_prefixes_ips_and_seized_asns() {
+    #[tokio::test]
+    async fn candidate_aggregates_prefixes_ips_and_seized_asns() {
         let s1 = OriginTakeoverSample {
             new_asn: 218916,
             old_asn: 209847,
             prefix: "176.120.67.0/24".to_string(),
             prefix_net: IpNet::from_str("176.120.67.0/24").ok(),
+            lat: 56.95,
+            lon: 24.11,
+            city: Some("Riga".to_string()),
             country: Some("LV".to_string()),
             timestamp: 1_797_759_676,
             new_as_name: "Fiscale Inlichtingen en Opsporingsdienst (FIOD)".to_string(),
             new_as_org: "FIOD".to_string(),
+            new_as_country: "NL".to_string(),
             old_as_name: "WorkTitans B.V.".to_string(),
         };
         let s2 = OriginTakeoverSample {
             prefix: "103.106.0.0/24".to_string(),
             prefix_net: IpNet::from_str("103.106.0.0/24").ok(),
+            lat: 35.68,
+            lon: 139.65,
+            city: Some("Shibuya City".to_string()),
             country: Some("JP".to_string()),
             old_asn: 33993,
             old_as_name: "UFO Hosting LLC".to_string(),
@@ -1148,6 +1341,36 @@ mod tests {
         assert_eq!(rec.ipv4_ips, 512);
         assert_eq!(rec.countries, vec!["JP".to_string(), "LV".to_string()]);
         assert_eq!(rec.seized_asns.len(), 2);
+        assert_eq!(rec.seized_asns[0].ipv4_ips, 256);
         assert_eq!(rec.id, "seizure:218916:2026-12-20");
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let db = Db::new(tmp.path().to_str().unwrap(), None);
+        // AS33993 still announces three /24s (768 IPs), so 1 / (1 + 3) = 25% of blocks seized
+        let conn = rusqlite::Connection::open(tmp.path()).unwrap();
+        for pfx in ["198.51.100.0/24", "198.51.101.0/24", "198.51.102.0/24"] {
+            conn.execute(
+                "INSERT INTO prefix_state (prefix, state, last_update_ts, classified_type, origin_asn) VALUES (?1, '{}', 1797759676, 0, 33993)",
+                [pfx],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let mut enriched = rec.clone();
+        enrich_seized_asn_percentages(&mut enriched, &db);
+        let ufo = enriched
+            .seized_asns
+            .iter()
+            .find(|a| a.asn == 33993)
+            .unwrap();
+        assert_eq!(ufo.total_ipv4_ips, 1024);
+        assert_eq!(ufo.total_prefixes, 4);
+        assert!((ufo.seized_pct - 25.0).abs() < 0.01);
+        let wt = enriched
+            .seized_asns
+            .iter()
+            .find(|a| a.asn == 209847)
+            .unwrap();
+        assert!((wt.seized_pct - 100.0).abs() < 0.01);
     }
 }

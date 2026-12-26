@@ -44,6 +44,13 @@ async fn post_collector_json(client: &reqwest::Client, url: &str, body: Value) -
     }
 }
 
+async fn get_collector_json(client: &reqwest::Client, url: &str) -> Option<Value> {
+    match client.get(url).send().await {
+        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+        _ => None,
+    }
+}
+
 /// Smart daily event digest builder for YouTube Community Posts & Twitch updates.
 /// Uses SQLite history (`announced_items`) to avoid repeating chronic daily flappers or
 /// previously highlighted CVEs/outages unless a genuinely new spike occurs.
@@ -86,12 +93,16 @@ pub async fn generate_daily_digest(
     )
     .await
     .unwrap_or(Value::Null);
+    let seizures = get_collector_json(&client, &format!("{base}/api/seizures"))
+        .await
+        .unwrap_or(Value::Null);
 
     Ok(compose_smart_digest(
         summary.as_ref(),
         &outages,
         &alerts,
         &vulns,
+        &seizures,
         db,
         dry_run,
     ))
@@ -589,6 +600,17 @@ struct CveEvent {
     cvss: Option<f64>,
 }
 
+#[derive(Debug, Clone)]
+struct SeizureEvent {
+    id: String,
+    agency_name: String,
+    agency_asn: u64,
+    prefix_count: u64,
+    ipv4_ips: u64,
+    country_count: usize,
+    rdap_tag: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DayIntensity {
     Major,
@@ -675,10 +697,39 @@ fn truncate_clean(text: &str, max_chars: usize) -> String {
     format!("{slice}...")
 }
 
+fn format_short_ips(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}K", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn extract_seizure_rdap_tag(seizure: &Value) -> Option<String> {
+    let evidence = seizure.get("evidence")?.as_array()?;
+    for item in evidence {
+        let Some(text) = item.as_str() else {
+            continue;
+        };
+        if text.starts_with("RDAP ")
+            && let Some((_, val)) = text.split_once(": ")
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 32 {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn compute_intensity(
     outages: &[OutageEvent],
     alerts: &[AlertEvent],
     cves: &[CveEvent],
+    seizures: &[SeizureEvent],
     peak_ddos: u64,
     worst_vol: Option<&(String, f64)>,
     rate_mps: f64,
@@ -689,6 +740,9 @@ fn compute_intensity(
         if o.ongoing {
             score += 1;
         }
+    }
+    for _ in seizures {
+        score += 3;
     }
     for a in alerts {
         score += if a.is_major_kind { 2 } else { 1 };
@@ -715,7 +769,7 @@ fn compute_intensity(
         score += 1;
     }
 
-    let total_events = outages.len() + alerts.len() + cves.len();
+    let total_events = outages.len() + alerts.len() + cves.len() + seizures.len();
     if score >= 9 || outages.len() >= 3 || total_events >= 6 {
         DayIntensity::Major
     } else if score >= 5 || total_events >= 4 {
@@ -727,12 +781,14 @@ fn compute_intensity(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_narrative_summary(
     today: &str,
     intensity: DayIntensity,
     outages: &[OutageEvent],
     alerts: &[AlertEvent],
     cves: &[CveEvent],
+    seizures: &[SeizureEvent],
     peak_ddos: u64,
     worst_vol: Option<&(String, f64)>,
 ) -> String {
@@ -741,6 +797,7 @@ fn build_narrative_summary(
     let mut outages_covered = false;
     let mut alerts_covered = false;
     let mut cves_covered = false;
+    let mut seizures_covered = false;
 
     // 1. Opening editorial sentence tuned to how hectic the last 24 hours were
     match intensity {
@@ -778,7 +835,19 @@ fn build_narrative_summary(
             sentences.push(opts[seed % opts.len()].to_string());
         }
         DayIntensity::Focused => {
-            if outages.len() == 1 && alerts.is_empty() {
+            if seizures.len() == 1 && outages.is_empty() && alerts.is_empty() {
+                let s = &seizures[0];
+                let ip_note = if s.ipv4_ips > 0 {
+                    format!(" ({} IPv4 IPs)", format_short_ips(s.ipv4_ips))
+                } else {
+                    String::new()
+                };
+                sentences.push(format!(
+                    "Global routing stayed mostly quiet today, aside from a law enforcement BGP seizure by {} (AS{}) covering {} prefixes{ip_note}.",
+                    s.agency_name, s.agency_asn, s.prefix_count
+                ));
+                seizures_covered = true;
+            } else if outages.len() == 1 && alerts.is_empty() && seizures.is_empty() {
                 let o = &outages[0];
                 let cause = o
                     .cause_phrase
@@ -874,6 +943,32 @@ fn build_narrative_summary(
                 "{} separate outages hit {}{ongoing_tail}.",
                 capitalize_first(&count_word(outages.len())),
                 join_english(&scopes)
+            ));
+        }
+    }
+
+    // 2b. Law enforcement BGP seizures sentence
+    if !seizures_covered && !seizures.is_empty() {
+        if seizures.len() == 1 {
+            let s = &seizures[0];
+            let scope_note = if s.country_count > 1 {
+                format!(" across {} countries", s.country_count)
+            } else {
+                String::new()
+            };
+            sentences.push(format!(
+                "Law enforcement sinkhole tracking flagged {} (AS{}) announcing {} seized prefixes{scope_note}.",
+                s.agency_name, s.agency_asn, s.prefix_count
+            ));
+        } else {
+            let agencies: Vec<String> = seizures
+                .iter()
+                .map(|s| format!("{} (AS{})", s.agency_name, s.agency_asn))
+                .collect();
+            sentences.push(format!(
+                "Law enforcement BGP seizures were active on {} agencies ({}).",
+                count_word(seizures.len()),
+                join_english(&agencies)
             ));
         }
     }
@@ -990,6 +1085,7 @@ pub fn compose_smart_digest(
     outages: &Value,
     alerts: &Value,
     vulns: &Value,
+    seizures: &Value,
     db: &CoordinatorDb,
     dry_run: bool,
 ) -> StoredDailyPost {
@@ -1042,6 +1138,7 @@ pub fn compose_smart_digest(
     let mut outage_events: Vec<OutageEvent> = Vec::new();
     let mut alert_events: Vec<AlertEvent> = Vec::new();
     let mut cve_events: Vec<CveEvent> = Vec::new();
+    let mut seizure_events: Vec<SeizureEvent> = Vec::new();
     let mut keys_to_mark: Vec<(&str, String, String)> = Vec::new();
 
     // 1. Novel verified Cloudflare Radar outages active or ended in the last 24h
@@ -1242,6 +1339,60 @@ pub fn compose_smart_digest(
         }
     }
 
+    // 3b. Active law enforcement BGP seizures confirmed in the last 24h
+    if let Some(list) = seizures.get("seizures").and_then(|v| v.as_array()) {
+        for s in list {
+            let id = s.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+            let asn = s.get("agencyAsn").and_then(|v| v.as_u64()).unwrap_or(0);
+            let prefix_count = s.get("prefixCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            if id.is_empty() || asn == 0 || prefix_count == 0 {
+                continue;
+            }
+            if let Some(ts) = parse_unix_secs(s.get("lastSeenTs"))
+                && now_ts - ts > 86400
+            {
+                continue;
+            }
+            // Announce each seizure operation once every 14 days so ongoing sinkholes don't repeat daily.
+            let dedup_key = format!("seizure:{asn}");
+            if db.was_announced_recently("daily_seizure", &dedup_key, 14 * 86400) {
+                continue;
+            }
+            let agency_name = s
+                .get("agencyName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    s.get("agencyOrg")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                })
+                .unwrap_or("Law Enforcement")
+                .to_string();
+            let ipv4_ips = s.get("ipv4Ips").and_then(|v| v.as_u64()).unwrap_or(0);
+            let country_count = s
+                .get("countries")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+                .unwrap_or(0);
+
+            seizure_events.push(SeizureEvent {
+                id: dedup_key,
+                agency_name,
+                agency_asn: asn,
+                prefix_count,
+                ipv4_ips,
+                country_count,
+                rdap_tag: extract_seizure_rdap_tag(s),
+            });
+            if seizure_events.len() >= 4 {
+                break;
+            }
+        }
+    }
+
     // 4. Notable 24h metric shifts (DDoS mitigation peak, regional routing volatility)
     let mut peak_ddos: u64 = 0;
     let mut worst_vol: Option<(String, f64)> = None;
@@ -1289,6 +1440,35 @@ pub fn compose_smart_digest(
             format!("{} outage ({}{ongoing_tag}): {short}", o.scope, o.cause_raw)
         };
         keys_to_mark.push(("daily_outage", o.id.clone(), line.clone()));
+        bullets.push(line);
+    }
+
+    for s in &seizure_events {
+        let mut details: Vec<String> = Vec::new();
+        if s.ipv4_ips > 0 {
+            details.push(format!("{} IPv4 IPs", format_short_ips(s.ipv4_ips)));
+        }
+        if s.country_count > 0 {
+            let word = if s.country_count == 1 {
+                "country"
+            } else {
+                "countries"
+            };
+            details.push(format!("{} {word}", s.country_count));
+        }
+        if let Some(ref tag) = s.rdap_tag {
+            details.push(format!("RDAP: {tag}"));
+        }
+        let detail_part = if details.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", details.join(", "))
+        };
+        let line = format!(
+            "Law enforcement seizure: {} (AS{}) announcing {} prefixes{detail_part}.",
+            s.agency_name, s.agency_asn, s.prefix_count
+        );
+        keys_to_mark.push(("daily_seizure", s.id.clone(), line.clone()));
         bullets.push(line);
     }
 
@@ -1346,7 +1526,7 @@ pub fn compose_smart_digest(
     if bullets.is_empty() {
         return skipped_daily_post(
             today,
-            "No new noteworthy outages, BGP anomalies, or CISA KEV additions in the last 24h; skipping quiet-day post.",
+            "No new noteworthy outages, seizures, BGP anomalies, or CISA KEV additions in the last 24h; skipping quiet-day post.",
         );
     }
 
@@ -1354,6 +1534,7 @@ pub fn compose_smart_digest(
         &outage_events,
         &alert_events,
         &cve_events,
+        &seizure_events,
         peak_ddos,
         worst_vol.as_ref(),
         rate,
@@ -1364,6 +1545,7 @@ pub fn compose_smart_digest(
         &outage_events,
         &alert_events,
         &cve_events,
+        &seizure_events,
         peak_ddos,
         worst_vol.as_ref(),
     );
@@ -1427,14 +1609,31 @@ mod tests {
             "vulnerabilities": [{ "cveId": "CVE-2026-9999", "name": "Gateway Auth Bypass", "dateAdded": today, "cvssScore": 9.8 }]
         });
 
-        let first = compose_smart_digest(Some(&summary), &outages, &alerts, &vulns, &db, false);
+        let empty_seizures = serde_json::json!({ "seizures": [] });
+
+        let first = compose_smart_digest(
+            Some(&summary),
+            &outages,
+            &alerts,
+            &vulns,
+            &empty_seizures,
+            &db,
+            false,
+        );
         assert!(first.worth_publishing);
         assert!(first.youtube_post.contains("Red Sea corridor"));
         assert!(first.youtube_post.contains("CVE-2026-9999"));
 
         // Running again on the same events skips the already-posted items and blocks quiet-day publishing
-        let mut second =
-            compose_smart_digest(Some(&summary), &outages, &alerts, &vulns, &db, false);
+        let mut second = compose_smart_digest(
+            Some(&summary),
+            &outages,
+            &alerts,
+            &vulns,
+            &empty_seizures,
+            &db,
+            false,
+        );
         assert!(!second.worth_publishing);
         assert!(second.youtube_post.is_empty());
         assert!(
@@ -1455,7 +1654,8 @@ mod tests {
         assert!(outcome.youtube.starts_with("Skipped ("));
 
         // Unreachable collector or zero telemetry must never publish
-        let mut unreachable = compose_smart_digest(None, &outages, &alerts, &vulns, &db, false);
+        let mut unreachable =
+            compose_smart_digest(None, &outages, &alerts, &vulns, &empty_seizures, &db, false);
         assert!(!unreachable.worth_publishing);
         assert!(
             unreachable
@@ -1468,8 +1668,15 @@ mod tests {
         assert!(!outcome_unreachable.published_any);
 
         let zero_summary = serde_json::json!({ "messagesPerSecond": 0.0, "ipv6PrefixCount": 0 });
-        let zero_post =
-            compose_smart_digest(Some(&zero_summary), &outages, &alerts, &vulns, &db, false);
+        let zero_post = compose_smart_digest(
+            Some(&zero_summary),
+            &outages,
+            &alerts,
+            &vulns,
+            &empty_seizures,
+            &db,
+            false,
+        );
         assert!(!zero_post.worth_publishing);
         assert!(
             zero_post
@@ -1513,13 +1720,38 @@ mod tests {
             ]
         });
 
-        let busy = compose_smart_digest(Some(&summary), &outages, &alerts, &vulns, &db, true);
+        let seizures = serde_json::json!({
+            "seizures": [
+                {
+                    "id": "seizure:218916:2026-12-26",
+                    "agencyAsn": 218916,
+                    "agencyName": "FIOD",
+                    "prefixCount": 197,
+                    "ipv4Ips": 50432,
+                    "countries": ["DE", "NL", "US"],
+                    "evidence": ["Agency org match: FIOD (Netherlands)", "RDAP 185.242.85.0 (netname): NL-FIOD-SEIZED-NET"],
+                    "lastSeenTs": Utc::now().timestamp()
+                }
+            ]
+        });
+
+        let busy = compose_smart_digest(
+            Some(&summary),
+            &outages,
+            &alerts,
+            &vulns,
+            &seizures,
+            &db,
+            true,
+        );
         assert!(busy.worth_publishing);
         assert!(busy.youtube_post.contains("Full rundown:"));
         assert!(
             busy.youtube_post
                 .contains("Three separate outages hit Red Sea corridor, Sudan, and Eastern Europe")
         );
+        assert!(busy.youtube_post.contains("FIOD (AS218916)"));
+        assert!(busy.youtube_post.contains("NL-FIOD-SEIZED-NET"));
         assert!(busy.youtube_post.contains("FooNet (AS64500)"));
         assert!(busy.youtube_post.contains("CVE-2026-9999"));
         assert!(
@@ -1564,7 +1796,16 @@ mod tests {
             ]
         });
 
-        let post = compose_smart_digest(Some(&summary), &outages, &alerts, &vulns, &db, true);
+        let empty_seizures = serde_json::json!({ "seizures": [] });
+        let post = compose_smart_digest(
+            Some(&summary),
+            &outages,
+            &alerts,
+            &vulns,
+            &empty_seizures,
+            &db,
+            true,
+        );
         assert!(post.worth_publishing);
         assert!(post.youtube_post.contains("Outage in Dominican Republic"));
         assert!(post.youtube_post.contains("an outage"));

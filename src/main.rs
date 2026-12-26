@@ -2319,10 +2319,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         country_network_stats: RwLock::new(initial_country_net_stats),
         cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache::default())),
         cisa_cache: Arc::default(),
-        seizure_cache: Arc::new(RwLock::new(db.get_recent_seizures(
-            Utc::now().timestamp() - seizures::SEIZURE_RETENTION_SECS,
-            100,
-        ))),
+        seizure_cache: Arc::new(RwLock::new({
+            let mut records = db.get_recent_seizures(
+                Utc::now().timestamp() - seizures::SEIZURE_RETENTION_SECS,
+                100,
+            );
+            for rec in &mut records {
+                seizures::enrich_seized_asn_percentages(rec, &db);
+            }
+            records
+        })),
         city_ips: city_ips::CityIpsCache::new(),
         activity_ring: RwLock::new(RollingActivityRing::new()),
         metric_history: RwLock::new(initial_metric_history),

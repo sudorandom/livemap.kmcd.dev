@@ -17,6 +17,7 @@ import { VulnerabilityTrend } from './VulnerabilityTrend';
 import { VulnerabilityPanel } from './VulnerabilityPanel';
 import { BackboneDiagram } from './BackboneDiagram';
 import { MitigationPanel } from './MitigationPanel';
+import { SeizurePanel } from './SeizurePanel';
 import { MetricTrendChart } from './MetricTrendChart';
 
 interface BroadcastDeckProps {
@@ -41,6 +42,7 @@ function readPinnedSlide(): SlideId | null {
     raw === 'states' ||
     raw === 'flappiest' ||
     raw === 'ddos' ||
+    raw === 'seizures' ||
     raw === 'vulnerabilities' ||
     raw === 'countries' ||
     raw === 'rpki' ||
@@ -76,7 +78,7 @@ const SLIDE_META: Record<
     title: 'BGP Events',
     dot: '#b0b0b0',
     explainer:
-      'Blue marks routine updates, purple shows path hunting, orange signals flaps, and red flags breaks. Target locks mark outages; purple shields show DDoS mitigation.',
+      'Routers trade BGP messages to announce, shift, or withdraw paths to IP networks. Each pulse marks a live routing change.',
   },
   flappiest: {
     title: 'Flappiest Networks',
@@ -89,6 +91,12 @@ const SLIDE_META: Record<
     dot: '#d296ff',
     explainer:
       'Blackhole tags ask peers to drop traffic. We count each prefix once, even when both tag types appear.',
+  },
+  seizures: {
+    title: 'Law Enforcement Seizures',
+    dot: '#f6c453',
+    explainer:
+      'IP blocks seized via court orders and rerouted to agency sinkholes. Pins mark former hosting locations.',
   },
   vulnerabilities: {
     title: 'Exploited CVEs',
@@ -814,6 +822,8 @@ export function BroadcastDeck({
     [catalog, today, weekCutoff],
   );
   const hasVulnerabilities = vulnerabilities.length > 0 || !!catalog?.weekly?.length;
+  const seizures = telemetry.seizures ?? [];
+  const hasSeizures = seizures.length > 0;
   const hasMitigations = mitigations.length > 0;
   // The collector's distinct total is valid only for the complete snapshot.
   const mitigationPrefixCount = !hasMitigations
@@ -834,6 +844,7 @@ export function BroadcastDeck({
     if (pinnedSlide === 'warnings' && hasWarnings) s.add('warnings');
     if (hasFlappiest) s.add('flappiest');
     if (hasMitigations || pinnedSlide === 'ddos') s.add('ddos');
+    if (hasSeizures || pinnedSlide === 'seizures') s.add('seizures');
     if (hasVulnerabilities || pinnedSlide === 'vulnerabilities') s.add('vulnerabilities');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
@@ -849,6 +860,7 @@ export function BroadcastDeck({
     hasWarnings,
     hasFlappiest,
     hasMitigations,
+    hasSeizures,
     hasVulnerabilities,
     hasCountries,
     hasRpki,
@@ -1252,6 +1264,8 @@ export function BroadcastDeck({
                 metricHistory={metricHistory}
               />
             )}
+
+            {displayedSlide === 'seizures' && <SeizurePanel seizures={seizures} />}
 
             {displayedSlide === 'vulnerabilities' && (
               <VulnerabilityPanel

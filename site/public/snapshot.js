@@ -131,6 +131,18 @@ const TABS = [
     ],
   },
   {
+    id: 'seizures',
+    label: 'Seizures',
+    dot: '#f6c453',
+    placeholder: 'Filter by agency, ASN, RDAP tag, or country...',
+    explainer:
+      'IP address blocks taken over under court orders and routed to law enforcement sinkholes, verified against Regional Internet Registry RDAP records.',
+    references: [
+      { label: 'RFC 9083: RDAP JSON Responses', href: 'https://datatracker.ietf.org/doc/html/rfc9083' },
+      { label: 'RIPE NCC RDAP Lookup', href: 'https://rdap.db.ripe.net/' },
+    ],
+  },
+  {
     id: 'vulnerabilities',
     label: 'CVEs',
     dot: '#f47295',
@@ -305,18 +317,17 @@ function formatAlertImpact(a) {
 function renderDisruptionsAndAlerts(data, tab) {
   const outages = Array.isArray(data.disruptions) ? data.disruptions : [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : [];
-  const seizures = Array.isArray(data.seizures) ? data.seizures : [];
   const refMs = parseTimestampMs(data.generatedAt) || Date.now();
-  const totalCount = outages.length + alerts.length + seizures.length;
+  const totalCount = outages.length + alerts.length;
 
   if (totalCount === 0) {
-    return renderEmpty('No active disruptions, seizures, or recent BGP routing alerts in this snapshot.');
+    return renderEmpty('No active disruptions or recent BGP routing alerts in this snapshot.');
   }
 
   return buildFilterableView({
     totalCount,
     placeholder: tab.placeholder,
-    emptyText: 'No active disruptions, seizures, or recent BGP routing alerts.',
+    emptyText: 'No active disruptions or recent BGP routing alerts.',
     renderContent(q) {
       const filteredOutages = q
         ? outages.filter((item) => {
@@ -355,28 +366,7 @@ function renderDisruptionsAndAlerts(data, tab) {
           })
         : alerts;
 
-      const filteredSeizures = q
-        ? seizures.filter((s) => {
-            const seizedStr = (Array.isArray(s.seizedAsns) ? s.seizedAsns : [])
-              .map((x) => `AS${x.asn} ${x.name || ''}`)
-              .join(' ');
-            const hay = [
-              'seizure sinkhole law enforcement rdap',
-              s.agencyName,
-              s.agencyOrg,
-              s.agencyAsn ? `AS${s.agencyAsn}` : '',
-              seizedStr,
-              ...(Array.isArray(s.countries) ? s.countries.map((c) => `${c} ${countryName(c)}`) : []),
-              ...(Array.isArray(s.evidence) ? s.evidence : []),
-            ]
-              .filter(Boolean)
-              .join(' ')
-              .toLowerCase();
-            return hay.includes(q);
-          })
-        : seizures;
-
-      const matchedCount = filteredOutages.length + filteredAlerts.length + filteredSeizures.length;
+      const matchedCount = filteredOutages.length + filteredAlerts.length;
       const stack = el('div', 'snap-combined-stack');
 
       if (filteredOutages.length > 0) {
@@ -503,83 +493,239 @@ function renderDisruptionsAndAlerts(data, tab) {
         stack.append(block);
       }
 
-      if (filteredSeizures.length > 0) {
-        const block = el('div', 'snap-subblock');
-        const subhead = el('div', 'snap-subhead');
-        subhead.append(
-          el('h4', 'snap-subhead-title', 'Law Enforcement Seizures & Sinkholes'),
-          el('span', 'snap-pill is-purple mono', String(filteredSeizures.length)),
-        );
-        block.append(subhead);
-
-        const list = el('div', 'snap-card-list');
-        for (const s of filteredSeizures) {
-          const card = el('article', 'snap-event-card');
-          const head = el('div', 'snap-event-head');
-          const titleText = s.agencyName || s.agencyOrg || `AS${s.agencyAsn}`;
-          const title = el('h5', 'snap-event-title', `${titleText} (AS${s.agencyAsn})`);
-          const badges = el('div', 'snap-badges');
-          badges.append(
-            el(
-              'span',
-              `snap-pill ${s.confidence === 'rdap_confirmed' ? 'is-purple' : 'is-cyan'}`,
-              s.confidence === 'rdap_confirmed' ? 'RDAP Confirmed' : 'Agency ASN',
-            ),
-          );
-          if (s.prefixCount) {
-            badges.append(
-              el(
-                'span',
-                'snap-pill is-muted mono',
-                `${fmtShort(s.prefixCount)} ${s.prefixCount === 1 ? 'prefix' : 'prefixes'}`,
-              ),
-            );
-          }
-          head.append(title, badges);
-          card.append(head);
-
-          const seizedAsns = Array.isArray(s.seizedAsns) ? s.seizedAsns : [];
-          if (seizedAsns.length > 0) {
-            const seizedSummary = seizedAsns
-              .slice(0, 4)
-              .map((x) => `AS${x.asn}${x.name ? ` (${x.name})` : ''} [${x.prefixCount}]`)
-              .join(', ');
-            card.append(el('p', 'snap-event-desc', `Previous origins: ${seizedSummary}`));
-          }
-
-          if (Array.isArray(s.evidence) && s.evidence.length > 0) {
-            card.append(el('p', 'snap-event-desc mono', s.evidence.slice(0, 2).join(' · ')));
-          }
-
-          const meta = el('div', 'snap-event-meta mono');
-          const parts = [];
-          if (s.ipv4Ips > 0) parts.push(`${fmtShort(s.ipv4Ips)} IPv4 IPs`);
-          if (s.ipv6Prefixes > 0) parts.push(`${fmtShort(s.ipv6Prefixes)} IPv6 prefixes`);
-          if (Array.isArray(s.countries) && s.countries.length > 0) {
-            const topCc = s.countries.slice(0, 5).join(', ');
-            parts.push(
-              s.countries.length > 5 ? `${topCc} +${s.countries.length - 5}` : topCc,
-            );
-          }
-          if (s.lastSeenTs) parts.push(`Updated ${fmtRelativeTime(s.lastSeenTs)}`);
-          if (parts.length) meta.append(el('span', '', parts.join(' · ')));
-          if (Array.isArray(s.rdapUrls) && s.rdapUrls[0]) {
-            const link = el('a', 'snap-ext-link', 'RDAP Record ↗');
-            link.href = s.rdapUrls[0];
-            link.target = '_blank';
-            link.rel = 'noopener noreferrer';
-            meta.append(link);
-          }
-          card.append(meta);
-          list.append(card);
-        }
-        block.append(list);
-        stack.append(block);
-      }
-
       return { node: stack, matchedCount };
     },
   });
+}
+
+function extractSeizureRdapBadge(s) {
+  for (const ev of Array.isArray(s.evidence) ? s.evidence : []) {
+    if (typeof ev === 'string' && ev.startsWith('RDAP ')) {
+      const idx = ev.indexOf(': ');
+      if (idx > 0) {
+        const val = ev.slice(idx + 2).trim();
+        if (val.length > 0 && val.length <= 32) return val;
+      }
+    }
+  }
+  return '';
+}
+
+function formatSeizureEvidence(s) {
+  const rdapLines = (Array.isArray(s.evidence) ? s.evidence : []).filter(
+    (ev) => typeof ev === 'string' && ev.startsWith('RDAP '),
+  );
+  if (rdapLines.length > 0) return rdapLines.slice(0, 2).join(' · ');
+  return '';
+}
+
+function renderSeizures(data, tab) {
+  const seizures = Array.isArray(data.seizures) ? data.seizures : [];
+  if (!seizures.length) {
+    return renderEmpty('No active law enforcement BGP seizures or sinkholes in this snapshot.');
+  }
+
+  const totalPrefixes = seizures.reduce((acc, s) => acc + Number(s.prefixCount || 0), 0);
+  const totalIpv4Ips = seizures.reduce((acc, s) => acc + Number(s.ipv4Ips || 0), 0);
+  const uniqueCountries = new Set();
+  for (const s of seizures) {
+    for (const cc of Array.isArray(s.countries) ? s.countries : []) {
+      const clean = String(cc || '').trim().toUpperCase();
+      if (clean) uniqueCountries.add(clean);
+    }
+  }
+
+  const frag = document.createDocumentFragment();
+  const kpis = el('div', 'snap-kpi-row');
+  for (const [k, v] of [
+    ['Active Agencies', fmtShort(seizures.length)],
+    ['Seized Prefixes', fmtShort(totalPrefixes)],
+    ['IPv4 Addresses', fmtShort(totalIpv4Ips)],
+    ['Former Countries', fmtShort(uniqueCountries.size)],
+  ]) {
+    const box = el('div', 'snap-kpi');
+    box.append(el('span', 'snap-kpi-val mono', v), el('span', 'snap-kpi-key', k));
+    kpis.append(box);
+  }
+  frag.append(kpis);
+
+  frag.append(
+    buildFilterableView({
+      totalCount: seizures.length,
+      placeholder: tab.placeholder,
+      emptyText: 'No matching law enforcement seizures.',
+      renderContent(q) {
+        const filtered = q
+          ? seizures.filter((s) => {
+              const seizedStr = (Array.isArray(s.seizedAsns) ? s.seizedAsns : [])
+                .map((x) => `AS${x.asn} ${x.name || ''}`)
+                .join(' ');
+              const locStr = (Array.isArray(s.locations) ? s.locations : [])
+                .map((l) => `${l.city || ''} ${l.country || ''} ${countryName(l.country)}`)
+                .join(' ');
+              const hay = [
+                'seizure sinkhole law enforcement rdap',
+                s.agencyName,
+                s.agencyOrg,
+                s.agencyAsn ? `AS${s.agencyAsn}` : '',
+                s.agencyCountry,
+                countryName(s.agencyCountry),
+                seizedStr,
+                locStr,
+                ...(Array.isArray(s.samplePrefixes) ? s.samplePrefixes : []),
+                ...(Array.isArray(s.countries) ? s.countries.map((c) => `${c} ${countryName(c)}`) : []),
+                ...(Array.isArray(s.evidence) ? s.evidence : []),
+              ]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+              return hay.includes(q);
+            })
+          : seizures;
+
+        const stack = el('div', 'snap-combined-stack');
+
+        if (filtered.length > 0) {
+          const list = el('div', 'snap-card-list');
+          for (const s of filtered) {
+            const card = el('article', 'snap-event-card');
+            const head = el('div', 'snap-event-head');
+            const titleBase = s.agencyName || s.agencyOrg || `AS${s.agencyAsn}`;
+            const titleCountry = s.agencyCountry ? ` · ${countryName(s.agencyCountry)}` : '';
+            const title = el('h5', 'snap-event-title', `${titleBase} (AS${s.agencyAsn})${titleCountry}`);
+            const badges = el('div', 'snap-badges');
+            badges.append(
+              el(
+                'span',
+                `snap-pill ${s.confidence === 'rdap_confirmed' ? 'is-amber' : 'is-cyan'}`,
+                s.confidence === 'rdap_confirmed' ? 'RDAP Confirmed' : 'Agency ASN',
+              ),
+            );
+            const rdapTag = extractSeizureRdapBadge(s);
+            if (rdapTag) {
+              badges.append(el('span', 'snap-pill is-purple mono', rdapTag));
+            }
+            if (s.prefixCount) {
+              badges.append(
+                el(
+                  'span',
+                  'snap-pill is-muted mono',
+                  `${fmtShort(s.prefixCount)} ${s.prefixCount === 1 ? 'prefix' : 'prefixes'}`,
+                ),
+              );
+            }
+            head.append(title, badges);
+            card.append(head);
+
+            const seizedAsns = Array.isArray(s.seizedAsns) ? s.seizedAsns : [];
+            if (seizedAsns.length > 0) {
+              const seizedSummary = seizedAsns
+                .slice(0, 4)
+                .map((x) => {
+                  const pct =
+                    typeof x.seizedPct === 'number' && Number.isFinite(x.seizedPct)
+                      ? ` · ${x.seizedPct >= 99.5 ? '100' : Math.round(x.seizedPct)}% seized`
+                      : ` [${x.prefixCount}]`;
+                  return `AS${x.asn}${x.name ? ` (${x.name})` : ''}${pct}`;
+                })
+                .join(', ');
+              card.append(el('p', 'snap-event-desc', `Affected networks: ${seizedSummary}`));
+            } else if (Array.isArray(s.samplePrefixes) && s.samplePrefixes.length > 0) {
+              card.append(
+                el('p', 'snap-event-desc mono', `Sample prefixes: ${s.samplePrefixes.slice(0, 4).join(' · ')}`),
+              );
+            }
+
+            const evidenceLine = formatSeizureEvidence(s);
+            if (evidenceLine) {
+              card.append(el('p', 'snap-event-desc mono', evidenceLine));
+            }
+
+            const meta = el('div', 'snap-event-meta mono');
+            const parts = [];
+            if (s.ipv4Ips > 0) parts.push(`${fmtShort(s.ipv4Ips)} IPv4 IPs`);
+            if (s.ipv6Prefixes > 0) parts.push(`${fmtShort(s.ipv6Prefixes)} IPv6 prefixes`);
+            if (Array.isArray(s.countries) && s.countries.length > 0) {
+              const topCc = s.countries.slice(0, 6).join(', ');
+              parts.push(
+                s.countries.length > 6 ? `${topCc} +${s.countries.length - 6}` : topCc,
+              );
+            }
+            if (s.lastSeenTs) parts.push(`Updated ${fmtRelativeTime(s.lastSeenTs)}`);
+            if (parts.length) meta.append(el('span', '', parts.join(' · ')));
+            if (Array.isArray(s.rdapUrls) && s.rdapUrls[0]) {
+              const link = el('a', 'snap-ext-link', 'RDAP Record ↗');
+              link.href = s.rdapUrls[0];
+              link.target = '_blank';
+              link.rel = 'noopener noreferrer';
+              meta.append(link);
+            }
+            card.append(meta);
+            list.append(card);
+          }
+          stack.append(list);
+
+          // Former hosting locations table aggregated from geolocated seizure origins
+          const locMap = new Map();
+          for (const s of filtered) {
+            if (Array.isArray(s.locations) && s.locations.length > 0) {
+              for (const loc of s.locations) {
+                const cc = String(loc.country || '').trim().toUpperCase();
+                const city = String(loc.city || '').trim();
+                const key = `${cc}:${city.toLowerCase()}`;
+                const prev = locMap.get(key) || { city, country: cc, prefixes: 0 };
+                prev.prefixes += Number(loc.prefixCount || 1);
+                locMap.set(key, prev);
+              }
+            }
+          }
+          const topLocs = [...locMap.values()]
+            .sort((a, b) => b.prefixes - a.prefixes || a.country.localeCompare(b.country))
+            .slice(0, 15);
+
+          if (topLocs.length > 0) {
+            const locBlock = el('div', 'snap-subblock');
+            const subhead = el('div', 'snap-subhead');
+            subhead.append(
+              el('h4', 'snap-subhead-title', 'Former Hosting Locations'),
+              el('span', 'snap-pill is-amber mono', String(topLocs.length)),
+            );
+            locBlock.append(subhead);
+
+            const table = el('table', 'snap-table');
+            const thead = el('thead');
+            const hr = el('tr');
+            for (const [label, cls] of [
+              ['Location', ''],
+              ['Country', ''],
+              ['Seized Prefixes', 'is-num'],
+            ]) {
+              hr.append(el('th', cls, label));
+            }
+            thead.append(hr);
+            table.append(thead);
+
+            const tbody = el('tbody');
+            for (const loc of topLocs) {
+              const tr = el('tr');
+              tr.append(
+                el('td', 'snap-cell-primary', loc.city || countryName(loc.country)),
+                el('td', 'snap-muted', loc.country ? `${countryName(loc.country)} (${loc.country})` : '--'),
+                el('td', 'is-num mono snap-accent-amber', fmtShort(loc.prefixes)),
+              );
+              tbody.append(tr);
+            }
+            table.append(tbody);
+            locBlock.append(table);
+            stack.append(locBlock);
+          }
+        }
+
+        return { node: stack, matchedCount: filtered.length };
+      },
+    }),
+  );
+  return frag;
 }
 
 function renderFlappiest(data, tab) {
@@ -1057,6 +1203,7 @@ const RENDERERS = {
   disruptions: renderDisruptionsAndAlerts,
   flappiest: renderFlappiest,
   ddos: renderDdos,
+  seizures: renderSeizures,
   vulnerabilities: renderVulnerabilities,
   volatility: renderVolatility,
   rpki: renderRpki,
@@ -1142,6 +1289,35 @@ function buildDemoSnapshot() {
         { asn: 64501, asName: 'Example Hosting', prefixCount: 64, ipv4PrefixCount: 58, ipv6PrefixCount: 6, recentPrefixes: [{ cidr: '198.51.100.7/32' }] },
       ],
     },
+    seizures: [
+      {
+        id: 'seizure:218916:demo',
+        agencyAsn: 218916,
+        agencyName: 'FIOD',
+        agencyOrg: 'Fiscale Inlichtingen- en Opsporingsdienst',
+        agencyCountry: 'NL',
+        confidence: 'rdap_confirmed',
+        prefixCount: 197,
+        ipv4Ips: 50432,
+        ipv6Prefixes: 0,
+        countries: ['DE', 'NL', 'US', 'GB', 'FR', 'SG', 'RU', 'SE'],
+        samplePrefixes: ['185.242.85.0/24', '91.199.212.0/24', '45.141.84.0/24'],
+        seizedAsns: [
+          { asn: 209847, name: 'WorkTitans B.V. (THE.Hosting)', prefixCount: 165, ipv4Ips: 42240, totalIpv4Ips: 42240, totalPrefixes: 165, seizedPct: 100 },
+          { asn: 33993, name: 'UFO Hosting LLC', prefixCount: 24, ipv4Ips: 6144, totalIpv4Ips: 9472, totalPrefixes: 37, seizedPct: 64.9 },
+        ],
+        locations: [
+          { city: 'Frankfurt', country: 'DE', lat: 50.11, lon: 8.68, prefixCount: 41 },
+          { city: 'Amsterdam', country: 'NL', lat: 52.37, lon: 4.9, prefixCount: 34 },
+          { city: 'Ashburn', country: 'US', lat: 39.04, lon: -77.49, prefixCount: 28 },
+          { city: 'London', country: 'GB', lat: 51.51, lon: -0.13, prefixCount: 19 },
+        ],
+        evidence: ['RDAP 185.242.85.0 (netname): NL-FIOD-SEIZED-NET'],
+        rdapUrls: ['https://rdap.db.ripe.net/ip/185.242.85.0'],
+        firstSeenTs: nowSec - 86400,
+        lastSeenTs: nowSec - 120,
+      },
+    ],
     vulnerabilities: {
       items: [
         { cveId: 'CVE-2026-0001', vendorProject: 'ExampleVendor', product: 'EdgeGateway', name: 'Remote code execution in management interface', cvssScore: 9.8, dateAdded: '2026-12-20' },
@@ -1384,7 +1560,8 @@ function createRefreshWidget(container, { showButton = false, onRefresh } = {}) 
 export async function initSnapshotTeaser() {
   const globalsEl = document.getElementById('teaser-globals');
   const badgeEl = document.getElementById('teaser-alerts-badge');
-  if (!globalsEl && !badgeEl) return;
+  const seizuresBadgeEl = document.getElementById('teaser-seizures-badge');
+  if (!globalsEl && !badgeEl && !seizuresBadgeEl) return;
 
   const data = await fetchSnapshot();
   if (!data) return;
@@ -1401,6 +1578,16 @@ export async function initSnapshotTeaser() {
       badgeEl.className = ongoing > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
     } else {
       badgeEl.hidden = true;
+    }
+  }
+  if (seizuresBadgeEl) {
+    const seizureCount = (Array.isArray(data.seizures) ? data.seizures : []).length;
+    if (seizureCount > 0) {
+      seizuresBadgeEl.hidden = false;
+      seizuresBadgeEl.textContent = String(seizureCount);
+      seizuresBadgeEl.className = 'snap-tab-badge is-amber mono';
+    } else {
+      seizuresBadgeEl.hidden = true;
     }
   }
 }
@@ -1431,19 +1618,29 @@ export async function initSnapshotExplorer({ fullPage = false } = {}) {
 
   function updateAlertsTabBadge() {
     const btn = tabButtons.get('disruptions');
-    if (!btn) return;
-    btn.querySelector('.snap-tab-badge')?.remove();
-    const refMs = parseTimestampMs(data.generatedAt) || Date.now();
-    const ongoingDisruptions = (Array.isArray(data.disruptions) ? data.disruptions : []).filter(
-      (d) => d.ongoing,
-    ).length;
-    const activeAlertCount = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) =>
-      isRecentAlert(a, refMs),
-    ).length;
-    const totalAlertBadge = ongoingDisruptions + activeAlertCount;
-    if (totalAlertBadge > 0) {
-      const badgeCls = ongoingDisruptions > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
-      btn.append(el('span', badgeCls, String(totalAlertBadge)));
+    if (btn) {
+      btn.querySelector('.snap-tab-badge')?.remove();
+      const refMs = parseTimestampMs(data.generatedAt) || Date.now();
+      const ongoingDisruptions = (Array.isArray(data.disruptions) ? data.disruptions : []).filter(
+        (d) => d.ongoing,
+      ).length;
+      const activeAlertCount = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) =>
+        isRecentAlert(a, refMs),
+      ).length;
+      const totalAlertBadge = ongoingDisruptions + activeAlertCount;
+      if (totalAlertBadge > 0) {
+        const badgeCls = ongoingDisruptions > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
+        btn.append(el('span', badgeCls, String(totalAlertBadge)));
+      }
+    }
+
+    const seizureBtn = tabButtons.get('seizures');
+    if (seizureBtn) {
+      seizureBtn.querySelector('.snap-tab-badge')?.remove();
+      const seizureCount = (Array.isArray(data.seizures) ? data.seizures : []).length;
+      if (seizureCount > 0) {
+        seizureBtn.append(el('span', 'snap-tab-badge is-amber mono', String(seizureCount)));
+      }
     }
   }
 

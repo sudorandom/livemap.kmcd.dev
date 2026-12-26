@@ -50,6 +50,7 @@ const VALID_SLIDES = new Set<string>([
   'states',
   'flappiest',
   'ddos',
+  'seizures',
   'vulnerabilities',
   'countries',
   'rpki',

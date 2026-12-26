@@ -998,10 +998,14 @@ impl Classifier {
                 old_asn: historical_origin_asn,
                 prefix: prefix.clone(),
                 prefix_net: ctx.prefix_net,
+                lat,
+                lon,
+                city: city.as_ref().map(|c| c.to_string()),
                 country: country.as_ref().map(|c| c.to_string()),
                 timestamp: ctx.now,
                 new_as_name: self.get_as_name(ctx.origin_asn).unwrap_or_default(),
                 new_as_org: self.get_as_org(ctx.origin_asn).unwrap_or_default(),
+                new_as_country: self.get_as_country(ctx.origin_asn).unwrap_or_default(),
                 old_as_name: self.get_as_name(historical_origin_asn).unwrap_or_default(),
             });
         }

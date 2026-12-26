@@ -274,17 +274,18 @@ test('country cards join AS names and keep distinct totals from the complete col
   assert.doesNotMatch(text, /0 blocks|0 single/);
 });
 
-test('state takes every other turn and all seven available panels get one equal turn', () => {
-  const others = ['flappiest', 'ddos', 'vulnerabilities', 'countries', 'rpki', 'ipv6', 'backbone'];
+test('state takes every other turn and all eight available panels get one equal turn', () => {
+  const others = ['flappiest', 'ddos', 'seizures', 'vulnerabilities', 'countries', 'rpki', 'ipv6', 'backbone'];
   const available = new Set(['states', ...others]);
   let current = { slide: 'states' };
   const rotation = [];
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < 32; i++) {
     rotation.push(current.slide);
     current = nextSlide(current, available);
   }
   assert.deepEqual(rotation, [...others, ...others].flatMap(id => ['states', id]));
   available.delete('ddos');
+  available.delete('seizures');
   assert.equal(nextSlide({ slide: 'states', lastPanel: 'flappiest' }, available).slide, 'vulnerabilities');
   assert.equal(nextSlide({ slide: 'flappiest' }, available, true).slide, 'vulnerabilities');
   assert.equal(nextSlide({ slide: 'states' }, new Set(['states'])).slide, 'states');

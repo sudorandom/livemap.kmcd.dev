@@ -1437,6 +1437,30 @@ impl Db {
         results
     }
 
+    /// Returns `(prefix_count, ipv4_ips)` currently announced by `asn` in `prefix_state`.
+    pub fn get_asn_prefix_and_ip_totals(&self, asn: u32) -> (u32, u64) {
+        let mut prefix_count = 0u32;
+        let mut ipv4_ips = 0u64;
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) =
+                conn.prepare("SELECT prefix FROM prefix_state WHERE origin_asn = ?1")
+            && let Ok(mut rows) = stmt.query(params![asn])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                if let Ok(prefix) = row.get::<_, String>(0) {
+                    prefix_count = prefix_count.saturating_add(1);
+                    if let Ok(ipnet::IpNet::V4(v4)) = prefix.parse::<ipnet::IpNet>() {
+                        let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
+                        if shift < 64 {
+                            ipv4_ips = ipv4_ips.saturating_add(1u64 << shift);
+                        }
+                    }
+                }
+            }
+        }
+        (prefix_count, ipv4_ips)
+    }
+
     pub fn get_stale_prefixes(&self, stale_threshold: i64) -> Vec<(String, String)> {
         let mut results = Vec::new();
         if let Ok(conn) = self.pool.get()

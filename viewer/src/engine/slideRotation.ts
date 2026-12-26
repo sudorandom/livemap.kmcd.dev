@@ -1,4 +1,4 @@
-const panels = ['flappiest', 'ddos', 'vulnerabilities', 'countries', 'rpki', 'ipv6', 'backbone'] as const;
+const panels = ['flappiest', 'ddos', 'seizures', 'vulnerabilities', 'countries', 'rpki', 'ipv6', 'backbone'] as const;
 export type SlideId = 'disruptions' | 'warnings' | 'states' | typeof panels[number];
 const manualOrder: SlideId[] = ['states', ...panels];
 

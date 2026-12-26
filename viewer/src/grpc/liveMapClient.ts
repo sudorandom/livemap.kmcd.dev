@@ -185,6 +185,45 @@ export interface MetricHistoryItem {
   flappingCycles5m: number;
 }
 
+export interface SeizedAsnItem {
+  asn: number;
+  name: string;
+  prefixCount: number;
+  ipv4Ips?: number;
+  totalIpv4Ips?: number;
+  totalPrefixes?: number;
+  seizedPct?: number;
+}
+
+export interface SeizureLocationItem {
+  city: string;
+  country: string;
+  lat: number;
+  lon: number;
+  prefixCount: number;
+}
+
+export interface SeizureItem {
+  id: string;
+  agencyAsn: number;
+  agencyName: string;
+  agencyOrg: string;
+  agencyCountry: string;
+  seizedAsns: SeizedAsnItem[];
+  prefixCount: number;
+  ipv4Ips: number;
+  ipv6Prefixes: number;
+  countries: string[];
+  locations: SeizureLocationItem[];
+  samplePrefixes: string[];
+  confidence: string;
+  evidence: string[];
+  rdapUrls: string[];
+  firstSeenTs: number;
+  lastSeenTs: number;
+  rdapCheckedTs: number;
+}
+
 export interface TelemetrySnapshot {
   connectionState: ConnectionState;
   endpoint: string;
@@ -227,6 +266,7 @@ export interface TelemetrySnapshot {
   cloudflareUpdatedAt: number;
   cloudflareLastErrorAt: number;
   cloudflareRpcError: boolean;
+  seizures: SeizureItem[];
 }
 
 export function createInitialTelemetry(endpoint: string, isDemo: boolean): TelemetrySnapshot {
@@ -293,6 +333,7 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     cloudflareUpdatedAt: 0,
     cloudflareLastErrorAt: 0,
     cloudflareRpcError: false,
+    seizures: [],
   };
 }
 
@@ -813,6 +854,7 @@ export class ConnectLiveMapClient {
           this.pollSummary(client, ac.signal),
           this.pollCloudflareOutages(client, ac.signal),
           this.pollVulnerabilities(client, ac.signal),
+          this.pollSeizures(ac.signal),
           this.consumeEvents(client, ac.signal),
           this.consumeAlerts(client, ac.signal),
         ]);
@@ -917,6 +959,33 @@ export class ConnectLiveMapClient {
       await sleepAbortable(syncing ? 3_000 : 60_000, signal);
       if (signal.aborted) return;
       syncing = await fetchOnce();
+    }
+  }
+
+  private async pollSeizures(signal: AbortSignal): Promise<void> {
+    const url = `${this.endpoint.replace(/\/+$/, '')}/api/seizures`;
+    const fetchOnce = async () => {
+      try {
+        const resp = await fetch(url, { signal });
+        if (!resp.ok) return;
+        const data = (await resp.json()) as { seizures?: SeizureItem[] };
+        if (Array.isArray(data.seizures)) {
+          const items = data.seizures;
+          this.callbacks.onTelemetryUpdate((prev) => ({
+            ...prev,
+            seizures: items,
+          }));
+        }
+      } catch {
+        // Non-fatal: older collectors may not expose /api/seizures
+      }
+    };
+
+    await fetchOnce();
+    while (!signal.aborted) {
+      await sleepAbortable(60_000, signal);
+      if (signal.aborted) return;
+      await fetchOnce();
     }
   }
 
