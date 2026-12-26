@@ -86,6 +86,13 @@ async fn post_collector_json(client: &reqwest::Client, url: &str, body: Value) -
     }
 }
 
+async fn get_collector_json(client: &reqwest::Client, url: &str) -> Option<Value> {
+    match client.get(url).send().await {
+        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+        _ => None,
+    }
+}
+
 fn json_u64(v: &Value, key: &str) -> u64 {
     match v.get(key) {
         Some(Value::Number(n)) => n
@@ -126,6 +133,7 @@ pub fn build_snapshot_payload(
     live_alerts: &Value,
     vulns: &Value,
     flappiest: &Value,
+    seizures: &Value,
     interval_secs: u64,
     generated_at: &str,
 ) -> Option<(Value, [u8; 32])> {
@@ -294,6 +302,8 @@ pub fn build_snapshot_payload(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    let seizure_list = json_array(seizures, "seizures");
+
     let data_section = json!({
         "globals": {
             "asnCount": asn_count,
@@ -304,6 +314,7 @@ pub fn build_snapshot_payload(
         },
         "disruptions": disruptions,
         "alerts": alert_list,
+        "seizures": seizure_list,
         "flappiest": {
             "totalNetworks": summary.get("flappingNetworkCount").cloned().unwrap_or(Value::Null),
             "minCount5m": json_u64(summary, "flappingMinCount"),
@@ -473,12 +484,14 @@ pub async fn fetch_snapshot(
     let alerts_url = format!("{base}/livemap.v1.LiveMapService/GetRecentAlerts");
     let vulns_url = format!("{base}/livemap.v1.LiveMapService/GetRecentVulnerabilities");
     let flappiest_url = format!("{base}/livemap.v1.LiveMapService/GetFlappiestNetworks");
-    let (outages, alerts, live_alerts, vulns, flappiest) = tokio::join!(
+    let seizures_url = format!("{base}/api/seizures");
+    let (outages, alerts, live_alerts, vulns, flappiest, seizures) = tokio::join!(
         post_collector_json(client, &outages_url, json!({})),
         post_collector_json(client, &alerts_url, json!({ "liveOnly": false })),
         post_collector_json(client, &alerts_url, json!({ "liveOnly": true })),
         post_collector_json(client, &vulns_url, json!({})),
         post_collector_json(client, &flappiest_url, json!({ "limit": 100 })),
+        get_collector_json(client, &seizures_url),
     );
 
     let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -489,6 +502,7 @@ pub async fn fetch_snapshot(
         &live_alerts.unwrap_or(Value::Null),
         &vulns.unwrap_or(Value::Null),
         &flappiest.unwrap_or(Value::Null),
+        &seizures.unwrap_or(Value::Null),
         interval_secs,
         &now_iso,
     )
@@ -723,6 +737,7 @@ mod tests {
                 &Value::Null,
                 &Value::Null,
                 &Value::Null,
+                &Value::Null,
                 600,
                 "2026-12-24T17:00:00Z"
             )
@@ -749,6 +764,7 @@ mod tests {
             &json!({ "alerts": [{ "asn": 64500, "timestamp": 100 }] }),
             &json!({ "vulnerabilities": [{ "cveId": "CVE-2026-0001" }], "weekly": [] }),
             &json!({ "flappiestNetworks": [{ "asn": 64501, "flapCount": 120 }] }),
+            &json!({ "seizures": [{ "id": "seizure:218916:2026-12-20", "agencyAsn": 218916 }] }),
             600,
             "2026-12-24T17:00:00Z",
         )
@@ -760,6 +776,7 @@ mod tests {
         assert_eq!(payload["ipv6"]["countries"][0]["countryCode"], "DE");
         assert_eq!(payload["flappiest"]["networks"][0]["asn"], 64501);
         assert_eq!(payload["alerts"][0]["live"], true);
+        assert_eq!(payload["seizures"][0]["agencyAsn"], 218916);
         assert!(payload["alerts"][0].get("sampleEvents").is_none());
 
         // Same data with a later timestamp must yield the exact same content hash.
@@ -770,6 +787,7 @@ mod tests {
             &json!({ "alerts": [{ "asn": 64500, "timestamp": 100 }] }),
             &json!({ "vulnerabilities": [{ "cveId": "CVE-2026-0001" }], "weekly": [] }),
             &json!({ "flappiestNetworks": [{ "asn": 64501, "flapCount": 120 }] }),
+            &json!({ "seizures": [{ "id": "seizure:218916:2026-12-20", "agencyAsn": 218916 }] }),
             600,
             "2026-12-24T17:10:00Z",
         )

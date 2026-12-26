@@ -305,17 +305,18 @@ function formatAlertImpact(a) {
 function renderDisruptionsAndAlerts(data, tab) {
   const outages = Array.isArray(data.disruptions) ? data.disruptions : [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+  const seizures = Array.isArray(data.seizures) ? data.seizures : [];
   const refMs = parseTimestampMs(data.generatedAt) || Date.now();
-  const totalCount = outages.length + alerts.length;
+  const totalCount = outages.length + alerts.length + seizures.length;
 
   if (totalCount === 0) {
-    return renderEmpty('No active disruptions or recent BGP routing alerts in this snapshot.');
+    return renderEmpty('No active disruptions, seizures, or recent BGP routing alerts in this snapshot.');
   }
 
   return buildFilterableView({
     totalCount,
     placeholder: tab.placeholder,
-    emptyText: 'No active disruptions or recent BGP routing alerts.',
+    emptyText: 'No active disruptions, seizures, or recent BGP routing alerts.',
     renderContent(q) {
       const filteredOutages = q
         ? outages.filter((item) => {
@@ -354,7 +355,28 @@ function renderDisruptionsAndAlerts(data, tab) {
           })
         : alerts;
 
-      const matchedCount = filteredOutages.length + filteredAlerts.length;
+      const filteredSeizures = q
+        ? seizures.filter((s) => {
+            const seizedStr = (Array.isArray(s.seizedAsns) ? s.seizedAsns : [])
+              .map((x) => `AS${x.asn} ${x.name || ''}`)
+              .join(' ');
+            const hay = [
+              'seizure sinkhole law enforcement rdap',
+              s.agencyName,
+              s.agencyOrg,
+              s.agencyAsn ? `AS${s.agencyAsn}` : '',
+              seizedStr,
+              ...(Array.isArray(s.countries) ? s.countries.map((c) => `${c} ${countryName(c)}`) : []),
+              ...(Array.isArray(s.evidence) ? s.evidence : []),
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase();
+            return hay.includes(q);
+          })
+        : seizures;
+
+      const matchedCount = filteredOutages.length + filteredAlerts.length + filteredSeizures.length;
       const stack = el('div', 'snap-combined-stack');
 
       if (filteredOutages.length > 0) {
@@ -478,6 +500,80 @@ function renderDisruptionsAndAlerts(data, tab) {
         }
         table.append(tbody);
         block.append(table);
+        stack.append(block);
+      }
+
+      if (filteredSeizures.length > 0) {
+        const block = el('div', 'snap-subblock');
+        const subhead = el('div', 'snap-subhead');
+        subhead.append(
+          el('h4', 'snap-subhead-title', 'Law Enforcement Seizures & Sinkholes'),
+          el('span', 'snap-pill is-purple mono', String(filteredSeizures.length)),
+        );
+        block.append(subhead);
+
+        const list = el('div', 'snap-card-list');
+        for (const s of filteredSeizures) {
+          const card = el('article', 'snap-event-card');
+          const head = el('div', 'snap-event-head');
+          const titleText = s.agencyName || s.agencyOrg || `AS${s.agencyAsn}`;
+          const title = el('h5', 'snap-event-title', `${titleText} (AS${s.agencyAsn})`);
+          const badges = el('div', 'snap-badges');
+          badges.append(
+            el(
+              'span',
+              `snap-pill ${s.confidence === 'rdap_confirmed' ? 'is-purple' : 'is-cyan'}`,
+              s.confidence === 'rdap_confirmed' ? 'RDAP Confirmed' : 'Agency ASN',
+            ),
+          );
+          if (s.prefixCount) {
+            badges.append(
+              el(
+                'span',
+                'snap-pill is-muted mono',
+                `${fmtShort(s.prefixCount)} ${s.prefixCount === 1 ? 'prefix' : 'prefixes'}`,
+              ),
+            );
+          }
+          head.append(title, badges);
+          card.append(head);
+
+          const seizedAsns = Array.isArray(s.seizedAsns) ? s.seizedAsns : [];
+          if (seizedAsns.length > 0) {
+            const seizedSummary = seizedAsns
+              .slice(0, 4)
+              .map((x) => `AS${x.asn}${x.name ? ` (${x.name})` : ''} [${x.prefixCount}]`)
+              .join(', ');
+            card.append(el('p', 'snap-event-desc', `Previous origins: ${seizedSummary}`));
+          }
+
+          if (Array.isArray(s.evidence) && s.evidence.length > 0) {
+            card.append(el('p', 'snap-event-desc mono', s.evidence.slice(0, 2).join(' · ')));
+          }
+
+          const meta = el('div', 'snap-event-meta mono');
+          const parts = [];
+          if (s.ipv4Ips > 0) parts.push(`${fmtShort(s.ipv4Ips)} IPv4 IPs`);
+          if (s.ipv6Prefixes > 0) parts.push(`${fmtShort(s.ipv6Prefixes)} IPv6 prefixes`);
+          if (Array.isArray(s.countries) && s.countries.length > 0) {
+            const topCc = s.countries.slice(0, 5).join(', ');
+            parts.push(
+              s.countries.length > 5 ? `${topCc} +${s.countries.length - 5}` : topCc,
+            );
+          }
+          if (s.lastSeenTs) parts.push(`Updated ${fmtRelativeTime(s.lastSeenTs)}`);
+          if (parts.length) meta.append(el('span', '', parts.join(' · ')));
+          if (Array.isArray(s.rdapUrls) && s.rdapUrls[0]) {
+            const link = el('a', 'snap-ext-link', 'RDAP Record ↗');
+            link.href = s.rdapUrls[0];
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            meta.append(link);
+          }
+          card.append(meta);
+          list.append(card);
+        }
+        block.append(list);
         stack.append(block);
       }
 

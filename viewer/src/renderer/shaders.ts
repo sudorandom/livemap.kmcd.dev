@@ -530,10 +530,17 @@ void main() {
   }
 
   float shape = a_params.y;
-  // Ease-out radial expansion so shockwaves burst outward swiftly and glide to a soft dissolve
-  float eased = 1.0 - pow(1.0 - progress, 2.6);
-  float shapeMult = (shape > 1.5 && shape < 2.5) ? 1.85 : 1.0;
-  float worldRadius = a_params.x * (0.14 + 0.86 * eased) * shapeMult;
+  // Ease-out radial expansion for shockwaves; breach X (shape 2) and target lock (shape 4) hold steady quads
+  float remP = max(1.0 - progress, 0.0);
+  float eased = 1.0 - pow(remP, 2.6);
+  float worldRadius;
+  if (shape > 3.5) {
+    worldRadius = a_params.x * 1.38;
+  } else if (shape > 1.5 && shape < 2.5) {
+    worldRadius = a_params.x * 1.18;
+  } else {
+    worldRadius = a_params.x * (0.14 + 0.86 * eased);
+  }
   // Dampen pulse radius slightly when zoomed in so regional detail stays crisp
   worldRadius /= pow(max(u_camZoom, 1.0), 0.42);
 
@@ -570,9 +577,10 @@ uniform float u_pulseAlpha;
 out vec4 outColor;
 
 void main() {
+  vec2 p = v_local;
+  float px = max(max(fwidth(p.x), fwidth(p.y)), 0.004);
   if (v_progress < 0.0 || v_progress > 1.0 || u_pulseAlpha <= 0.002) discard;
 
-  vec2 p = v_local;
   float d = length(p);
   if (d > 1.0 && v_shape < 0.5) discard;
 
@@ -586,40 +594,80 @@ void main() {
     // Shape 0: Crisp luminous shockwave ring + pinpoint core flash
     float ringPos = 0.86;
     float ringWidth = mix(mix(0.15, 0.07, v_progress), mix(0.20, 0.11, v_progress), isError);
-    float ring = exp(-pow((d - ringPos) / ringWidth, 2.0));
-    float innerTrail = smoothstep(0.92, 0.28, d) * mix(0.14, 0.38, isError) * (1.0 - v_progress * 0.75);
-    float core = exp(-d * d * mix(34.0, 22.0, isError)) * pow(1.0 - v_progress, mix(2.4, 1.4, isError)) * mix(0.95, 1.35, isError);
+    float dr0 = (d - ringPos) / ringWidth;
+    float ring = exp(-dr0 * dr0);
+    float innerTrail = (1.0 - smoothstep(0.28, 0.92, d)) * mix(0.14, 0.38, isError) * (1.0 - v_progress * 0.75);
+    float core = exp(-d * d * mix(34.0, 22.0, isError)) * pow(max(1.0 - v_progress, 0.0001), mix(2.4, 1.4, isError)) * mix(0.95, 1.35, isError);
     intensity = (ring * mix(0.88, 1.15, isError) + innerTrail + core) * fade;
     coreHot = core * 0.55;
   } else if (v_shape < 1.5) {
     // Shape 1: Diamond / Square pulse (Route Leak)
     float sd = abs(p.x) + abs(p.y);
     if (sd > 1.05) discard;
-    float ring = exp(-pow((sd - 0.85) / 0.125, 2.0));
-    float innerFill = smoothstep(0.92, 0.20, sd) * 0.34 * (1.0 - v_progress * 0.7);
-    float core = exp(-sd * sd * 18.0) * pow(1.0 - v_progress, 1.4) * 1.15;
+    float dr1 = (sd - 0.85) / 0.125;
+    float ring = exp(-dr1 * dr1);
+    float innerFill = (1.0 - smoothstep(0.20, 0.92, sd)) * 0.34 * (1.0 - v_progress * 0.7);
+    float core = exp(-sd * sd * 18.0) * pow(max(1.0 - v_progress, 0.0001), 1.4) * 1.15;
     intensity = (ring * 1.18 + innerFill + core) * fade;
     coreHot = core * 0.45;
   } else if (v_shape < 2.5) {
-    // Shape 2: Anamorphic 4-point diffraction star flare + shockwave (Hijack / Bogon)
-    float angle = 0.26 + v_progress * 0.45;
-    float ca = cos(angle);
-    float sa = sin(angle);
-    vec2 rp = vec2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+    // Shape 2: Diagonal X / Breach Mark (Hijack / Bogon)
+    // Two 45-degree bars slash across the epicenter in quick succession with an intersection flash & X echo
+    float t = v_progress;
+    vec2 dp = vec2(p.x + p.y, p.y - p.x) * 0.70710678;
 
-    // Fast-attack, solid-sustain flare envelope so rare hijacks stay crisp and unmistakable
-    float attack = smoothstep(0.0, 0.06, v_progress);
-    float flareEnv = attack * pow(1.0 - v_progress, 0.88);
-    float spikeX = exp(-abs(rp.y) * 26.0) * exp(-abs(rp.x) * 2.3);
-    float spikeY = exp(-abs(rp.x) * 26.0) * exp(-abs(rp.y) * 2.3);
-    float diag1 = exp(-abs(rp.x - rp.y) * 24.0) * exp(-length(rp) * 3.5) * 0.50;
-    float diag2 = exp(-abs(rp.x + rp.y) * 24.0) * exp(-length(rp) * 3.5) * 0.50;
-    float star = (spikeX + spikeY + diag1 + diag2) * flareEnv * 1.38;
-    float core = exp(-d * d * 32.0) * flareEnv * 1.95;
-    float shock = exp(-pow((d - 0.84) / 0.095, 2.0)) * fade * 1.10;
-    intensity = star + core + shock;
-    coreHot = core * 0.72;
-  } else {
+    float armL = 0.66;
+    float barW = max(0.060, px * 1.8);
+    float haloW = max(0.135, px * 3.6);
+
+    // Sequential slash-slash draw-in
+    float s1 = clamp(t / 0.14, 0.0, 1.0);
+    float rem1 = 1.0 - s1;
+    float s1e = 1.0 - rem1 * rem1 * rem1;
+    float end1 = mix(-armL, armL, s1e);
+    float dSlash1 = length(vec2(dp.x - clamp(dp.x, -armL, end1), dp.y));
+    float vis1 = smoothstep(0.0, 0.02, t);
+
+    float s2 = clamp((t - 0.09) / 0.14, 0.0, 1.0);
+    float rem2 = 1.0 - s2;
+    float s2e = 1.0 - rem2 * rem2 * rem2;
+    float end2 = mix(-armL, armL, s2e);
+    float dSlash2 = length(vec2(dp.x, dp.y - clamp(dp.y, -armL, end2)));
+    float vis2 = smoothstep(0.09, 0.11, t);
+
+    float fill1 = (1.0 - smoothstep(barW * 0.62, barW * 1.18, dSlash1)) * vis1;
+    float fill2 = (1.0 - smoothstep(barW * 0.62, barW * 1.18, dSlash2)) * vis2;
+    float h1 = dSlash1 / haloW;
+    float h2 = dSlash2 / haloW;
+    float glow1 = exp(-h1 * h1) * vis1;
+    float glow2 = exp(-h2 * h2) * vis2;
+
+    float barBody = max(fill1, fill2);
+    float barGlow = max(glow1, glow2);
+
+    // Crisp flash right as slash 2 crosses slash 1
+    float dCross = (t - 0.18) / 0.05;
+    float crossFlash = exp(-dCross * dCross);
+    float env = smoothstep(0.0, 0.03, t) * (1.0 - smoothstep(0.64, 1.0, t));
+    float holdPulse = 0.90 + 0.10 * sin(t * 24.0) * smoothstep(0.24, 0.34, t);
+
+    // Subtle X-shaped expanding breach echo after crossing (no circular ring)
+    float echoT = clamp((t - 0.18) / 0.32, 0.0, 1.0);
+    float remE = 1.0 - echoT;
+    float echoScale = mix(1.02, 1.42, 1.0 - remE * remE);
+    vec2 edp = dp / echoScale;
+    float dEcho1 = length(vec2(edp.x - clamp(edp.x, -armL, armL), edp.y));
+    float dEcho2 = length(vec2(edp.x, edp.y - clamp(edp.y, -armL, armL)));
+    float dEcho = min(dEcho1, dEcho2);
+    float echoNorm = abs(dEcho - barW * 0.95) / max(0.028, px * 1.3);
+    float echoX = exp(-echoNorm * echoNorm) * step(0.18, t) * remE * remE * 0.68;
+
+    // Hot white spark at the crossing point
+    float core = exp(-d * d * 78.0) * (0.75 + crossFlash * 1.45) * vis2;
+
+    intensity = ((barBody * 1.18 + barGlow * 0.52) * (holdPulse + crossFlash * 0.45) + echoX + core) * env;
+    coreHot = (core * 0.85 + barBody * crossFlash * 0.55) * env;
+  } else if (v_shape < 3.5) {
     // Shape 3: Equilateral Triangle Shockwave (DDoS Mitigation)
     const float k = 1.7320508;
     vec2 tp = p * 1.15;
@@ -630,11 +678,89 @@ void main() {
     }
     tp.x -= clamp(tp.x, -1.44, 0.0);
     float triDist = -length(tp) * sign(tp.y);
-    float ring = exp(-pow(triDist / 0.13, 2.0)) * step(triDist, 0.25);
-    float innerFill = smoothstep(0.15, -0.45, triDist) * 0.28 * (1.0 - v_progress * 0.7);
-    float core = exp(-d * d * 16.0) * pow(1.0 - v_progress, 1.5) * 1.05;
+    float dr3 = triDist / 0.13;
+    float ring = exp(-dr3 * dr3) * step(triDist, 0.25);
+    float innerFill = (1.0 - smoothstep(-0.45, 0.15, triDist)) * 0.28 * (1.0 - v_progress * 0.7);
+    float core = exp(-d * d * 16.0) * pow(max(1.0 - v_progress, 0.0001), 1.5) * 1.05;
     intensity = (ring * 1.15 + innerFill + core) * fade;
     coreHot = core * 0.45;
+  } else {
+    // Shape 4: Gundam-style Target Lock Reticle (Outage)
+    // Converging rotated corner brackets snap inward, double-blink on lock, emit a ping ring, and hold
+    float t = v_progress;
+    float strokeW = max(0.028, px * 1.25);
+    float haloW = max(0.078, px * 2.9);
+
+    float acq = clamp(t / 0.22, 0.0, 1.0);
+    float remAcq = 1.0 - acq;
+    float acqEase = 1.0 - remAcq * remAcq * remAcq;
+    float overshoot = sin(clamp((t - 0.16) / 0.12, 0.0, 1.0) * 3.14159265) * 0.032;
+    float disengage = smoothstep(0.82, 1.0, t);
+
+    float env = smoothstep(0.0, 0.035, t) * (1.0 - smoothstep(0.76, 1.0, t));
+    float dLock = (t - 0.22) / 0.042;
+    float lockFlash = exp(-dLock * dLock);
+    float dBlink1 = (t - 0.23) / 0.026;
+    float dBlink2 = (t - 0.35) / 0.026;
+    float lockBlink = max(exp(-dBlink1 * dBlink1), exp(-dBlink2 * dBlink2) * 0.85);
+    float holdPulse = 0.90 + 0.10 * sin(t * 26.0) * smoothstep(0.35, 0.45, t);
+
+    // 1. Four converging corner L-brackets rotating into square alignment
+    float boxR = mix(0.74, 0.48, acqEase) - overshoot + disengage * 0.07;
+    float armLen = boxR * 0.45;
+    float bAng = (1.0 - acqEase) * 0.36;
+    float bc = cos(bAng);
+    float bs = sin(bAng);
+    vec2 bp = vec2(p.x * bc - p.y * bs, p.x * bs + p.y * bc);
+    vec2 bq = abs(bp);
+    float dBrkH = length(vec2(bq.x - clamp(bq.x, boxR - armLen, boxR), bq.y - boxR));
+    float dBrkV = length(vec2(bq.x - boxR, bq.y - clamp(bq.y, boxR - armLen, boxR)));
+    float dBrk = min(dBrkH, dBrkV);
+    float brkS = dBrk / strokeW;
+    float brkH = dBrk / haloW;
+    float brackets = exp(-brkS * brkS) * 1.18 + exp(-brkH * brkH) * 0.36;
+
+    // 2. Cardinal N/S/E/W crosshair ticks sliding inward on lock
+    float tickReveal = smoothstep(0.08, 0.22, t);
+    float tickSlide = (1.0 - tickReveal) * 0.15 + disengage * 0.06;
+    vec2 aq = abs(p);
+    float tIn = 0.32 + tickSlide;
+    float tOut = 0.62 + tickSlide;
+    float dTickH = length(vec2(aq.x - clamp(aq.x, tIn, tOut), aq.y));
+    float dTickV = length(vec2(aq.x, aq.y - clamp(aq.y, tIn, tOut)));
+    float dTick = min(dTickH, dTickV);
+    float tickS = dTick / (strokeW * 0.88);
+    float tickH = dTick / (haloW * 0.85);
+    float ticks = (exp(-tickS * tickS) * 1.05 + exp(-tickH * tickH) * 0.28) * tickReveal;
+
+    // 3. Counter-rotating inner segmented targeting ring (4 diagonal arcs)
+    float ringR = mix(0.42, 0.25, acqEase);
+    float rAng = -0.95 * (1.0 - acqEase);
+    float rc = cos(rAng);
+    float rs = sin(rAng);
+    vec2 rp = vec2(p.x * rc - p.y * rs, p.x * rs + p.y * rc);
+    float diagMask = smoothstep(0.24, 0.35, min(abs(rp.x), abs(rp.y)) / max(length(rp), 0.0001));
+    float dRing = abs(d - ringR);
+    float ringS = dRing / (strokeW * 0.78);
+    float ringH = dRing / (haloW * 0.75);
+    float innerRing = (exp(-ringS * ringS) * 0.85 + exp(-ringH * ringH) * 0.22) * diagMask;
+
+    // 4. Center target pip + subtle HUD tint inside locked frame
+    float centerPip = exp(-d * d * 210.0) * (0.95 + lockBlink * 1.35);
+    float innerBoxMask = (1.0 - smoothstep(boxR - 0.03, boxR + 0.02, max(bq.x, bq.y))) * smoothstep(0.16, 0.26, t);
+    float hudTint = innerBoxMask * (0.11 + lockFlash * 0.18);
+
+    // 5. Confirmation ping expanding outward at the exact lock-on frame
+    float pingT = clamp((t - 0.22) / 0.26, 0.0, 1.0);
+    float remPing = 1.0 - pingT;
+    float pingR = mix(0.48, 0.92, 1.0 - remPing * remPing);
+    float pingEnv = step(0.22, t) * remPing * remPing;
+    float dPing = (d - pingR) / max(0.036, px * 1.5);
+    float pingRing = exp(-dPing * dPing) * pingEnv * 0.90;
+
+    float reticle = (brackets + ticks + innerRing) * (holdPulse + lockFlash * 0.55 + lockBlink * 0.30);
+    intensity = (reticle + centerPip + hudTint + pingRing) * env;
+    coreHot = (centerPip * 0.75 + (brackets + ticks) * (lockFlash * 0.65 + lockBlink * 0.32)) * env;
   }
 
   intensity *= v_color.a * u_pulseAlpha;

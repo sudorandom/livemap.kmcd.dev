@@ -25,7 +25,7 @@ const FLOATS_PER_AGGREGATE = 8; // mx, my, worldRadius, softness, r_base, g_turb
 const MAX_BACKBUFFER_WIDTH = 3840;
 const MAX_BACKBUFFER_HEIGHT = 2160;
 
-export type PulseShape = 0 | 1 | 2 | 3; // 0=ring, 1=diamond, 2=flare, 3=triangle
+export type PulseShape = 0 | 1 | 2 | 3 | 4; // 0=ring, 1=diamond, 2=breach X, 3=triangle, 4=target lock
 
 export interface HeatmapSplatPoint {
   mx: number;

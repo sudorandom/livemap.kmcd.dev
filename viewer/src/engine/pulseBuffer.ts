@@ -173,8 +173,8 @@ export class PulseSmoothingBuffer {
       if (meta.waves > 1) {
         for (let w = 1; w < meta.waves; w++) {
           const delaySec = w * 0.48;
-          // Pair anamorphic flares (Hijack) with a crisp radial shockwave ring
-          const echoShape = meta.shape === 2 ? 0 : meta.shape;
+          // Pair anamorphic flares (Hijack) and target locks (Outage) with a crisp radial shockwave ring
+          const echoShape = meta.shape === 2 || meta.shape === 4 ? 0 : meta.shape;
           const echoRadius = maxRadius * (1.0 + w * 0.16);
           const echoDuration = duration * 0.85;
           const echoIntensity = meta.gpuIntensity * Math.pow(0.50, w);

@@ -34,6 +34,7 @@ pub mod cloudflare;
 pub mod db;
 pub mod map;
 mod mitigations;
+pub mod seizures;
 use mitigations::MitigationSignal;
 
 pub mod rolling_windows;
@@ -217,6 +218,7 @@ struct AppState {
     country_network_stats: RwLock<Vec<livemap_proto::CountryNetworkStats>>,
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
     cisa_cache: Arc<RwLock<livemap_proto::GetRecentVulnerabilitiesResponse>>,
+    seizure_cache: Arc<RwLock<Vec<seizures::SeizureRecord>>>,
     city_ips: city_ips::CityIpsCache,
     activity_ring: RwLock<RollingActivityRing>,
     metric_history: RwLock<Vec<livemap_proto::MetricHistoryPoint>>,
@@ -1698,7 +1700,26 @@ fn build_rpc_app(
         ]);
 
     let peering_cities_cache = city_ips_cache.clone();
+    let seizures_state = metrics_state.seizure_cache.clone();
     Ok(axum::Router::new()
+        .route(
+            "/api/seizures",
+            axum::routing::get(move || {
+                let cache = seizures_state.clone();
+                async move {
+                    let seizures = cache.read().clone();
+                    (
+                        http::StatusCode::OK,
+                        [
+                            (http::header::CONTENT_TYPE, "application/json"),
+                            (http::header::CACHE_CONTROL, "public, max-age=60"),
+                        ],
+                        serde_json::to_string(&json!({ "seizures": seizures }))
+                            .unwrap_or_else(|_| "{\"seizures\":[]}".to_string()),
+                    )
+                }
+            }),
+        )
         .route(
             "/assets/city-ips.png",
             axum::routing::get(move || {
@@ -2298,6 +2319,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         country_network_stats: RwLock::new(initial_country_net_stats),
         cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache::default())),
         cisa_cache: Arc::default(),
+        seizure_cache: Arc::new(RwLock::new(db.get_recent_seizures(
+            Utc::now().timestamp() - seizures::SEIZURE_RETENTION_SECS,
+            100,
+        ))),
         city_ips: city_ips::CityIpsCache::new(),
         activity_ring: RwLock::new(RollingActivityRing::new()),
         metric_history: RwLock::new(initial_metric_history),
@@ -2306,6 +2331,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     cisa::spawn_poller(app_state.cisa_cache.clone());
+    let seizure_tx = seizures::spawn_seizure_tracker(db.clone(), app_state.seizure_cache.clone());
+    classifier.set_seizure_sender(seizure_tx);
     let cf_token = args
         .cloudflare_api_token
         .clone()
@@ -3979,6 +4006,7 @@ mod connect_rpc_tests {
             top_upstream_transits: RwLock::new(Vec::new()),
             country_network_stats: RwLock::new(Vec::new()),
             cisa_cache: Arc::default(),
+            seizure_cache: Arc::new(RwLock::new(Vec::new())),
             cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache {
                 outages: Vec::new(),
                 configured: true,

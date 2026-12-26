@@ -76,7 +76,7 @@ const SLIDE_META: Record<
     title: 'BGP Events',
     dot: '#b0b0b0',
     explainer:
-      'Blue marks routine updates, purple shows path hunting, orange signals flaps, and red flags breaks. Purple shields show DDoS mitigation.',
+      'Blue marks routine updates, purple shows path hunting, orange signals flaps, and red flags breaks. Target locks mark outages; purple shields show DDoS mitigation.',
   },
   flappiest: {
     title: 'Flappiest Networks',

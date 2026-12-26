@@ -564,6 +564,7 @@ pub struct Classifier {
     pub upstream_transits: dashmap::DashMap<u32, std::sync::atomic::AtomicU64>,
     pub max_prepended_path: parking_lot::RwLock<Option<PrependingRecord>>,
     pub max_prepend_count: AtomicU32,
+    seizure_tx: RwLock<Option<tokio::sync::mpsc::Sender<crate::seizures::OriginTakeoverSample>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -665,45 +666,6 @@ fn has_at_least_n_hosts(
     false
 }
 
-#[inline]
-fn count_unique_hosts(
-    peer_last_attrs: &HashMap<SharedStr, LastAttrs>,
-    now: i64,
-    active_only: bool,
-) -> usize {
-    let cutoff = now - 3600;
-    let mut small: [&str; 32] = [""; 32];
-    let mut small_len = 0usize;
-    let mut set: Option<FastStrSet<'_>> = None;
-
-    for attr in peer_last_attrs.values() {
-        if attr.withdrawn && (active_only || attr.last_update_ts < cutoff) {
-            continue;
-        }
-        let h = attr.host.as_str();
-        if let Some(ref mut s) = set {
-            s.insert(h);
-        } else if !small[..small_len].contains(&h) {
-            if small_len < small.len() {
-                small[small_len] = h;
-                small_len += 1;
-            } else {
-                let mut s = FastStrSet::with_capacity_and_hasher(64, Default::default());
-                for &existing in &small {
-                    s.insert(existing);
-                }
-                s.insert(h);
-                set = Some(s);
-            }
-        }
-    }
-
-    match set {
-        Some(s) => s.len(),
-        None => small_len,
-    }
-}
-
 impl Classifier {
     pub fn new(capacity: usize, seen_db: Option<DiskTrie>, state_db: Option<Arc<Db>>) -> Self {
         let num_shards = 64;
@@ -727,7 +689,15 @@ impl Classifier {
             upstream_transits: dashmap::DashMap::new(),
             max_prepended_path: parking_lot::RwLock::new(None),
             max_prepend_count: AtomicU32::new(0),
+            seizure_tx: RwLock::new(None),
         }
+    }
+
+    pub fn set_seizure_sender(
+        &self,
+        tx: tokio::sync::mpsc::Sender<crate::seizures::OriginTakeoverSample>,
+    ) {
+        *self.seizure_tx.write() = Some(tx);
     }
 
     #[inline]
@@ -853,6 +823,7 @@ impl Classifier {
         }
         let old_classified_type = state.classified_type;
         let prev_update_ts = state.last_update_ts;
+        let prev_origin_asn = state.last_origin_asn;
         state.last_update_ts = ctx.now;
         let minute_ts = (ctx.now / 60) * 60;
         if state.last_pruned_minute_ts != minute_ts {
@@ -970,37 +941,76 @@ impl Classifier {
         state.country = country.clone();
 
         if historical_origin_asn != 0 && historical_origin_exact {
+            let fallback_last_seen = if prev_origin_asn == historical_origin_asn {
+                prev_update_ts
+            } else {
+                0
+            };
             state
                 .known_origins
                 .entry(historical_origin_asn)
-                .or_insert((0, ctx.now));
+                .or_insert((0, fallback_last_seen));
         }
-        let origin_first_seen_ts = if !ctx.is_withdrawal && ctx.origin_asn != 0 {
-            if let Some((first_ts, last_ts)) = state.known_origins.get_mut(&ctx.origin_asn) {
-                if *last_ts > 0 && ctx.now - *last_ts >= 86400 {
-                    *first_ts = ctx.now;
-                }
-                *last_ts = ctx.now;
-                *first_ts
-            } else {
-                if state.known_origins.len() >= 16
-                    && let Some(evict_asn) = state
+        let (origin_first_seen_ts, newly_observed_origin) =
+            if !ctx.is_withdrawal && ctx.origin_asn != 0 {
+                if let Some((first_ts, last_ts)) = state.known_origins.get_mut(&ctx.origin_asn) {
+                    let reappeared = *last_ts > 0 && ctx.now - *last_ts >= 86400;
+                    if reappeared {
+                        *first_ts = ctx.now;
+                    }
+                    *last_ts = ctx.now;
+                    (*first_ts, reappeared)
+                } else {
+                    if state.known_origins.len() >= 16
+                        && let Some(evict_asn) = state
+                            .known_origins
+                            .iter()
+                            .filter(|&(&asn, _)| asn != historical_origin_asn)
+                            .min_by_key(|&(_, &(_, last_ts))| last_ts)
+                            .map(|(&asn, _)| asn)
+                    {
+                        state.known_origins.remove(&evict_asn);
+                    }
+                    state
                         .known_origins
-                        .iter()
-                        .filter(|&(&asn, _)| asn != historical_origin_asn)
-                        .min_by_key(|&(_, &(_, last_ts))| last_ts)
-                        .map(|(&asn, _)| asn)
-                {
-                    state.known_origins.remove(&evict_asn);
+                        .insert(ctx.origin_asn, (ctx.now, ctx.now));
+                    (ctx.now, true)
                 }
-                state
-                    .known_origins
-                    .insert(ctx.origin_asn, (ctx.now, ctx.now));
-                ctx.now
-            }
-        } else {
-            ctx.now
-        };
+            } else {
+                (ctx.now, false)
+            };
+
+        // Emit once per (prefix, new_asn) when a non-sibling, non-provider ASN takes over
+        // an exact historical prefix so the async seizure/RDAP tracker can evaluate bulk takeovers.
+        if newly_observed_origin
+            && historical_origin_asn != 0
+            && historical_origin_exact
+            && ctx.origin_asn != 0
+            && ctx.origin_asn != historical_origin_asn
+            && !self.is_likely_sibling(ctx.origin_asn, historical_origin_asn)
+            && !raw_path.contains(&historical_origin_asn)
+            && !self.is_provider(historical_origin_asn, ctx.origin_asn)
+            && !self.is_provider(ctx.origin_asn, historical_origin_asn)
+            && let Some(tx) = self.seizure_tx.read().as_ref()
+        {
+            let old_last_seen_ts = state
+                .known_origins
+                .get(&historical_origin_asn)
+                .map(|&(_, last_ts)| last_ts)
+                .unwrap_or(0);
+            let _ = tx.try_send(crate::seizures::OriginTakeoverSample {
+                new_asn: ctx.origin_asn,
+                old_asn: historical_origin_asn,
+                prefix: prefix.clone(),
+                prefix_net: ctx.prefix_net,
+                country: country.as_ref().map(|c| c.to_string()),
+                timestamp: ctx.now,
+                new_as_name: self.get_as_name(ctx.origin_asn).unwrap_or_default(),
+                new_as_org: self.get_as_org(ctx.origin_asn).unwrap_or_default(),
+                old_as_name: self.get_as_name(historical_origin_asn).unwrap_or_default(),
+                old_last_seen_ts,
+            });
+        }
 
         if !ctx.is_withdrawal
             && ctx.origin_asn != 0
@@ -1331,6 +1341,15 @@ impl Classifier {
 
         let outage_candidate_ts = state.outage_candidate_ts;
         let timer_already_scheduled = state.outage_timer_scheduled;
+        let historical_last_seen_ts = if historical_origin_asn != 0 && historical_origin_exact {
+            state
+                .known_origins
+                .get(&historical_origin_asn)
+                .map(|&(_, last_ts)| last_ts)
+                .unwrap_or(0)
+        } else {
+            0
+        };
 
         let (event_opt, needs_timer) = self.find_critical_anomaly(
             prefix,
@@ -1343,6 +1362,7 @@ impl Classifier {
             is_bogon,
             historical_origin_asn,
             historical_origin_exact,
+            historical_last_seen_ts,
             origin_first_seen_ts,
             resolved_asn,
             lat,
@@ -1455,6 +1475,7 @@ impl Classifier {
         is_bogon: bool,
         historical_origin_asn: u32,
         historical_origin_exact: bool,
+        historical_last_seen_ts: i64,
         origin_first_seen_ts: i64,
         resolved_asn: u32,
         lat: f32,
@@ -1484,9 +1505,11 @@ impl Classifier {
         // - Origin is newly observed (within 600s of first sighting, preventing steady-state MOAS / stale ROA loops)
         // - Origin differs from historical ASN, isn't a sibling or direct provider/customer, and historical ASN is NOT transiting it
         // - Either RPKI is Invalid (2) AND the historical origin is RPKI Valid (1) (catches exact & sub-prefix hijacks while filtering stale/broken ROAs),
-        //   OR RPKI is Unknown (3) with an EXACT prefix match and wider collector consensus (>= 10 hosts).
+        //   OR RPKI is Unknown (3) with an EXACT prefix match, >= 10 hosts, >= 60s persistence (filters brief MOAS blips),
+        //   and a recently active historical victim (active peer or seen within 6h, filtering transfers/consolidations/seizures).
         // - In production (state_db present), wait until RPKI is loaded (rpki_status != 0).
-        let is_fresh_origin = ctx.now - origin_first_seen_ts <= 600;
+        let origin_age = ctx.now - origin_first_seen_ts;
+        let is_fresh_origin = origin_age <= 600;
         if !ctx.is_withdrawal
             && is_fresh_origin
             && historical_origin_asn != 0
@@ -1502,8 +1525,19 @@ impl Classifier {
             let min_hosts = match rpki_status {
                 // High-confidence: attacker is RPKI Invalid and historical victim holds a Valid ROA
                 2 if victim_rpki_status == 1 => Some(5usize),
-                // No ROA: require exact prefix match and broader collector visibility
-                3 if historical_origin_exact => Some(10usize),
+                // No ROA: require exact match, sustained >= 60s, and a recently active historical origin
+                3 if historical_origin_exact && origin_age >= 60 => {
+                    let victim_active_peer = peer_last_attrs
+                        .values()
+                        .any(|attr| !attr.withdrawn && attr.origin_asn == historical_origin_asn);
+                    let victim_recently_seen =
+                        historical_last_seen_ts > 0 && ctx.now - historical_last_seen_ts <= 21_600;
+                    if victim_active_peer || victim_recently_seen {
+                        Some(10usize)
+                    } else {
+                        None
+                    }
+                }
                 // Unit tests without RPKI loaded
                 0 if self.state_db.is_none() && historical_origin_exact => Some(5usize),
                 _ => None,
@@ -1620,16 +1654,16 @@ impl Classifier {
         }
 
         // 3. Route Leak (80) & Minor Leak (60)
-        // Check pure-integer AS path leak pattern BEFORE counting unique hosts
+        // Check pure-integer AS path leak pattern BEFORE counting unique leaking hosts
         if !ctx.is_withdrawal
             && raw_path.len() >= 3
             && s.unique_peers_count >= 7
             && let Some((leak_type, leaker_asn, victim_asn)) =
                 self.find_route_leak_candidate(raw_path)
         {
-            let active_hosts = count_unique_hosts(peer_last_attrs, ctx.now, true);
-            if active_hosts >= 7 {
-                let classification = if active_hosts >= 15 {
+            let leaking_hosts = self.count_leaking_hosts(peer_last_attrs, ctx, leaker_asn);
+            if leaking_hosts >= 7 {
+                let classification = if leaking_hosts >= 15 {
                     ClassificationType::RouteLeak
                 } else {
                     ClassificationType::MinorRouteLeak
@@ -2231,15 +2265,42 @@ impl Classifier {
             }
         }
 
-        // 3. Non-consecutive AS-Path Loop: A -> B -> A
-        for i in 0..path.len() - 2 {
-            let (p1, p2, p3) = (path[i], path[i + 1], path[i + 2]);
-            if p1 == p3 && p1 != p2 {
-                return Some((LeakType::Hairpin, p2, p1));
+        None
+    }
+
+    fn count_leaking_hosts(
+        &self,
+        peer_last_attrs: &HashMap<SharedStr, LastAttrs>,
+        ctx: &MessageContext,
+        target_leaker: u32,
+    ) -> usize {
+        let cutoff = ctx.now - 3600;
+        let mut hosts: FastStrSet<'_> = Default::default();
+        let mut ctx_host_counted = false;
+        let mut path_buf = Vec::with_capacity(16);
+        for attr in peer_last_attrs.values() {
+            if attr.withdrawn || attr.last_update_ts < cutoff || attr.path.is_empty() {
+                continue;
+            }
+            path_buf.clear();
+            for tok in attr.path.split_ascii_whitespace() {
+                if let Ok(asn) = tok.parse::<u32>() {
+                    path_buf.push(asn);
+                }
+            }
+            if let Some((_, leaker, _)) = self.find_route_leak_candidate(&path_buf)
+                && leaker == target_leaker
+            {
+                if attr.host.as_str() == ctx.host.as_str() {
+                    ctx_host_counted = true;
+                }
+                hosts.insert(attr.host.as_str());
             }
         }
-
-        None
+        if !ctx_host_counted {
+            hosts.insert(ctx.host.as_str());
+        }
+        hosts.len()
     }
 
     #[inline]
@@ -2346,13 +2407,10 @@ impl Classifier {
 
         let has_bgpkit = if let Some(bgpkit) = self.bgpkit.read().clone() {
             if let Ok(Some(info)) = bgpkit.asinfo_get(asn) {
-                if let Some(hegemony) = info.hegemony {
-                    if hegemony.ipv4 > 0.05 || hegemony.ipv6 > 0.05 {
-                        flags |= AS_FLAG_TIER1;
-                    }
-                    if hegemony.ipv4 > 0.01 || hegemony.ipv6 > 0.01 {
-                        flags |= AS_FLAG_LARGE;
-                    }
+                if let Some(hegemony) = info.hegemony
+                    && (hegemony.ipv4 > 0.01 || hegemony.ipv6 > 0.01)
+                {
+                    flags |= AS_FLAG_LARGE;
                 }
                 if let Some(pop) = info.population
                     && (pop.percent_global > 0.01 || pop.user_count > 10_000_000)
@@ -3471,9 +3529,65 @@ mod tests {
             Some((LeakType::ValleyFreeViolation, 39998, 2914))
         ));
 
-        // Real non-consecutive AS-path loop A -> B -> A MUST be flagged
-        let loop_leak = classifier.find_route_leak_candidate(&[39998, 39999, 39998]);
-        assert!(matches!(loop_leak, Some((LeakType::Hairpin, 39999, 39998))));
+        // Normal Tier1 -> Transit -> AWS (16509) must NOT be flagged (hyperscalers are not DFZ Tier-1)
+        assert_eq!(
+            classifier.find_route_leak_candidate(&[2914, 4637, 16509]),
+            None
+        );
+
+        // Intentional BGP path poisoning / regional re-entry (A -> B -> A) must NOT be flagged
+        assert_eq!(
+            classifier.find_route_leak_candidate(&[20473, 174, 20473, 403308]),
+            None
+        );
+
+        // Single leaking collector among 15 normal collectors must NOT trigger RouteLeak
+        let prefix = "198.51.120.0/24".to_string();
+        for i in 0..15 {
+            let mut ctx = mock_ctx(
+                1000 + i,
+                &format!("h{}", i),
+                &format!("p{}", i),
+                false,
+                39999,
+            );
+            ctx.raw_path = vec![174, 39998, 39999];
+            ctx.path_str = Arc::new("174 39998 39999".to_string());
+            ctx.path_len = 3;
+            let _ = classifier.classify_event(prefix.clone(), &ctx, 0.0, 0.0, None, None);
+        }
+        let mut single_leak = mock_ctx(1020, "h_weird", "p_weird", false, 2914);
+        single_leak.raw_path = vec![174, 39998, 2914];
+        single_leak.path_str = Arc::new("174 39998 2914".to_string());
+        single_leak.path_len = 3;
+        let (res_single, _) =
+            classifier.classify_event(prefix.clone(), &single_leak, 0.0, 0.0, None, None);
+        if let Some(ev) = res_single {
+            assert_ne!(ev.classification_type, ClassificationType::RouteLeak);
+            assert_ne!(ev.classification_type, ClassificationType::MinorRouteLeak);
+        }
+
+        // 7 distinct collectors actually seeing the leaked path MUST trigger MinorRouteLeak
+        for i in 0..6 {
+            let mut leak_ctx = mock_ctx(
+                1030 + i,
+                &format!("h_leak_{}", i),
+                &format!("p_leak_{}", i),
+                false,
+                2914,
+            );
+            leak_ctx.raw_path = vec![174, 39998, 2914];
+            leak_ctx.path_str = Arc::new("174 39998 2914".to_string());
+            leak_ctx.path_len = 3;
+            let (res, _) =
+                classifier.classify_event(prefix.clone(), &leak_ctx, 0.0, 0.0, None, None);
+            if i == 5 {
+                assert_eq!(
+                    res.unwrap().classification_type,
+                    ClassificationType::MinorRouteLeak
+                );
+            }
+        }
     }
 
     #[test]
@@ -3710,7 +3824,7 @@ mod tests {
             ClassificationType::None
         );
 
-        // 3. RPKI Unknown (3) requires 10 hosts (not 5)
+        // 3. RPKI Unknown (3): requires recently active victim, >= 60s sustained origin, and >= 10 hosts
         let p_unknown = "198.51.103.0/24".to_string();
         trie.insert(
             IpNet::from_str(&p_unknown).unwrap(),
@@ -3725,6 +3839,16 @@ mod tests {
             .bgpkit_cache
             .rpki_cache
             .insert((64300, p_unknown.clone()), 3);
+        // Victim actively seen at t=2900
+        let _ = classifier.classify_event(
+            p_unknown.clone(),
+            &mock_ctx(2900, "h_victim", "p_victim", false, 64300),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        // Brief (< 60s) 10-host MOAS blip at t=3000..3009 must NOT fire Hijack
         for i in 0..10 {
             let (res, _) = classifier.classify_event(
                 p_unknown.clone(),
@@ -3740,13 +3864,127 @@ mod tests {
                 None,
                 None,
             );
-            if i < 9 {
-                if let Some(ev) = res {
-                    assert_ne!(ev.classification_type, ClassificationType::Hijack);
-                }
-            } else {
-                assert_eq!(res.unwrap().classification_type, ClassificationType::Hijack);
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Hijack);
             }
+        }
+        // Once the new origin persists >= 60s (t=3060) with 10 hosts and a live victim, Hijack fires
+        let (res_sustained, _) = classifier.classify_event(
+            p_unknown.clone(),
+            &mock_ctx(3060, "h0", "p0", false, 64301),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        assert_eq!(
+            res_sustained.unwrap().classification_type,
+            ClassificationType::Hijack
+        );
+
+        // 4. RPKI Unknown (3) with a stale/abandoned victim (e.g. prefix transfer or seizure after > 6h silence)
+        // must NOT fire Hijack even with 10 hosts and >= 60s persistence
+        let p_transfer = "198.51.104.0/24".to_string();
+        trie.insert(
+            IpNet::from_str(&p_transfer).unwrap(),
+            &64400u32.to_be_bytes(),
+        )
+        .unwrap();
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64401, p_transfer.clone()), 3);
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64400, p_transfer.clone()), 3);
+        // Victim seen at t=1000 then withdrawn; new ASN arrives 60h later (t=217_000)
+        let _ = classifier.classify_event(
+            p_transfer.clone(),
+            &mock_ctx(1000, "h_old", "p_old", false, 64400),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        let _ = classifier.classify_event(
+            p_transfer.clone(),
+            &mock_ctx(1010, "h_old", "p_old", true, 64400),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        for i in 0..10 {
+            let (res, _) = classifier.classify_event(
+                p_transfer.clone(),
+                &mock_ctx(
+                    217_000 + i,
+                    &format!("h{}", i),
+                    &format!("p{}", i),
+                    false,
+                    64401,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            if let Some(ev) = res {
+                assert_ne!(ev.classification_type, ClassificationType::Hijack);
+            }
+        }
+        let (res_transfer, _) = classifier.classify_event(
+            p_transfer.clone(),
+            &mock_ctx(217_070, "h0", "p0", false, 64401),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        if let Some(ev) = res_transfer {
+            assert_ne!(ev.classification_type, ClassificationType::Hijack);
+        }
+
+        // 5. RPKI Unknown (3) with a historical origin only in static seen_db (never seen live)
+        // must NOT fake-stamp last_seen and must NOT fire Hijack
+        let p_static = "198.51.105.0/24".to_string();
+        trie.insert(IpNet::from_str(&p_static).unwrap(), &64500u32.to_be_bytes())
+            .unwrap();
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64501, p_static.clone()), 3);
+        classifier
+            .bgpkit_cache
+            .rpki_cache
+            .insert((64500, p_static.clone()), 3);
+        for i in 0..10 {
+            let _ = classifier.classify_event(
+                p_static.clone(),
+                &mock_ctx(
+                    5000 + i,
+                    &format!("h{}", i),
+                    &format!("p{}", i),
+                    false,
+                    64501,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+        }
+        let (res_static, _) = classifier.classify_event(
+            p_static.clone(),
+            &mock_ctx(5070, "h0", "p0", false, 64501),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        if let Some(ev) = res_static {
+            assert_ne!(ev.classification_type, ClassificationType::Hijack);
         }
     }
 

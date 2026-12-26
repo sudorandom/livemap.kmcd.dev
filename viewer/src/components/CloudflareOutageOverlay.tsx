@@ -74,6 +74,8 @@ type SnugPlacement = 'below' | 'above' | 'right' | 'left';
 interface RawMarker {
   id: string;
   severity: 'alert' | 'warning';
+  isOutage: boolean;
+  isHijack: boolean;
   title: string;
   subtitle: string;
   scaleTier: OutageScaleTier;
@@ -322,6 +324,8 @@ export function computePlacedAlerts({
     rawMarkers.push({
       id: o.id,
       severity: 'alert',
+      isOutage: true,
+      isHijack: false,
       title,
       subtitle: formatOutageCause(o.outageCause),
       scaleTier: scaleInfo.tier,
@@ -350,6 +354,8 @@ export function computePlacedAlerts({
     rawMarkers.push({
       id: a.id,
       severity: 'warning',
+      isOutage: a.classification === Classification.OUTAGE,
+      isHijack: a.classification === Classification.HIJACK || a.classification === Classification.BOGON,
       title,
       subtitle: a.typeLabel,
       scaleTier: scaleInfo.tier,
@@ -967,6 +973,10 @@ export function CloudflareOutageOverlay({
         const outerRem = [1.05, 1.45, 2.0, 2.65][m.scaleTier - 1];
         const innerRem = [0, 0, 1.25, 1.68][m.scaleTier - 1];
         const dotRem = [0.40, 0.46, 0.52, 0.58][m.scaleTier - 1];
+        const lockRem = [1.55, 1.95, 2.45, 3.05][m.scaleTier - 1];
+        const hijackPinRem = [1.2, 1.5, 1.85, 2.25][m.scaleTier - 1];
+        const lockStroke = isAlert ? '#ff424c' : '#ffad42';
+        const lockDur = m.scaleTier >= 3 ? '3.1s' : '2.6s';
 
         return (
           <div
@@ -974,73 +984,199 @@ export function CloudflareOutageOverlay({
             className={`absolute -translate-x-1/2 -translate-y-1/2 ${connectionLifecycleClass(state.connectionFading)}`}
             style={{ left: `${m.xPct}%`, top: `${m.yPct}%` }}
           >
-            <div className="relative flex items-center justify-center">
-              {m.scaleTier >= 3 && (
-                <span
-                  className="absolute rounded-full"
+            {m.isOutage ? (
+              <div
+                className="relative flex items-center justify-center"
+                style={{ '--lock-dur': lockDur } as React.CSSProperties}
+              >
+                <svg
+                  viewBox="0 0 32 32"
+                  className="overflow-visible"
                   style={{
-                    width: `${outerRem}rem`,
-                    height: `${outerRem}rem`,
-                    backgroundColor: haloFill,
-                    boxShadow: `0 0 ${m.scaleTier === 4 ? 18 : 12}px ${haloFill}`,
+                    width: `${lockRem}rem`,
+                    height: `${lockRem}rem`,
+                    filter: `drop-shadow(0 0 ${m.scaleTier >= 3 ? 6 : 4}px ${glow})`,
+                  }}
+                  aria-hidden="true"
+                >
+                  {/* Subtle HUD lock wash inside the locked frame */}
+                  <rect
+                    x="7"
+                    y="7"
+                    width="18"
+                    height="18"
+                    fill={dotBg}
+                    fillOpacity={m.scaleTier >= 3 ? 0.14 : 0.10}
+                  />
+
+                  {/* Expanding corner-bracket confirmation ping at the lock-on frame */}
+                  {!staticPins && (
+                    <path
+                      className="target-lock-ping"
+                      d="M5.5 11 V5.5 H11 M21 5.5 H26.5 V11 M26.5 21 V26.5 H21 M11 26.5 H5.5 V21"
+                      fill="none"
+                      stroke="#ffe6e2"
+                      strokeWidth="1.4"
+                      strokeLinecap="square"
+                    />
+                  )}
+
+                  {/* Four converging & rotating corner L-brackets */}
+                  <path
+                    className={staticPins ? undefined : 'target-lock-brackets'}
+                    d="M5.5 11.5 V5.5 H11.5 M20.5 5.5 H26.5 V11.5 M26.5 20.5 V26.5 H20.5 M11.5 26.5 H5.5 V20.5"
+                    fill="none"
+                    stroke={lockStroke}
+                    strokeWidth="2.1"
+                    strokeLinecap="square"
+                    strokeLinejoin="miter"
+                  />
+
+                  {/* Counter-rotating inner segmented reticle (4 diagonal arcs) */}
+                  <g
+                    className={staticPins ? undefined : 'target-lock-ring'}
+                    fill="none"
+                    stroke={lockStroke}
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                    opacity="0.82"
+                  >
+                    <path d="M18.6 9.9 A6.6 6.6 0 0 1 22.1 13.4" />
+                    <path d="M22.1 18.6 A6.6 6.6 0 0 1 18.6 22.1" />
+                    <path d="M13.4 22.1 A6.6 6.6 0 0 1 9.9 18.6" />
+                    <path d="M9.9 13.4 A6.6 6.6 0 0 1 13.4 9.9" />
+                  </g>
+
+                  {/* Cardinal N/S/E/W crosshair ticks */}
+                  <path
+                    className={staticPins ? undefined : 'target-lock-ticks'}
+                    d="M16 2.5 V8 M16 24 V29.5 M2.5 16 H8 M24 16 H29.5"
+                    fill="none"
+                    stroke={lockStroke}
+                    strokeWidth="1.65"
+                    strokeLinecap="round"
+                  />
+
+                  {/* Center lock pip */}
+                  <circle
+                    className={staticPins ? undefined : 'target-lock-core'}
+                    cx="16"
+                    cy="16"
+                    r={m.scaleTier >= 3 ? 2.7 : 2.35}
+                    fill={dotBg}
+                    stroke="#ffe8e2"
+                    strokeWidth="1.05"
+                  />
+                </svg>
+              </div>
+            ) : m.isHijack ? (
+              <div className="relative flex items-center justify-center">
+                <svg
+                  viewBox="0 0 32 32"
+                  className="overflow-visible"
+                  style={{
+                    width: `${hijackPinRem}rem`,
+                    height: `${hijackPinRem}rem`,
+                    filter: `drop-shadow(0 0 ${m.scaleTier >= 3 ? 6 : 4}px rgba(255, 71, 92, 0.92))`,
+                  }}
+                  aria-hidden="true"
+                >
+                  {!staticPins && (
+                    <path
+                      className="hijack-x-echo"
+                      d="M6.5 6.5 L25.5 25.5 M25.5 6.5 L6.5 25.5"
+                      fill="none"
+                      stroke="#ff8a98"
+                      strokeWidth="2.1"
+                      strokeLinecap="square"
+                    />
+                  )}
+                  <path
+                    className={staticPins ? undefined : 'hijack-x-body'}
+                    d="M6.5 6.5 L25.5 25.5 M25.5 6.5 L6.5 25.5"
+                    fill="none"
+                    stroke="#ff475c"
+                    strokeWidth="3.6"
+                    strokeLinecap="square"
+                  />
+                  <circle
+                    className={staticPins ? undefined : 'hijack-x-core'}
+                    cx="16"
+                    cy="16"
+                    r="2.4"
+                    fill="#ffffff"
+                  />
+                </svg>
+              </div>
+            ) : (
+              <div className="relative flex items-center justify-center">
+                {m.scaleTier >= 3 && (
+                  <span
+                    className="absolute rounded-full"
+                    style={{
+                      width: `${outerRem}rem`,
+                      height: `${outerRem}rem`,
+                      backgroundColor: haloFill,
+                      boxShadow: `0 0 ${m.scaleTier === 4 ? 18 : 12}px ${haloFill}`,
+                    }}
+                  />
+                )}
+                {staticPins ? (
+                  <>
+                    <span
+                      className="absolute rounded-full border"
+                      style={{
+                        width: `${outerRem}rem`,
+                        height: `${outerRem}rem`,
+                        borderColor: ringBorder,
+                        opacity: m.scaleTier >= 3 ? 0.72 : 0.62,
+                      }}
+                    />
+                    {innerRem > 0 && (
+                      <span
+                        className="absolute rounded-full border opacity-55"
+                        style={{
+                          width: `${innerRem}rem`,
+                          height: `${innerRem}rem`,
+                          borderColor: ringBorder,
+                        }}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span
+                      className="absolute rounded-full border animate-ping"
+                      style={{
+                        width: `${outerRem}rem`,
+                        height: `${outerRem}rem`,
+                        borderColor: ringBorder,
+                        animationDuration: m.scaleTier >= 3 ? '2.2s' : '1.85s',
+                      }}
+                    />
+                    {innerRem > 0 && (
+                      <span
+                        className="absolute rounded-full border opacity-60"
+                        style={{
+                          width: `${innerRem}rem`,
+                          height: `${innerRem}rem`,
+                          borderColor: ringBorder,
+                        }}
+                      />
+                    )}
+                  </>
+                )}
+                <span
+                  className="rounded-full border border-[#ffe8e2]"
+                  style={{
+                    width: `${dotRem}rem`,
+                    height: `${dotRem}rem`,
+                    backgroundColor: dotBg,
+                    boxShadow: `0 0 12px ${glow}`,
                   }}
                 />
-              )}
-              {staticPins ? (
-                <>
-                  <span
-                    className="absolute rounded-full border"
-                    style={{
-                      width: `${outerRem}rem`,
-                      height: `${outerRem}rem`,
-                      borderColor: ringBorder,
-                      opacity: m.scaleTier >= 3 ? 0.72 : 0.62,
-                    }}
-                  />
-                  {innerRem > 0 && (
-                    <span
-                      className="absolute rounded-full border opacity-55"
-                      style={{
-                        width: `${innerRem}rem`,
-                        height: `${innerRem}rem`,
-                        borderColor: ringBorder,
-                      }}
-                    />
-                  )}
-                </>
-              ) : (
-                <>
-                  <span
-                    className="absolute rounded-full border animate-ping"
-                    style={{
-                      width: `${outerRem}rem`,
-                      height: `${outerRem}rem`,
-                      borderColor: ringBorder,
-                      animationDuration: m.scaleTier >= 3 ? '2.2s' : '1.85s',
-                    }}
-                  />
-                  {innerRem > 0 && (
-                    <span
-                      className="absolute rounded-full border opacity-60"
-                      style={{
-                        width: `${innerRem}rem`,
-                        height: `${innerRem}rem`,
-                        borderColor: ringBorder,
-                      }}
-                    />
-                  )}
-                </>
-              )}
-              <span
-                className="rounded-full border border-[#ffe8e2]"
-                style={{
-                  width: `${dotRem}rem`,
-                  height: `${dotRem}rem`,
-                  backgroundColor: dotBg,
-                  boxShadow: `0 0 12px ${glow}`,
-                }}
-              />
-            </div>
+              </div>
+            )}
           </div>
         );
       })}

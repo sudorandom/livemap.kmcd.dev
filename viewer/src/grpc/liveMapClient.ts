@@ -23,6 +23,7 @@ import {
   SUMMARY_DISPLAY_ORDER,
 } from '../engine/classifications';
 import type { PulseSmoothingBuffer } from '../engine/pulseBuffer';
+import type { PulseShape } from '../renderer/WebGLMapRenderer';
 import { COUNTRY_CENTROIDS } from '../engine/countryCentroids';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'demo';
@@ -31,7 +32,7 @@ export interface ClassificationSummaryRow {
   type: Classification;
   name: string;
   uiHex: string;
-  shape: 0 | 1 | 2 | 3;
+  shape: PulseShape;
   priority: number;
   rate: number;
   asnCount: number;

@@ -55,7 +55,7 @@ export function CoordinatorOverlays({
       {showTrackOverlay && track && track.title && (
         <div
           key={track.id}
-          className="fixed top-[0.72rem] right-[1rem] z-30 hud-panel deck-slide-enter rounded-[0.42rem] px-[0.72rem] py-[0.36rem] flex items-center gap-[0.52rem] max-w-[22rem]"
+          className="fixed top-[0.72rem] right-[1rem] z-30 hud-panel deck-slide-enter rounded-[0.42rem] px-[0.72rem] py-[0.3rem] flex items-center gap-[0.52rem] max-w-[22rem]"
           style={{ opacity: track.playing ? 1 : 0.65 }}
           role="status"
           aria-live="polite"
@@ -81,7 +81,7 @@ export function CoordinatorOverlays({
               style={{ transform: track.playing ? undefined : 'scaleY(0.28)', transformOrigin: 'bottom' }}
             />
           </span>
-          <span className="text-[0.96rem] font-semibold text-[#f4f8fd] truncate leading-none">
+          <span className="text-[0.96rem] font-semibold text-[#f4f8fd] truncate leading-snug">
             {track.title}
           </span>
         </div>

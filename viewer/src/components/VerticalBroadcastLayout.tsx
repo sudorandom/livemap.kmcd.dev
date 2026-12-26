@@ -902,7 +902,7 @@ export function VerticalBroadcastLayout({
                 style={{ width: u(0.55), height: '100%', transform: track.playing ? undefined : 'scaleY(0.28)', transformOrigin: 'bottom' }}
               />
             </span>
-            <span className="font-semibold text-[#d4e5f7] truncate leading-none">{track.title}</span>
+            <span className="font-semibold text-[#d4e5f7] truncate leading-snug">{track.title}</span>
           </div>
         )}
       </footer>

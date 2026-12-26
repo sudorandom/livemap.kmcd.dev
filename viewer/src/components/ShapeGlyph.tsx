@@ -9,7 +9,8 @@ interface ShapeGlyphProps {
 
 /**
  * Resolution-independent SVG glyphs matching the map signal shapes:
- * 0 = Shockwave Ring, 1 = Diamond/Square, 2 = 4-Point Diffraction Flare, 3 = DDoS Mitigation Shield.
+ * 0 = Shockwave Ring, 1 = Diamond/Square, 2 = Diagonal Breach X,
+ * 3 = DDoS Mitigation Shield, 4 = Target Lock Reticle.
  */
 export function ShapeGlyph({
   shape,
@@ -47,10 +48,13 @@ export function ShapeGlyph({
       {shape === 2 && (
         <g>
           <path
-            d="M9 1.2 L10.3 7.7 L16.8 9 L10.3 10.3 L9 16.8 L7.7 10.3 L1.2 9 L7.7 7.7 Z"
-            fill={color}
+            d="M3.4 3.4 L14.6 14.6 M14.6 3.4 L3.4 14.6"
+            fill="none"
+            stroke={color}
+            strokeWidth="2.4"
+            strokeLinecap="square"
           />
-          <circle cx="9" cy="9" r="1.9" fill="#ffffff" />
+          <circle cx="9" cy="9" r="1.5" fill="#ffffff" />
         </g>
       )}
       {shape === 3 && (
@@ -64,6 +68,34 @@ export function ShapeGlyph({
             strokeLinejoin="round"
           />
           <circle cx="9" cy="8.9" r="1.75" fill={color} />
+        </>
+      )}
+      {shape === 4 && (
+        <>
+          <rect
+            x="3.6"
+            y="3.6"
+            width="10.8"
+            height="10.8"
+            fill={color}
+            fillOpacity="0.12"
+          />
+          <path
+            d="M2.6 6.2 V2.6 H6.2 M11.8 2.6 H15.4 V6.2 M15.4 11.8 V15.4 H11.8 M6.2 15.4 H2.6 V11.8"
+            fill="none"
+            stroke={color}
+            strokeWidth="1.65"
+            strokeLinecap="square"
+            strokeLinejoin="miter"
+          />
+          <path
+            d="M9 1.4 V4.5 M9 13.5 V16.6 M1.4 9 H4.5 M13.5 9 H16.6"
+            fill="none"
+            stroke={color}
+            strokeWidth="1.35"
+            strokeLinecap="round"
+          />
+          <circle cx="9" cy="9" r="1.7" fill={color} />
         </>
       )}
     </svg>

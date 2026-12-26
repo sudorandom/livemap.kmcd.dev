@@ -31,13 +31,13 @@ export const CLASSIFICATION_META: Record<Classification, ClassificationMeta> = {
     name: 'BGP Hijack',
     shortName: 'HIJACK',
     priority: 4,
-    shape: 2, // Anamorphic flare (has 1.85x shader scale) + shockwave rings
+    shape: 2, // Diagonal breach X
     gpuRgb: [1.0, 0.08, 0.14],
     gpuIntensity: 1.35,
     baseRadius: 0.032,
     maxRadius: 0.19,
     durationSec: [4.2, 5.6],
-    waves: 3,
+    waves: 1,
     uiHex: '#ff475c',
     tier: 'critical',
   },
@@ -76,13 +76,13 @@ export const CLASSIFICATION_META: Record<Classification, ClassificationMeta> = {
     name: 'Outage',
     shortName: 'OUTAGE',
     priority: 4,
-    shape: 0, // Expanding shockwave rings
+    shape: 4, // Gundam target-lock reticle
     gpuRgb: [1.0, 0.10, 0.10],
     gpuIntensity: 1.32,
     baseRadius: 0.035,
     maxRadius: 0.21,
     durationSec: [4.0, 5.4],
-    waves: 3,
+    waves: 1,
     uiHex: '#ff5252',
     tier: 'critical',
   },
@@ -97,7 +97,7 @@ export const CLASSIFICATION_META: Record<Classification, ClassificationMeta> = {
     baseRadius: 0.026,
     maxRadius: 0.16,
     durationSec: [3.2, 4.2],
-    waves: 2,
+    waves: 1,
     uiHex: '#ff4d79',
     tier: 'critical',
   },
@@ -183,8 +183,8 @@ export const SUMMARY_DISPLAY_ORDER: Classification[] = [
   Classification.ROUTE_LEAK,
   Classification.OUTAGE,
   Classification.FLAP,
-  Classification.PATH_HUNTING,
   Classification.DDOS_MITIGATION,
+  Classification.PATH_HUNTING,
   Classification.DISCOVERY,
 ];
 

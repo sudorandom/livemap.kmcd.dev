@@ -411,17 +411,17 @@ export class DemoStreamRunner {
         this.pulseBuffer.ingest(spreadLat, spreadLon, cls, count);
       }
 
-      // Pace rare high-severity anomalies so demo mode clearly showcases errors (~2-3/s total)
+      // Pace rare high-severity anomalies so demo mode clearly showcases errors (~3/s total)
       const rareRoll = Math.random();
-      if (rareRoll < 0.24) {
+      if (rareRoll < 0.28) {
         const hub = pickWeightedHub();
         const kindRoll = Math.random();
         const cls =
-          kindRoll < 0.16
+          kindRoll < 0.25
             ? Classification.HIJACK
-            : kindRoll < 0.42
+            : kindRoll < 0.52
               ? Classification.OUTAGE
-              : kindRoll < 0.76
+              : kindRoll < 0.78
                 ? Classification.ROUTE_LEAK
                 : Classification.DDOS_MITIGATION;
         this.pulseBuffer.ingest(
@@ -458,8 +458,9 @@ export class DemoStreamRunner {
     // Seed a few initial errors so demo mode immediately shows each anomaly shape
     for (const cls of [
       Classification.ROUTE_LEAK,
-      Classification.ROUTE_LEAK,
       Classification.OUTAGE,
+      Classification.OUTAGE,
+      Classification.HIJACK,
       Classification.HIJACK,
       Classification.DDOS_MITIGATION,
     ]) {

@@ -192,7 +192,15 @@ impl Db {
                      PRIMARY KEY (ts, country_code)
                  );
                  CREATE INDEX IF NOT EXISTS idx_country_vol_hist_ts
-                     ON country_volatility_history(ts);"
+                     ON country_volatility_history(ts);
+                 CREATE TABLE IF NOT EXISTS seizures (
+                     id TEXT PRIMARY KEY,
+                     agency_asn INTEGER NOT NULL,
+                     last_seen_ts INTEGER NOT NULL,
+                     data_json TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_seizures_ts
+                     ON seizures(last_seen_ts DESC);"
             );
 
             log::info!("Db::new: Schema batch complete. Running ALTER TABLE migrations...");
@@ -1345,6 +1353,45 @@ impl Db {
 
     pub fn checkpoint_truncate(&self) {
         Self::run_wal_checkpoint(&self.pool, "TRUNCATE");
+    }
+
+    pub fn upsert_seizure(&self, record: &crate::seizures::SeizureRecord) {
+        if let Ok(json_str) = serde_json::to_string(record)
+            && let Ok(conn) = self.pool.get()
+        {
+            let _ = conn.execute(
+                "INSERT INTO seizures (id, agency_asn, last_seen_ts, data_json)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                     agency_asn = excluded.agency_asn,
+                     last_seen_ts = excluded.last_seen_ts,
+                     data_json = excluded.data_json",
+                params![record.id, record.agency_asn, record.last_seen_ts, json_str],
+            );
+        }
+    }
+
+    pub fn get_recent_seizures(
+        &self,
+        since_ts: i64,
+        limit: usize,
+    ) -> Vec<crate::seizures::SeizureRecord> {
+        let mut results = Vec::new();
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare(
+                "SELECT data_json FROM seizures WHERE last_seen_ts >= ?1 ORDER BY last_seen_ts DESC LIMIT ?2",
+            )
+            && let Ok(mut rows) = stmt.query(params![since_ts, limit as i64])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                if let Ok(raw) = row.get::<_, String>(0)
+                    && let Ok(rec) = serde_json::from_str::<crate::seizures::SeizureRecord>(&raw)
+                {
+                    results.push(rec);
+                }
+            }
+        }
+        results
     }
 
     pub fn get_stale_prefixes(&self, stale_threshold: i64) -> Vec<(String, String)> {
