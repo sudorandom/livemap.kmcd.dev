@@ -488,6 +488,13 @@ message SeizedLocation {
     uint32 prefix_count = 5;
 }
 
+message SeizedPrefix {
+    string cidr = 1;
+    string country = 2;
+    string city = 3;
+    uint32 former_asn = 4;
+}
+
 message SeizureRecord {
     string id = 1;
     uint32 agency_asn = 2;
@@ -507,6 +514,7 @@ message SeizureRecord {
     int64 first_seen_ts = 16;
     int64 last_seen_ts = 17;
     int64 rdap_checked_ts = 18;
+    repeated SeizedPrefix prefixes = 19;
 }
 
 message GetSeizuresResponse {
