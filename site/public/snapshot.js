@@ -544,6 +544,22 @@ function countSeizedAsns(seizures) {
   return asns.size > 0 ? asns.size : seizures.length;
 }
 
+function buildChevronIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'snap-expand-chevron');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  p.setAttribute('points', '4 6 8 10 12 6');
+  svg.append(p);
+  return svg;
+}
+
 function renderSeizures(data, tab) {
   const seizures = Array.isArray(data.seizures) ? data.seizures : [];
   if (!seizures.length) {
@@ -561,10 +577,9 @@ function renderSeizures(data, tab) {
     }
   }
 
-  // Flatten affected networks (victim ASNs) and individual seized IP blocks across all seizures
+  // Group seized IP blocks under each affected network (and any unattributed remainder)
   const networkRows = [];
-  const prefixRows = [];
-  const victimNameByAsn = new Map();
+  let totalDetailedPrefixes = 0;
 
   for (const s of seizures) {
     const agencyShort = shortAgencyName(s);
@@ -573,8 +588,43 @@ function renderSeizures(data, tab) {
     const rdapUrl = Array.isArray(s.rdapUrls) && s.rdapUrls[0] ? s.rdapUrls[0] : '';
     const seizedAsns = Array.isArray(s.seizedAsns) ? s.seizedAsns : [];
 
+    const detailedPrefixes = Array.isArray(s.prefixes) ? s.prefixes : [];
+    const normalizedPrefixes =
+      detailedPrefixes.length > 0
+        ? detailedPrefixes.map((p) => ({
+            cidr: p.cidr,
+            country: String(p.country || '').trim().toUpperCase(),
+            city: String(p.city || '').trim(),
+            formerAsn: Number(p.formerAsn || 0),
+          }))
+        : Array.isArray(s.samplePrefixes)
+          ? s.samplePrefixes.map((cidr) => ({
+              cidr,
+              country: '',
+              city: '',
+              formerAsn: 0,
+            }))
+          : [];
+
+    totalDetailedPrefixes += normalizedPrefixes.length;
+
+    const prefixesByAsn = new Map();
+    for (const p of normalizedPrefixes) {
+      const list = prefixesByAsn.get(p.formerAsn);
+      if (list) {
+        list.push(p);
+      } else {
+        prefixesByAsn.set(p.formerAsn, [p]);
+      }
+    }
+
+    const attributedAsns = new Set();
+    let attributedIpv4Ips = 0;
+
     for (const v of seizedAsns) {
-      if (v.asn && v.name) victimNameByAsn.set(v.asn, v.name);
+      attributedAsns.add(v.asn);
+      const vIps = Number(v.ipv4Ips || 0);
+      attributedIpv4Ips += vIps;
       const seizedBlocks = Number(v.prefixCount || 0);
       const totalBlocks = Number(v.totalPrefixes || 0);
       const pct =
@@ -583,12 +633,14 @@ function renderSeizures(data, tab) {
           : totalBlocks > 0
             ? Math.max(0, Math.min(100, (seizedBlocks / totalBlocks) * 100))
             : null;
+      const rowPrefixes = prefixesByAsn.get(v.asn) || [];
       networkRows.push({
+        key: `${s.agencyAsn}:${v.asn}`,
         asn: v.asn,
         name: v.name || `AS${v.asn}`,
         seizedBlocks,
         totalBlocks,
-        ipv4Ips: Number(v.ipv4Ips || 0),
+        ipv4Ips: vIps,
         seizedPct: pct,
         agencyAsn: s.agencyAsn,
         agencyShort,
@@ -596,14 +648,17 @@ function renderSeizures(data, tab) {
         agencyCountry: s.agencyCountry || '',
         rdapTag,
         rdapUrl,
+        prefixes: rowPrefixes,
+        isUnattributed: false,
       });
     }
 
     if (seizedAsns.length === 0) {
       networkRows.push({
+        key: `${s.agencyAsn}:agency`,
         asn: s.agencyAsn,
         name: agencyFull,
-        seizedBlocks: Number(s.prefixCount || 0),
+        seizedBlocks: Number(s.prefixCount || normalizedPrefixes.length),
         totalBlocks: 0,
         ipv4Ips: Number(s.ipv4Ips || 0),
         seizedPct: null,
@@ -613,37 +668,42 @@ function renderSeizures(data, tab) {
         agencyCountry: s.agencyCountry || '',
         rdapTag,
         rdapUrl,
+        prefixes: normalizedPrefixes,
+        isUnattributed: false,
         isAgencyFallback: true,
       });
-    }
-
-    const detailedPrefixes = Array.isArray(s.prefixes) ? s.prefixes : [];
-    if (detailedPrefixes.length > 0) {
-      for (const p of detailedPrefixes) {
-        prefixRows.push({
-          cidr: p.cidr,
-          country: String(p.country || '').trim().toUpperCase(),
-          city: String(p.city || '').trim(),
-          formerAsn: Number(p.formerAsn || 0),
+    } else {
+      const unassigned = normalizedPrefixes.filter((p) => !attributedAsns.has(p.formerAsn));
+      if (unassigned.length > 0) {
+        networkRows.push({
+          key: `${s.agencyAsn}:unattributed`,
+          asn: 0,
+          name: 'Unattributed Blocks',
+          seizedBlocks: unassigned.length,
+          totalBlocks: 0,
+          ipv4Ips: Math.max(0, Number(s.ipv4Ips || 0) - attributedIpv4Ips),
+          seizedPct: null,
           agencyAsn: s.agencyAsn,
           agencyShort,
-        });
-      }
-    } else if (Array.isArray(s.samplePrefixes) && s.samplePrefixes.length > 0) {
-      for (const cidr of s.samplePrefixes) {
-        prefixRows.push({
-          cidr,
-          country: '',
-          city: '',
-          formerAsn: 0,
-          agencyAsn: s.agencyAsn,
-          agencyShort,
+          agencyFull,
+          agencyCountry: s.agencyCountry || '',
+          rdapTag,
+          rdapUrl,
+          prefixes: unassigned,
+          isUnattributed: true,
         });
       }
     }
   }
 
-  networkRows.sort((a, b) => b.seizedBlocks - a.seizedBlocks || b.ipv4Ips - a.ipv4Ips);
+  networkRows.sort(
+    (a, b) =>
+      Number(a.isUnattributed) - Number(b.isUnattributed) ||
+      b.seizedBlocks - a.seizedBlocks ||
+      b.ipv4Ips - a.ipv4Ips,
+  );
+
+  const expandedKeys = new Set();
 
   const frag = document.createDocumentFragment();
   const kpis = el('div', 'snap-kpi-row');
@@ -659,195 +719,281 @@ function renderSeizures(data, tab) {
   }
   frag.append(kpis);
 
+  function prefixMatchesQuery(p, q) {
+    const hay = [p.cidr, p.country, p.country ? countryName(p.country) : '', p.city]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  }
+
+  function networkMetaMatchesQuery(n, q) {
+    const hay = [
+      n.asn ? `AS${n.asn}` : '',
+      n.name,
+      n.isUnattributed ? 'unattributed unknown' : '',
+      `AS${n.agencyAsn}`,
+      n.agencyShort,
+      n.agencyFull,
+      n.agencyCountry,
+      countryName(n.agencyCountry),
+      n.rdapTag,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  }
+
+  function buildPrefixDetailRow(n, visiblePrefixes, q) {
+    const detailTr = el('tr', 'snap-detail-row');
+    detailTr.id = `seizure-blocks-${n.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    const td = el('td', 'snap-detail-cell');
+    td.colSpan = 5;
+
+    const panel = el('div', 'snap-detail-panel');
+    const bar = el('div', 'snap-detail-bar');
+    const countLabel =
+      q && visiblePrefixes.length !== n.prefixes.length
+        ? `${visiblePrefixes.length.toLocaleString('en-US')} matching of ${n.prefixes.length.toLocaleString('en-US')} seized IP blocks`
+        : `${visiblePrefixes.length.toLocaleString('en-US')} seized IP ${visiblePrefixes.length === 1 ? 'block' : 'blocks'}`;
+    bar.append(el('span', 'snap-detail-title mono', countLabel));
+
+    const rowCountries = new Set();
+    for (const p of visiblePrefixes) {
+      if (p.country) rowCountries.add(p.country);
+    }
+    if (rowCountries.size > 0) {
+      bar.append(
+        el(
+          'span',
+          'snap-detail-meta mono',
+          `${rowCountries.size} ${rowCountries.size === 1 ? 'country' : 'countries'}`,
+        ),
+      );
+    }
+    panel.append(bar);
+
+    if (visiblePrefixes.length === 0) {
+      panel.append(el('p', 'snap-detail-empty', 'No individual IP blocks recorded in this snapshot.'));
+    } else {
+      const innerScroll = el('div', 'snap-detail-scroll');
+      const innerTable = el('table', 'snap-table snap-detail-table');
+      const innerThead = el('thead');
+      const innerHr = el('tr');
+      for (const [label, cls] of [
+        ['IP Block', ''],
+        ['Origin Country', ''],
+        ['City', ''],
+      ]) {
+        innerHr.append(el('th', cls, label));
+      }
+      innerThead.append(innerHr);
+      innerTable.append(innerThead);
+
+      const innerTbody = el('tbody');
+      for (const p of visiblePrefixes) {
+        const ptr = el('tr');
+        const countryLabel = p.country ? `${countryName(p.country)} (${p.country})` : 'Unknown';
+        ptr.append(
+          el('td', 'snap-cell-primary mono', p.cidr),
+          el('td', '', countryLabel),
+          el('td', 'snap-muted', p.city || '--'),
+        );
+        innerTbody.append(ptr);
+      }
+      innerTable.append(innerTbody);
+      innerScroll.append(innerTable);
+      panel.append(innerScroll);
+    }
+
+    td.append(panel);
+    detailTr.append(td);
+    return detailTr;
+  }
+
   frag.append(
     buildFilterableView({
-      totalCount: prefixRows.length || networkRows.length,
+      totalCount: totalDetailedPrefixes || networkRows.length,
       placeholder: tab.placeholder,
       emptyText: 'No matching seized networks or IP blocks.',
       renderContent(q) {
-        const filteredNets = q
-          ? networkRows.filter((n) => {
-              const hay = [
-                `AS${n.asn}`,
-                n.name,
-                `AS${n.agencyAsn}`,
-                n.agencyShort,
-                n.agencyFull,
-                n.agencyCountry,
-                countryName(n.agencyCountry),
-                n.rdapTag,
-              ]
-                .filter(Boolean)
-                .join(' ')
-                .toLowerCase();
-              return hay.includes(q);
-            })
-          : networkRows;
+        const entries = [];
+        let matchedBlocks = 0;
 
-        const filteredPrefixes = q
-          ? prefixRows.filter((p) => {
-              const victimName = p.formerAsn ? victimNameByAsn.get(p.formerAsn) || '' : '';
-              const hay = [
-                p.cidr,
-                p.country,
-                p.country ? countryName(p.country) : '',
-                p.city,
-                p.formerAsn ? `AS${p.formerAsn}` : '',
-                victimName,
-                `AS${p.agencyAsn}`,
-                p.agencyShort,
-              ]
-                .filter(Boolean)
-                .join(' ')
-                .toLowerCase();
-              return hay.includes(q);
-            })
-          : prefixRows;
-
-        const stack = el('div', 'snap-combined-stack');
-
-        if (filteredNets.length > 0) {
-          const netBlock = el('div', 'snap-subblock');
-          const subhead = el('div', 'snap-subhead');
-          subhead.append(
-            el('h4', 'snap-subhead-title', 'Affected Networks'),
-            el('span', 'snap-pill is-amber mono', String(filteredNets.length)),
-          );
-          netBlock.append(subhead);
-
-          const tableWrap = el('div', 'snap-table-wrap');
-          const table = el('table', 'snap-table');
-          const thead = el('thead');
-          const hr = el('tr');
-          for (const [label, cls] of [
-            ['Network', ''],
-            ['Blocks Seized', 'is-num'],
-            ['IPv4 IPs', 'is-num'],
-            ['Seizing Agency', ''],
-          ]) {
-            hr.append(el('th', cls, label));
+        for (const n of networkRows) {
+          if (!q) {
+            entries.push({
+              net: n,
+              visiblePrefixes: n.prefixes,
+              autoExpand: false,
+            });
+            matchedBlocks += n.prefixes.length;
+            continue;
           }
-          thead.append(hr);
-          table.append(thead);
 
-          const tbody = el('tbody');
-          for (const n of filteredNets) {
-            const tr = el('tr');
-            const tdNet = el('td');
-            const asnTag = `AS${n.asn}`;
-            const hasName = n.name && n.name !== asnTag;
-            const line1 = el('div', 'snap-cell-primary');
-            line1.append(el('span', '', hasName ? n.name : asnTag));
-            if (hasName) line1.append(el('span', 'snap-sub-inline mono', asnTag));
-            tdNet.append(line1);
-            if (n.rdapTag) {
-              tdNet.append(el('div', 'snap-sub-line mono', n.rdapTag));
-            }
-
-            const pctStr =
-              n.seizedPct !== null
-                ? `${n.seizedPct >= 99.5 ? '100' : Math.round(n.seizedPct)}%`
-                : '';
-            const blocksText =
-              n.totalBlocks > 0
-                ? `${fmtShort(n.seizedBlocks)} / ${fmtShort(n.totalBlocks)} (${pctStr})`
-                : pctStr
-                  ? `${fmtShort(n.seizedBlocks)} (${pctStr})`
-                  : fmtShort(n.seizedBlocks);
-
-            const tdAgency = el('td');
-            const agencyLine = el('div', 'snap-cell-primary');
-            agencyLine.append(el('span', '', n.agencyShort));
-            agencyLine.append(el('span', 'snap-sub-inline mono', `AS${n.agencyAsn}`));
-            tdAgency.append(agencyLine);
-            const agencyMeta = el('div', 'snap-sub-line');
-            const metaParts = [];
-            if (n.agencyCountry) metaParts.push(countryName(n.agencyCountry));
-            if (metaParts.length) agencyMeta.append(el('span', '', metaParts.join(' · ')));
-            if (n.rdapUrl) {
-              if (metaParts.length) agencyMeta.append(el('span', '', ' · '));
-              const link = el('a', 'snap-ext-link', 'RDAP ↗');
-              link.href = n.rdapUrl;
-              link.target = '_blank';
-              link.rel = 'noopener noreferrer';
-              agencyMeta.append(link);
-            }
-            if (agencyMeta.childNodes.length) tdAgency.append(agencyMeta);
-
-            tr.append(
-              tdNet,
-              el('td', 'is-num mono snap-accent-amber', blocksText),
-              el('td', 'is-num mono', n.ipv4Ips > 0 ? fmtShort(n.ipv4Ips) : '--'),
-              tdAgency,
-            );
-            tbody.append(tr);
+          const metaHit = networkMetaMatchesQuery(n, q);
+          const matchingPrefixes = n.prefixes.filter((p) => prefixMatchesQuery(p, q));
+          if (metaHit || matchingPrefixes.length > 0) {
+            const visiblePrefixes = matchingPrefixes.length > 0 ? matchingPrefixes : n.prefixes;
+            entries.push({
+              net: n,
+              visiblePrefixes,
+              autoExpand: matchingPrefixes.length > 0 && !metaHit,
+            });
+            matchedBlocks += visiblePrefixes.length || 1;
           }
-          table.append(tbody);
-          tableWrap.append(table);
-          netBlock.append(tableWrap);
-          stack.append(netBlock);
         }
 
-        if (filteredPrefixes.length > 0) {
-          const pfxBlock = el('div', 'snap-subblock');
-          const subhead = el('div', 'snap-subhead');
-          subhead.append(
-            el('h4', 'snap-subhead-title', 'Seized IP Blocks'),
-            el('span', 'snap-pill is-muted mono', String(filteredPrefixes.length)),
-          );
-          pfxBlock.append(subhead);
+        const netBlock = el('div', 'snap-subblock');
+        const subhead = el('div', 'snap-subhead');
+        subhead.append(
+          el('h4', 'snap-subhead-title', 'Affected Networks'),
+          el('span', 'snap-pill is-amber mono', String(entries.length)),
+        );
+        netBlock.append(subhead);
 
-          const tableWrap = el('div', 'snap-table-wrap');
-          const table = el('table', 'snap-table');
-          const thead = el('thead');
-          const hr = el('tr');
-          for (const [label, cls] of [
-            ['IP Block', ''],
-            ['Origin Country', ''],
-            ['Former Network', ''],
-            ['Held By', 'is-num'],
-          ]) {
-            hr.append(el('th', cls, label));
+        const tableWrap = el('div', 'snap-table-wrap');
+        const table = el('table', 'snap-table snap-seizure-table');
+        const thead = el('thead');
+        const hr = el('tr');
+        for (const [label, cls] of [
+          ['Network', ''],
+          ['Blocks Seized', 'is-num'],
+          ['IPv4 IPs', 'is-num'],
+          ['Seizing Agency', ''],
+          ['', 'is-action'],
+        ]) {
+          hr.append(el('th', cls, label));
+        }
+        thead.append(hr);
+        table.append(thead);
+
+        const tbody = el('tbody');
+        for (const entry of entries) {
+          const n = entry.net;
+          const tr = el('tr', 'snap-expandable-row');
+          const detailId = `seizure-blocks-${n.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+          const isInitiallyOpen = entry.autoExpand || expandedKeys.has(n.key);
+
+          const tdNet = el('td');
+          const asnTag = n.asn ? `AS${n.asn}` : '';
+          const hasName = n.name && n.name !== asnTag;
+          const line1 = el('div', 'snap-cell-primary');
+          line1.append(el('span', '', hasName ? n.name : asnTag));
+          if (hasName && asnTag) line1.append(el('span', 'snap-sub-inline mono', asnTag));
+          tdNet.append(line1);
+
+          const subParts = [];
+          if (n.isUnattributed) subParts.push('Former ASN unknown');
+          if (n.rdapTag) subParts.push(n.rdapTag);
+          if (subParts.length > 0) {
+            tdNet.append(el('div', 'snap-sub-line mono', subParts.join(' · ')));
           }
-          thead.append(hr);
-          table.append(thead);
 
-          const tbody = el('tbody');
-          for (const p of filteredPrefixes) {
-            const tr = el('tr');
-            const tdLoc = el('td');
-            const countryLabel = p.country ? `${countryName(p.country)} (${p.country})` : 'Unknown';
-            tdLoc.append(el('div', 'snap-cell-primary', countryLabel));
-            if (p.city) {
-              tdLoc.append(el('div', 'snap-sub-line', p.city));
+          const pctStr =
+            n.seizedPct !== null
+              ? `${n.seizedPct >= 99.5 ? '100' : Math.round(n.seizedPct)}%`
+              : '';
+          const blocksText =
+            n.totalBlocks > 0
+              ? `${fmtShort(n.seizedBlocks)} / ${fmtShort(n.totalBlocks)} (${pctStr})`
+              : pctStr
+                ? `${fmtShort(n.seizedBlocks)} (${pctStr})`
+                : fmtShort(n.seizedBlocks);
+
+          const tdAgency = el('td');
+          const agencyLine = el('div', 'snap-cell-primary');
+          agencyLine.append(el('span', '', n.agencyShort));
+          agencyLine.append(el('span', 'snap-sub-inline mono', `AS${n.agencyAsn}`));
+          tdAgency.append(agencyLine);
+          const agencyMeta = el('div', 'snap-sub-line');
+          const metaParts = [];
+          if (n.agencyCountry) metaParts.push(countryName(n.agencyCountry));
+          if (metaParts.length) agencyMeta.append(el('span', '', metaParts.join(' · ')));
+          if (n.rdapUrl) {
+            if (metaParts.length) agencyMeta.append(el('span', '', ' · '));
+            const link = el('a', 'snap-ext-link', 'RDAP ↗');
+            link.href = n.rdapUrl;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.addEventListener('click', (e) => e.stopPropagation());
+            agencyMeta.append(link);
+          }
+          if (agencyMeta.childNodes.length) tdAgency.append(agencyMeta);
+
+          const tdAction = el('td', 'is-action');
+          const toggleBtn = el('button', 'snap-expand-btn');
+          toggleBtn.type = 'button';
+          toggleBtn.setAttribute('aria-controls', detailId);
+          const btnText = el('span', 'snap-expand-label');
+          toggleBtn.append(btnText, buildChevronIcon());
+          tdAction.append(toggleBtn);
+
+          tr.append(
+            tdNet,
+            el('td', 'is-num mono snap-accent-amber', blocksText),
+            el('td', 'is-num mono', n.ipv4Ips > 0 ? fmtShort(n.ipv4Ips) : '--'),
+            tdAgency,
+            tdAction,
+          );
+
+          let detailTr = null;
+          let open = false;
+
+          function setExpanded(nextOpen) {
+            open = nextOpen;
+            tr.classList.toggle('is-expanded', open);
+            toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            const blockCount = entry.visiblePrefixes.length;
+            btnText.textContent = open ? 'Hide' : 'Blocks';
+            toggleBtn.setAttribute(
+              'aria-label',
+              `${open ? 'Hide' : 'Show'} ${blockCount} seized IP blocks for ${n.name}`,
+            );
+            if (open) {
+              if (!detailTr) {
+                detailTr = buildPrefixDetailRow(n, entry.visiblePrefixes, q);
+              }
+              if (!detailTr.isConnected) {
+                tr.after(detailTr);
+              }
+            } else if (detailTr && detailTr.isConnected) {
+              detailTr.remove();
             }
+          }
 
-            const tdFormer = el('td');
-            if (p.formerAsn) {
-              const vName = victimNameByAsn.get(p.formerAsn);
-              const line = el('div', 'snap-cell-primary');
-              line.append(el('span', '', vName || `AS${p.formerAsn}`));
-              if (vName) line.append(el('span', 'snap-sub-inline mono', `AS${p.formerAsn}`));
-              tdFormer.append(line);
+          function handleToggle() {
+            const nextOpen = !open;
+            if (nextOpen) {
+              expandedKeys.add(n.key);
             } else {
-              tdFormer.append(el('span', 'snap-muted', '--'));
+              expandedKeys.delete(n.key);
             }
-
-            tr.append(
-              el('td', 'snap-cell-primary mono', p.cidr),
-              tdLoc,
-              tdFormer,
-              el('td', 'is-num mono snap-muted', `${p.agencyShort} · AS${p.agencyAsn}`),
-            );
-            tbody.append(tr);
+            setExpanded(nextOpen);
           }
-          table.append(tbody);
-          tableWrap.append(table);
-          pfxBlock.append(tableWrap);
-          stack.append(pfxBlock);
+
+          toggleBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handleToggle();
+          });
+          tr.addEventListener('click', (e) => {
+            if (e.target.closest('a, button')) return;
+            handleToggle();
+          });
+
+          tbody.append(tr);
+          setExpanded(isInitiallyOpen);
         }
 
-        return { node: stack, matchedCount: filteredPrefixes.length || filteredNets.length };
+        table.append(tbody);
+        tableWrap.append(table);
+        netBlock.append(tableWrap);
+
+        return {
+          node: netBlock,
+          matchedCount: totalDetailedPrefixes > 0 ? matchedBlocks : entries.length,
+        };
       },
     }),
   );

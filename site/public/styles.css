@@ -2565,6 +2565,158 @@ html:has(.lightbox[open]) {
   white-space: nowrap;
 }
 
+.snap-table .is-action {
+  text-align: right;
+  white-space: nowrap;
+  width: 1%;
+  vertical-align: middle;
+}
+
+.snap-expandable-row {
+  cursor: pointer;
+}
+
+.snap-expandable-row.is-expanded {
+  background: rgba(245, 166, 61, 0.05);
+}
+
+.snap-expandable-row.is-expanded:hover {
+  background: rgba(245, 166, 61, 0.08);
+}
+
+.snap-expandable-row.is-expanded td {
+  border-bottom-color: transparent;
+}
+
+.snap-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 5.5rem;
+  padding: 0.3rem 0.62rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.snap-expandable-row:hover .snap-expand-btn,
+.snap-expand-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-bright);
+  background: rgba(148, 179, 214, 0.12);
+}
+
+.snap-expand-btn[aria-expanded='true'] {
+  color: var(--signal-amber);
+  border-color: rgba(245, 166, 61, 0.42);
+  background: rgba(245, 166, 61, 0.1);
+}
+
+.snap-expand-btn:focus-visible {
+  outline: 2px solid var(--signal-cyan);
+  outline-offset: 2px;
+}
+
+.snap-expand-chevron {
+  width: 0.85rem;
+  height: 0.85rem;
+  flex-shrink: 0;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.snap-expand-btn[aria-expanded='true'] .snap-expand-chevron {
+  transform: rotate(180deg);
+}
+
+.snap-table tbody tr.snap-detail-row,
+.snap-table tbody tr.snap-detail-row:hover {
+  background: transparent;
+}
+
+.snap-table td.snap-detail-cell {
+  padding: 0 0.68rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.snap-detail-panel {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-recessed);
+  overflow: hidden;
+}
+
+.snap-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: rgba(19, 26, 38, 0.65);
+}
+
+.snap-detail-title {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.snap-detail-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.snap-detail-empty {
+  margin: 0;
+  padding: 0.75rem;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.snap-detail-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.snap-detail-table {
+  font-size: 0.82rem;
+}
+
+.snap-detail-table th,
+.snapshot-shell.is-fullpage .snap-detail-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-recessed);
+  padding: 0.42rem 0.75rem;
+  font-size: 0.68rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.snap-detail-table td {
+  padding: 0.44rem 0.75rem;
+  border-bottom: 1px solid rgba(148, 179, 214, 0.08);
+}
+
+.snap-detail-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+.snap-detail-table tr:last-child td {
+  border-bottom: 0;
+}
+
 .snap-cell-primary {
   color: var(--text-primary);
   font-weight: 600;
