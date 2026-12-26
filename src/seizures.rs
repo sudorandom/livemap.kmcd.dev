@@ -16,7 +16,7 @@ use log::{debug, info};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -796,8 +796,151 @@ fn persist_and_cache(mut record: SeizureRecord, db: &Db, cache: &Arc<RwLock<Vec<
     }
 }
 
+/// Returns true if a historical BGP prefix from RIPEstat is a plausible routed allocation
+/// rather than a bogus mega-aggregate leak (such as `160.0.0.0/3` or `2800::/6`).
+fn is_plausible_history_prefix(net: IpNet) -> bool {
+    match net {
+        IpNet::V4(v4) => (12..=24).contains(&v4.prefix_len()),
+        IpNet::V6(v6) => (24..=48).contains(&v6.prefix_len()),
+    }
+}
+
+/// Returns true if a held agency prefix and a victim ASN's historical prefix overlap closely
+/// enough to represent aggregation (e.g. victim `/32`s aggregated into agency `/30`) or
+/// de-aggregation (e.g. victim `/22` split into agency `/24`s).
+fn is_plausible_seizure_overlap(held: IpNet, hist: IpNet) -> bool {
+    if held == hist {
+        return true;
+    }
+    match (held, hist) {
+        (IpNet::V4(h), IpNet::V4(p)) => {
+            if h.contains(&p) {
+                p.prefix_len() <= h.prefix_len().saturating_add(8)
+            } else if p.contains(&h) {
+                p.prefix_len() >= 16 && h.prefix_len() <= p.prefix_len().saturating_add(6)
+            } else {
+                false
+            }
+        }
+        (IpNet::V6(h), IpNet::V6(p)) => {
+            if h.contains(&p) {
+                p.prefix_len() <= h.prefix_len().saturating_add(8)
+            } else if p.contains(&h) {
+                p.prefix_len() >= 28 && h.prefix_len() <= p.prefix_len().saturating_add(6)
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Coarse block key used to spread RIPEstat probe samples across distinct address blocks
+/// (IPv4 `/16` or IPv6 `/28`) so smaller seized ASNs are discovered alongside large ones.
+fn coarse_block_key(net: IpNet) -> IpNet {
+    match net {
+        IpNet::V4(v4) => {
+            let len = v4.prefix_len().min(16);
+            ipnet::Ipv4Net::new(v4.network(), len)
+                .map(|n| IpNet::V4(n.trunc()))
+                .unwrap_or(net)
+        }
+        IpNet::V6(v6) => {
+            let len = v6.prefix_len().min(28);
+            ipnet::Ipv6Net::new(v6.network(), len)
+                .map(|n| IpNet::V6(n.trunc()))
+                .unwrap_or(net)
+        }
+    }
+}
+
+/// Selects representative unassigned prefixes spread across distinct coarse address blocks.
+fn pick_probe_prefixes(
+    unassigned: &[(String, IpNet)],
+    already_probed: &HashSet<String>,
+    max_probes: usize,
+) -> Vec<String> {
+    let mut picked: Vec<String> = Vec::new();
+    let mut seen_blocks: HashSet<IpNet> = HashSet::new();
+    let mut leftovers: Vec<&str> = Vec::new();
+
+    for (cidr, net) in unassigned {
+        if already_probed.contains(cidr) {
+            continue;
+        }
+        let block = coarse_block_key(*net);
+        if seen_blocks.insert(block) {
+            picked.push(cidr.clone());
+            if picked.len() >= max_probes {
+                return picked;
+            }
+        } else {
+            leftovers.push(cidr.as_str());
+        }
+    }
+
+    if picked.len() < max_probes && !leftovers.is_empty() {
+        let need = max_probes - picked.len();
+        let step = (leftovers.len() / need).max(1);
+        for i in 0..need.min(leftovers.len()) {
+            let idx = (i * step).min(leftovers.len() - 1);
+            let candidate = leftovers[idx];
+            if !picked.iter().any(|p| p == candidate) {
+                picked.push(candidate.to_string());
+            }
+        }
+    }
+
+    picked
+}
+
+/// Attributes unassigned agency prefixes that match an ASN's historical prefixes, preferring
+/// exact CIDR matches before plausible aggregation/de-aggregation overlaps.
+fn match_agency_prefixes_to_asn(
+    old_asn: u32,
+    hist_prefixes: &[String],
+    agency_nets: &[(String, IpNet)],
+    assigned: &mut HashMap<String, u32>,
+) -> u32 {
+    let hist_nets: Vec<IpNet> = hist_prefixes
+        .iter()
+        .filter_map(|p| IpNet::from_str(p).ok())
+        .filter(|net| is_plausible_history_prefix(*net))
+        .collect();
+    if hist_nets.is_empty() {
+        return 0;
+    }
+
+    let exact_set: HashSet<IpNet> = hist_nets.iter().copied().collect();
+    let mut matched = 0u32;
+
+    // Pass 1: exact CIDR matches
+    for (cidr, held_net) in agency_nets {
+        if !assigned.contains_key(cidr) && exact_set.contains(held_net) {
+            assigned.insert(cidr.clone(), old_asn);
+            matched = matched.saturating_add(1);
+        }
+    }
+
+    // Pass 2: plausible aggregation / de-aggregation overlaps
+    for (cidr, held_net) in agency_nets {
+        if assigned.contains_key(cidr) {
+            continue;
+        }
+        if hist_nets
+            .iter()
+            .any(|hist_net| is_plausible_seizure_overlap(*held_net, *hist_net))
+        {
+            assigned.insert(cidr.clone(), old_asn);
+            matched = matched.saturating_add(1);
+        }
+    }
+
+    matched
+}
+
 /// Extracts the most recent pre-seizure origin ASN (excluding `agency_asn`) from a RIPEstat
-/// `routing-history` JSON response for a prefix.
+/// `routing-history` JSON response for a prefix, ignoring bogus mega-aggregate routes.
 fn extract_latest_former_origin_from_ripestat(doc: &Value, agency_asn: u32) -> Option<u32> {
     let by_origin = doc.pointer("/data/by_origin")?.as_array()?;
     let mut best: Option<(u32, &str)> = None;
@@ -820,6 +963,12 @@ fn extract_latest_former_origin_from_ripestat(doc: &Value, agency_asn: u32) -> O
         };
         let mut latest_end = "";
         for p in prefixes {
+            if let Some(pfx_str) = p.get("prefix").and_then(Value::as_str)
+                && let Ok(net) = IpNet::from_str(pfx_str.trim())
+                && !is_plausible_history_prefix(net)
+            {
+                continue;
+            }
             if let Some(timelines) = p.get("timelines").and_then(Value::as_array) {
                 for tl in timelines {
                     if let Some(end) = tl.get("endtime").and_then(Value::as_str)
@@ -837,7 +986,7 @@ fn extract_latest_former_origin_from_ripestat(doc: &Value, agency_asn: u32) -> O
     best.map(|(asn, _)| asn)
 }
 
-/// Extracts all distinct prefixes announced by an ASN from a RIPEstat `routing-history` response.
+/// Extracts all distinct plausible prefixes announced by an ASN from a RIPEstat `routing-history` response.
 fn extract_asn_prefixes_from_ripestat(doc: &Value) -> Vec<String> {
     let mut prefixes = BTreeSet::new();
     let Some(by_origin) = doc.pointer("/data/by_origin").and_then(Value::as_array) else {
@@ -848,7 +997,11 @@ fn extract_asn_prefixes_from_ripestat(doc: &Value) -> Vec<String> {
             for item in list {
                 if let Some(pfx) = item.get("prefix").and_then(Value::as_str) {
                     let trimmed = pfx.trim();
-                    if !trimmed.is_empty() {
+                    if !trimmed.is_empty()
+                        && IpNet::from_str(trimmed)
+                            .map(is_plausible_history_prefix)
+                            .unwrap_or(false)
+                    {
                         prefixes.insert(trimmed.to_string());
                     }
                 }
@@ -860,107 +1013,111 @@ fn extract_asn_prefixes_from_ripestat(doc: &Value) -> Vec<String> {
 
 /// Recovers former (pre-seizure) origin ASNs via RIPEstat `routing-history` when local
 /// `prefix_state` only saw the agency ASN (for example, seizures that began before collector start).
+///
+/// Uses coarse-block iterative probing plus plausible subnet/supernet overlap matching so
+/// aggregated IPv6 blocks and smaller victim ASNs are attributed cleanly.
 async fn recover_former_asns_via_ripestat(
     client: &reqwest::Client,
     agency_asn: u32,
     rows: &[(String, i64, String)],
-    classifier: &Classifier,
+    initial_assigned: &HashMap<String, u32>,
     now: i64,
-) -> (Vec<SeizedAsnInfo>, HashMap<String, u32>) {
+) -> HashMap<String, u32> {
+    let mut assigned = initial_assigned.clone();
     if rows.is_empty() {
-        return (Vec::new(), HashMap::new());
+        return assigned;
     }
-    let start_ts = now.saturating_sub(365 * 86_400);
+
+    let agency_nets: Vec<(String, IpNet)> = rows
+        .iter()
+        .filter_map(|(p, _, _)| IpNet::from_str(p).ok().map(|net| (p.clone(), net)))
+        .collect();
+    if agency_nets.is_empty() {
+        return assigned;
+    }
+
+    // 2-year lookback catches blocks that sat unrouted for >12 months before seizure
+    let start_ts = now.saturating_sub(2 * 365 * 86_400);
     let starttime = chrono::DateTime::from_timestamp(start_ts, 0)
         .map(|dt| dt.format("%Y-%m-%dT00:00:00Z").to_string())
-        .unwrap_or_else(|| "2025-01-01T00:00:00Z".to_string());
+        .unwrap_or_else(|| "2024-01-01T00:00:00Z".to_string());
 
-    // Sample up to 8 evenly spaced prefixes to discover former origin ASN(s)
-    let sample_count = rows.len().min(8);
-    let step = (rows.len() / sample_count).max(1);
-    let mut discovered_asns: Vec<u32> = Vec::new();
-    for i in 0..sample_count {
-        let idx = (i * step).min(rows.len() - 1);
-        let pfx = &rows[idx].0;
-        let url = format!(
-            "https://stat.ripe.net/data/routing-history/data.json?resource={pfx}&starttime={starttime}"
-        );
-        if let Ok(resp) = client.get(&url).send().await
-            && resp.status().is_success()
-            && let Ok(doc) = resp.json::<Value>().await
-            && let Some(old_asn) = extract_latest_former_origin_from_ripestat(&doc, agency_asn)
-            && !discovered_asns.contains(&old_asn)
-        {
-            discovered_asns.push(old_asn);
-            if discovered_asns.len() >= 5 {
-                break;
-            }
-        }
-    }
-
-    if discovered_asns.is_empty() {
-        return (Vec::new(), HashMap::new());
-    }
-
-    // Intersect each discovered ASN's 1-year routing history against the agency's held prefixes
-    let agency_prefixes: HashMap<&str, u64> = rows
-        .iter()
-        .map(|(p, _, _)| {
-            let ips = match IpNet::from_str(p) {
-                Ok(IpNet::V4(v4)) => {
-                    let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
-                    if shift < 64 { 1u64 << shift } else { 0 }
-                }
-                _ => 0,
-            };
-            (p.as_str(), ips)
-        })
+    let mut queried_asns: HashSet<u32> = HashSet::new();
+    let mut pending_asns: Vec<u32> = assigned
+        .values()
+        .copied()
+        .filter(|&a| a != 0 && a != agency_asn)
         .collect();
+    pending_asns.sort_unstable();
+    pending_asns.dedup();
 
-    let mut assigned_prefixes: HashMap<String, u32> = HashMap::new();
-    let mut results: Vec<SeizedAsnInfo> = Vec::new();
+    let mut probed_prefixes: HashSet<String> = HashSet::new();
+    let max_total_probes = 24usize;
+    let max_total_asns = 15usize;
 
-    for old_asn in discovered_asns {
-        let url = format!(
-            "https://stat.ripe.net/data/routing-history/data.json?resource=AS{old_asn}&starttime={starttime}"
-        );
-        if let Ok(resp) = client.get(&url).send().await
-            && resp.status().is_success()
-            && let Ok(doc) = resp.json::<Value>().await
+    for _round in 0..4 {
+        // 1. Expand any newly discovered (or pre-seeded) victim ASNs against all unassigned prefixes
+        while let Some(old_asn) = pending_asns.pop() {
+            if queried_asns.len() >= max_total_asns || !queried_asns.insert(old_asn) {
+                continue;
+            }
+            let url = format!(
+                "https://stat.ripe.net/data/routing-history/data.json?resource=AS{old_asn}&starttime={starttime}"
+            );
+            if let Ok(resp) = client.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(doc) = resp.json::<Value>().await
+            {
+                let hist_prefixes = extract_asn_prefixes_from_ripestat(&doc);
+                match_agency_prefixes_to_asn(old_asn, &hist_prefixes, &agency_nets, &mut assigned);
+            }
+        }
+
+        let unassigned: Vec<(String, IpNet)> = agency_nets
+            .iter()
+            .filter(|(cidr, _)| !assigned.contains_key(cidr))
+            .cloned()
+            .collect();
+        if unassigned.is_empty()
+            || probed_prefixes.len() >= max_total_probes
+            || queried_asns.len() >= max_total_asns
         {
-            let hist_prefixes = extract_asn_prefixes_from_ripestat(&doc);
-            let mut matched_count = 0u32;
-            let mut matched_ips = 0u64;
-            for pfx in hist_prefixes {
-                if let Some(&ips) = agency_prefixes.get(pfx.as_str())
-                    && !assigned_prefixes.contains_key(&pfx)
-                {
-                    assigned_prefixes.insert(pfx, old_asn);
-                    matched_count = matched_count.saturating_add(1);
-                    matched_ips = matched_ips.saturating_add(ips);
+            break;
+        }
+
+        // 2. Sample unassigned prefixes spread across distinct coarse address blocks
+        let remaining_budget = max_total_probes - probed_prefixes.len();
+        let probes = pick_probe_prefixes(&unassigned, &probed_prefixes, remaining_budget.min(8));
+        if probes.is_empty() {
+            break;
+        }
+
+        let mut found_any_asn = false;
+        for pfx in probes {
+            probed_prefixes.insert(pfx.clone());
+            let url = format!(
+                "https://stat.ripe.net/data/routing-history/data.json?resource={pfx}&starttime={starttime}"
+            );
+            if let Ok(resp) = client.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(doc) = resp.json::<Value>().await
+                && let Some(old_asn) = extract_latest_former_origin_from_ripestat(&doc, agency_asn)
+            {
+                // Always attribute the probed prefix directly even if the ASN query later fails
+                assigned.entry(pfx).or_insert(old_asn);
+                if !queried_asns.contains(&old_asn) && !pending_asns.contains(&old_asn) {
+                    pending_asns.push(old_asn);
+                    found_any_asn = true;
                 }
             }
-            if matched_count > 0 {
-                results.push(SeizedAsnInfo {
-                    asn: old_asn,
-                    name: classifier.get_as_name(old_asn).unwrap_or_default(),
-                    prefix_count: matched_count,
-                    ipv4_ips: matched_ips,
-                    total_ipv4_ips: matched_ips,
-                    total_prefixes: matched_count,
-                    seized_pct: 100.0,
-                });
-            }
+        }
+
+        if !found_any_asn && pending_asns.is_empty() {
+            break;
         }
     }
 
-    results.sort_by(|a, b| {
-        b.prefix_count
-            .cmp(&a.prefix_count)
-            .then_with(|| b.ipv4_ips.cmp(&a.ipv4_ips))
-            .then_with(|| a.asn.cmp(&b.asn))
-    });
-    (results, assigned_prefixes)
+    assigned
 }
 
 async fn startup_scan_active_agency_asns(
@@ -1213,7 +1370,72 @@ async fn startup_scan_active_agency_asns(
             last_ts = now;
         }
 
-        let mut seized_asns: Vec<SeizedAsnInfo> = old_asns
+        // Seed prefix -> former_asn map from local observations + cached seizure record
+        let mut prefix_to_asn: HashMap<String, u32> = HashMap::new();
+        for p in &seized_prefixes {
+            if p.former_asn != 0 && p.former_asn != *asn {
+                prefix_to_asn.insert(p.cidr.clone(), p.former_asn);
+            }
+        }
+        if let Some(ref prev) = existing_for_asn {
+            for p in &prev.prefixes {
+                if p.former_asn != 0 && p.former_asn != *asn {
+                    prefix_to_asn.entry(p.cidr.clone()).or_insert(p.former_asn);
+                }
+            }
+        }
+
+        let has_unattributed = rows
+            .iter()
+            .any(|(cidr, _, _)| !prefix_to_asn.contains_key(cidr));
+        if has_unattributed {
+            let before = prefix_to_asn.len();
+            prefix_to_asn =
+                recover_former_asns_via_ripestat(client, *asn, &rows, &prefix_to_asn, now).await;
+            let gained = prefix_to_asn.len().saturating_sub(before);
+            if gained > 0 {
+                info!(
+                    "[Seizure] RIPEstat attributed {} additional prefix(es) ({}/{}) for AS{} ({})",
+                    gained,
+                    prefix_to_asn.len(),
+                    rows.len(),
+                    asn,
+                    name
+                );
+            }
+        }
+
+        for p in &mut seized_prefixes {
+            if p.former_asn == 0
+                && let Some(&old) = prefix_to_asn.get(p.cidr.as_str())
+            {
+                p.former_asn = old;
+            }
+        }
+
+        // Rebuild per-victim-ASN totals consistently from all attributed prefixes
+        let mut final_old_asns: HashMap<u32, (u32, u64)> = HashMap::new();
+        for (prefix, _, _) in &rows {
+            if let Some(&old) = prefix_to_asn.get(prefix.as_str())
+                && old != 0
+                && old != *asn
+            {
+                let ips = match IpNet::from_str(prefix) {
+                    Ok(IpNet::V4(v4)) => {
+                        let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
+                        if shift < 64 { 1u64 << shift } else { 0 }
+                    }
+                    _ => 0,
+                };
+                let entry = final_old_asns.entry(old).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(1);
+                entry.1 = entry.1.saturating_add(ips);
+            }
+        }
+        if final_old_asns.is_empty() {
+            final_old_asns = old_asns;
+        }
+        let mut seized_asns: Vec<SeizedAsnInfo> = final_old_asns
             .into_iter()
             .map(|(old_asn, (count, ips))| SeizedAsnInfo {
                 asn: old_asn,
@@ -1225,49 +1447,11 @@ async fn startup_scan_active_agency_asns(
                 seized_pct: 100.0,
             })
             .collect();
-        if seized_asns.is_empty() {
-            let prev_has_prefixes = existing_for_asn
-                .as_ref()
-                .map(|p| !p.prefixes.is_empty() && p.prefixes.iter().any(|x| x.former_asn != 0))
-                .unwrap_or(false);
-            if let Some(ref prev) = existing_for_asn
-                && !prev.seized_asns.is_empty()
-                && prev_has_prefixes
-            {
-                seized_asns = prev.seized_asns.clone();
-                let prev_map: HashMap<&str, u32> = prev
-                    .prefixes
-                    .iter()
-                    .filter(|p| p.former_asn != 0)
-                    .map(|p| (p.cidr.as_str(), p.former_asn))
-                    .collect();
-                for p in &mut seized_prefixes {
-                    if p.former_asn == 0
-                        && let Some(&old) = prev_map.get(p.cidr.as_str())
-                    {
-                        p.former_asn = old;
-                    }
-                }
-            } else {
-                let (recovered_asns, prefix_to_asn) =
-                    recover_former_asns_via_ripestat(client, *asn, &rows, classifier, now).await;
-                if !recovered_asns.is_empty() {
-                    info!(
-                        "[Seizure] RIPEstat recovered {} former ASN(s) for AS{} ({})",
-                        recovered_asns.len(),
-                        asn,
-                        name
-                    );
-                    seized_asns = recovered_asns;
-                    for p in &mut seized_prefixes {
-                        if p.former_asn == 0
-                            && let Some(&old) = prefix_to_asn.get(p.cidr.as_str())
-                        {
-                            p.former_asn = old;
-                        }
-                    }
-                }
-            }
+        if seized_asns.is_empty()
+            && let Some(ref prev) = existing_for_asn
+            && !prev.seized_asns.is_empty()
+        {
+            seized_asns = prev.seized_asns.clone();
         }
         seized_asns.sort_by(|a, b| {
             b.prefix_count
@@ -1732,6 +1916,82 @@ mod tests {
         assert_eq!(
             extract_asn_prefixes_from_ripestat(&asn_doc),
             vec!["185.242.85.0/24".to_string(), "91.194.160.0/24".to_string()]
+        );
+    }
+
+    #[test]
+    fn ripestat_ignores_bogus_mega_routes_and_matches_aggregated_overlaps() {
+        // Junk mega-routes like 2800::/6 (AS32098) must be ignored even with a newer endtime
+        let v6_doc = json!({
+            "data": {
+                "by_origin": [
+                    {
+                        "origin": "32098",
+                        "prefixes": [{ "prefix": "2800::/6", "timelines": [{ "starttime": "2026-01-01T00:00:00", "endtime": "2026-12-26T00:00:00" }] }]
+                    },
+                    {
+                        "origin": "209847",
+                        "prefixes": [{ "prefix": "2a14:3084::/32", "timelines": [{ "starttime": "2025-06-01T00:00:00", "endtime": "2026-10-15T00:00:00" }] }]
+                    },
+                    {
+                        "origin": "218916",
+                        "prefixes": [{ "prefix": "2a14:3084::/30", "timelines": [{ "starttime": "2026-12-20T00:00:00", "endtime": "2026-12-26T16:00:00" }] }]
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_latest_former_origin_from_ripestat(&v6_doc, 218916),
+            Some(209847)
+        );
+
+        let agency_nets: Vec<(String, IpNet)> = [
+            "2a14:3084::/30",
+            "149.154.186.0/24",
+            "193.203.203.0/24",
+            "198.51.100.0/24",
+        ]
+        .into_iter()
+        .map(|s| (s.to_string(), IpNet::from_str(s).unwrap()))
+        .collect();
+
+        let mut assigned = HashMap::new();
+        // Victim /32 aggregated into agency /30 + victim /22 split into agency /24
+        let matched = match_agency_prefixes_to_asn(
+            209847,
+            &[
+                "2a14:3084::/32".to_string(),
+                "149.154.184.0/22".to_string(),
+                "160.0.0.0/3".to_string(), // junk mega-route ignored
+            ],
+            &agency_nets,
+            &mut assigned,
+        );
+        assert_eq!(matched, 2);
+        assert_eq!(assigned.get("2a14:3084::/30"), Some(&209847));
+        assert_eq!(assigned.get("149.154.186.0/24"), Some(&209847));
+        assert!(!assigned.contains_key("193.203.203.0/24"));
+        assert!(!assigned.contains_key("198.51.100.0/24"));
+
+        // Coarse-block probing must spread probes across distinct /16s rather than taking adjacent /24s
+        let unassigned: Vec<(String, IpNet)> = [
+            "91.194.160.0/24",
+            "91.194.161.0/24",
+            "91.194.162.0/24",
+            "193.203.203.0/24",
+            "185.69.16.0/24",
+        ]
+        .into_iter()
+        .map(|s| (s.to_string(), IpNet::from_str(s).unwrap()))
+        .collect();
+        let probes = pick_probe_prefixes(&unassigned, &HashSet::new(), 3);
+        assert_eq!(
+            probes,
+            vec![
+                "91.194.160.0/24".to_string(),
+                "193.203.203.0/24".to_string(),
+                "185.69.16.0/24".to_string(),
+            ]
         );
     }
 }
