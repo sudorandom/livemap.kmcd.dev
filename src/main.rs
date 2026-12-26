@@ -2331,7 +2331,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     cisa::spawn_poller(app_state.cisa_cache.clone());
-    let seizure_tx = seizures::spawn_seizure_tracker(db.clone(), app_state.seizure_cache.clone());
+    let seizure_tx = seizures::spawn_seizure_tracker(
+        db.clone(),
+        classifier.clone(),
+        app_state.seizure_cache.clone(),
+    );
     classifier.set_seizure_sender(seizure_tx);
     let cf_token = args
         .cloudflare_api_token

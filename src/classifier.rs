@@ -993,11 +993,6 @@ impl Classifier {
             && !self.is_provider(ctx.origin_asn, historical_origin_asn)
             && let Some(tx) = self.seizure_tx.read().as_ref()
         {
-            let old_last_seen_ts = state
-                .known_origins
-                .get(&historical_origin_asn)
-                .map(|&(_, last_ts)| last_ts)
-                .unwrap_or(0);
             let _ = tx.try_send(crate::seizures::OriginTakeoverSample {
                 new_asn: ctx.origin_asn,
                 old_asn: historical_origin_asn,
@@ -1008,7 +1003,6 @@ impl Classifier {
                 new_as_name: self.get_as_name(ctx.origin_asn).unwrap_or_default(),
                 new_as_org: self.get_as_org(ctx.origin_asn).unwrap_or_default(),
                 old_as_name: self.get_as_name(historical_origin_asn).unwrap_or_default(),
-                old_last_seen_ts,
             });
         }
 

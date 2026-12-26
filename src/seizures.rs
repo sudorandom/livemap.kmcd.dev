@@ -8,6 +8,7 @@
 //! 3. One delayed RDAP retry (45 minutes later) for bulk takeovers where RDAP had not yet updated
 //!    when BGP announcements began.
 
+use crate::classifier::Classifier;
 use crate::db::Db;
 use chrono::Utc;
 use ipnet::IpNet;
@@ -16,6 +17,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -46,7 +48,6 @@ pub struct OriginTakeoverSample {
     pub new_as_name: String,
     pub new_as_org: String,
     pub old_as_name: String,
-    pub old_last_seen_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -296,9 +297,9 @@ pub fn match_law_enforcement_org(name: &str, org: &str) -> Option<String> {
     None
 }
 
-fn find_seizure_marker_in_text(text: &str) -> Option<&'static str> {
+fn find_explicit_seizure_marker_in_text(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
-    const MARKERS: &[(&str, &str)] = &[
+    const EXPLICIT: &[(&str, &str)] = &[
         ("fiod-seized", "FIOD-SEIZED"),
         ("seized", "SEIZED"),
         ("confiscated", "CONFISCATED"),
@@ -307,6 +308,21 @@ fn find_seizure_marker_in_text(text: &str) -> Option<&'static str> {
         ("court-order", "COURT-ORDER"),
         ("court order", "COURT ORDER"),
         ("forfeiture", "FORFEITURE"),
+    ];
+    for &(needle, tag) in EXPLICIT {
+        if lower.contains(needle) {
+            return Some(tag);
+        }
+    }
+    None
+}
+
+fn find_seizure_marker_in_text(text: &str) -> Option<&'static str> {
+    if let Some(tag) = find_explicit_seizure_marker_in_text(text) {
+        return Some(tag);
+    }
+    let lower = text.to_lowercase();
+    const AGENCY_MARKERS: &[(&str, &str)] = &[
         ("law-enforcement", "LAW-ENFORCEMENT"),
         ("law enforcement", "LAW ENFORCEMENT"),
         ("fiscale inlichtingen", "FIOD"),
@@ -317,7 +333,7 @@ fn find_seizure_marker_in_text(text: &str) -> Option<&'static str> {
         ("national crime agency", "NCA"),
         ("shadowserver", "SHADOWSERVER"),
     ];
-    for &(needle, tag) in MARKERS {
+    for &(needle, tag) in AGENCY_MARKERS {
         if lower.contains(needle) {
             return Some(tag);
         }
@@ -413,13 +429,28 @@ fn collect_rdap_strings(val: &Value, prefix: &str, out: &mut Vec<(String, String
 
 /// Inspects an RFC 9083 RDAP JSON document for law-enforcement seizure / sinkhole markers.
 pub fn extract_rdap_seizure_evidence(doc: &Value, subject: &str) -> Vec<String> {
+    extract_rdap_evidence_with(doc, subject, find_seizure_marker_in_text)
+}
+
+/// Strict RDAP extractor requiring explicit seizure/sinkhole keywords (`SEIZED`, `SINKHOLE`,
+/// `TAKEDOWN`, `CONFISCATED`, `COURT-ORDER`, `FORFEITURE`) — used during startup backfill so
+/// normal police/government office IP allocations are never flagged.
+pub fn extract_explicit_rdap_seizure_evidence(doc: &Value, subject: &str) -> Vec<String> {
+    extract_rdap_evidence_with(doc, subject, find_explicit_seizure_marker_in_text)
+}
+
+fn extract_rdap_evidence_with(
+    doc: &Value,
+    subject: &str,
+    matcher: fn(&str) -> Option<&'static str>,
+) -> Vec<String> {
     let mut fields = Vec::new();
     collect_rdap_strings(doc, "", &mut fields, 0);
 
     let mut evidence = Vec::new();
     let mut seen_snippets = BTreeSet::new();
     for (field, text) in fields {
-        if let Some(tag) = find_seizure_marker_in_text(&text) {
+        if let Some(tag) = matcher(&text) {
             let snippet = truncate_snippet(&text, 100);
             let dedup_key = format!("{tag}:{}", snippet.to_lowercase());
             if seen_snippets.insert(dedup_key) {
@@ -569,10 +600,235 @@ fn persist_and_cache(record: SeizureRecord, db: &Db, cache: &Arc<RwLock<Vec<Seiz
     }
 }
 
+async fn startup_scan_active_agency_asns(
+    client: &reqwest::Client,
+    db: &Arc<Db>,
+    classifier: &Arc<Classifier>,
+    seizure_cache: &Arc<RwLock<Vec<SeizureRecord>>>,
+) {
+    // Wait up to 2 minutes for bgpkit asinfo to finish loading so AS names/orgs are populated
+    for _ in 0..40 {
+        if classifier.bgpkit.read().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    if classifier.bgpkit.read().is_none() {
+        info!("[Seizure] Skipping startup backfill scan: bgpkit asinfo not loaded yet");
+        return;
+    }
+
+    let db_for_scan = db.clone();
+    let active_asns = tokio::task::spawn_blocking(move || {
+        db_for_scan.get_active_asns_with_min_prefixes(AGENCY_TAKEOVER_MIN_PREFIXES)
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut agency_candidates: Vec<(u32, String, String, String)> = Vec::new();
+    for (asn, _cnt) in active_asns {
+        let name = classifier.get_as_name(asn).unwrap_or_default();
+        let org = classifier.get_as_org(asn).unwrap_or_default();
+        if let Some(ev) = match_law_enforcement_org(&name, &org) {
+            agency_candidates.push((asn, name, org, ev));
+        }
+    }
+
+    let mut confirmed = 0usize;
+    let now = Utc::now().timestamp();
+
+    for (asn, name, org, agency_ev) in &agency_candidates {
+        let db_for_pfx = db.clone();
+        let asn_val = *asn;
+        let rows = tokio::task::spawn_blocking(move || db_for_pfx.get_prefixes_for_asn(asn_val))
+            .await
+            .unwrap_or_default();
+        if rows.len() < AGENCY_TAKEOVER_MIN_PREFIXES {
+            continue;
+        }
+
+        // Pick up to 3 sample IPv4 prefixes (falling back to IPv6) spaced across the list
+        // so one management block never hides dozens of seized blocks.
+        let v4_ips: Vec<String> = rows
+            .iter()
+            .filter_map(|(p, _, _)| {
+                let net = IpNet::from_str(p).ok()?;
+                match net {
+                    IpNet::V4(v4) => Some(v4.network().to_string()),
+                    IpNet::V6(_) => None,
+                }
+            })
+            .collect();
+        let mut sample_ips: Vec<String> = Vec::new();
+        if !v4_ips.is_empty() {
+            for idx in [0usize, v4_ips.len() / 2, v4_ips.len().saturating_sub(1)] {
+                let ip = &v4_ips[idx];
+                if !sample_ips.contains(ip) {
+                    sample_ips.push(ip.clone());
+                }
+            }
+        } else if let Some((p, _, _)) = rows.first()
+            && let Ok(net) = IpNet::from_str(p)
+        {
+            sample_ips.push(net.network().to_string());
+        }
+
+        let mut rdap_evidence: Vec<String> = Vec::new();
+        let mut rdap_urls: Vec<String> = Vec::new();
+        for ip in sample_ips {
+            let url = format!("https://rdap.org/ip/{ip}");
+            if let Ok(resp) = client
+                .get(&url)
+                .header(
+                    reqwest::header::ACCEPT,
+                    "application/rdap+json, application/json",
+                )
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(doc) = resp.json::<Value>().await
+            {
+                let hits = extract_explicit_rdap_seizure_evidence(&doc, &ip);
+                if !hits.is_empty() {
+                    rdap_urls.push(url);
+                    for h in hits {
+                        if !rdap_evidence.contains(&h) && rdap_evidence.len() < 8 {
+                            rdap_evidence.push(h);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        if rdap_evidence.is_empty() {
+            debug!(
+                "[Seizure] Startup scan skipped AS{asn} ({name}): no explicit RDAP seizure markers on sample prefixes"
+            );
+            continue;
+        }
+
+        // Build full SeizureRecord from prefix_state rows
+        let mut ipv4_ips: u64 = 0;
+        let mut ipv6_prefixes: u32 = 0;
+        let mut countries: BTreeSet<String> = BTreeSet::new();
+        let mut old_asns: HashMap<u32, u32> = HashMap::new();
+        let mut first_ts = i64::MAX;
+        let mut last_ts = 0i64;
+        let mut sample_prefixes: Vec<String> = Vec::new();
+
+        for (prefix, ts, state_json) in &rows {
+            if let Ok(net) = IpNet::from_str(prefix) {
+                match net {
+                    IpNet::V4(v4) => {
+                        let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
+                        if shift < 64 {
+                            ipv4_ips = ipv4_ips.saturating_add(1u64 << shift);
+                        }
+                    }
+                    IpNet::V6(_) => ipv6_prefixes = ipv6_prefixes.saturating_add(1),
+                }
+            }
+            if sample_prefixes.len() < 10 {
+                sample_prefixes.push(prefix.clone());
+            }
+            if *ts > 0 {
+                last_ts = last_ts.max(*ts);
+                first_ts = first_ts.min(*ts);
+            }
+            if let Ok(st) = serde_json::from_str::<Value>(state_json) {
+                if let Some(st_start) = st.get("start_time_ts").and_then(Value::as_i64)
+                    && st_start > 0
+                {
+                    first_ts = first_ts.min(st_start);
+                }
+                if let Some(cc) = st.get("country").and_then(Value::as_str)
+                    && !cc.is_empty()
+                {
+                    countries.insert(cc.to_string());
+                }
+                for key in ["historical_origin_asn", "victim_asn"] {
+                    if let Some(old) = st.get(key).and_then(Value::as_u64) {
+                        let old = old as u32;
+                        if old != 0 && old != *asn {
+                            *old_asns.entry(old).or_insert(0) += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if first_ts == i64::MAX {
+            first_ts = now;
+        }
+        if last_ts == 0 {
+            last_ts = now;
+        }
+
+        let mut seized_asns: Vec<SeizedAsnInfo> = old_asns
+            .into_iter()
+            .map(|(old_asn, count)| SeizedAsnInfo {
+                asn: old_asn,
+                name: classifier.get_as_name(old_asn).unwrap_or_default(),
+                prefix_count: count,
+            })
+            .collect();
+        seized_asns.sort_by(|a, b| {
+            b.prefix_count
+                .cmp(&a.prefix_count)
+                .then_with(|| a.asn.cmp(&b.asn))
+        });
+
+        let mut evidence = vec![agency_ev.clone()];
+        evidence.extend(rdap_evidence);
+
+        let day = chrono::DateTime::from_timestamp(first_ts, 0)
+            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let record = SeizureRecord {
+            id: format!("seizure:{asn}:{day}"),
+            agency_asn: *asn,
+            agency_name: name.clone(),
+            agency_org: org.clone(),
+            seized_asns,
+            prefix_count: rows.len() as u32,
+            ipv4_ips,
+            ipv6_prefixes,
+            countries: countries.into_iter().collect(),
+            sample_prefixes,
+            confidence: "rdap_confirmed".to_string(),
+            evidence,
+            rdap_urls,
+            first_seen_ts: first_ts,
+            last_seen_ts: last_ts,
+            rdap_checked_ts: now,
+        };
+
+        info!(
+            "[Seizure] Startup scan RDAP confirmed AS{} ({}) holding {} prefixes ({} IPv4 IPs, {} countries)",
+            record.agency_asn,
+            record.agency_name,
+            record.prefix_count,
+            record.ipv4_ips,
+            record.countries.len()
+        );
+        persist_and_cache(record, db, seizure_cache);
+        confirmed += 1;
+    }
+
+    info!(
+        "[Seizure] Startup backfill scan checked {} known-agency ASN(s), confirmed {} active seizure(s)",
+        agency_candidates.len(),
+        confirmed
+    );
+}
+
 /// Spawns the background law-enforcement seizure tracker & RDAP enricher.
-/// Returns a bounded sender that `Classifier` writes delayed origin takeovers to via `try_send`.
+/// Returns a bounded sender that `Classifier` writes origin takeovers to via `try_send`.
 pub fn spawn_seizure_tracker(
     db: Arc<Db>,
+    classifier: Arc<Classifier>,
     seizure_cache: Arc<RwLock<Vec<SeizureRecord>>>,
 ) -> mpsc::Sender<OriginTakeoverSample> {
     let (tx, mut rx) = mpsc::channel::<OriginTakeoverSample>(4096);
@@ -584,6 +840,18 @@ pub fn spawn_seizure_tracker(
             .user_agent("livemap.kmcd.dev/1.0 (BGP seizure research; +https://livemap.kmcd.dev)")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+
+        // Kick off one-shot backfill scan for already-active agency seizures in state.db
+        {
+            let scan_client = client.clone();
+            let scan_db = db.clone();
+            let scan_cls = classifier.clone();
+            let scan_cache = seizure_cache.clone();
+            tokio::spawn(async move {
+                startup_scan_active_agency_asns(&scan_client, &scan_db, &scan_cls, &scan_cache)
+                    .await;
+            });
+        }
 
         let mut candidates: HashMap<u32, TakeoverCandidate> = HashMap::new();
         let mut rdap_cache: HashMap<String, RdapCacheEntry> = HashMap::new();
@@ -615,8 +883,6 @@ pub fn spawn_seizure_tracker(
                     }
 
                     let agency_hit = match_law_enforcement_org(&cand.new_as_name, &cand.new_as_org);
-                    let is_stale_origin = sample.old_last_seen_ts == 0
-                        || (sample.timestamp - sample.old_last_seen_ts) > 21_600;
 
                     if let Some(ev) = agency_hit.clone()
                         && cur_prefix_count >= AGENCY_TAKEOVER_MIN_PREFIXES
@@ -646,10 +912,7 @@ pub fn spawn_seizure_tracker(
                         // Already confirmed seizure — keep updating prefix/IP counts as more blocks arrive
                         let rec = cand.to_record();
                         persist_and_cache(rec, &db, &seizure_cache);
-                    } else if is_stale_origin
-                        && cur_prefix_count >= BULK_TAKEOVER_MIN_PREFIXES
-                        && !cand.rdap_checked
-                    {
+                    } else if cur_prefix_count >= BULK_TAKEOVER_MIN_PREFIXES && !cand.rdap_checked {
                         let found = enrich_candidate_via_rdap(&client, &mut rdap_cache, cand, false).await;
                         if found {
                             let rec = cand.to_record();
@@ -663,6 +926,13 @@ pub fn spawn_seizure_tracker(
                             );
                             persist_and_cache(rec, &db, &seizure_cache);
                         } else if !cand.retry_scheduled {
+                            info!(
+                                "[Seizure] RDAP check for AS{} ({}, {} prefixes from {} ASN(s)): no seizure markers; retry scheduled in 45m",
+                                cand.new_asn,
+                                cand.new_as_name,
+                                cand.prefixes.len(),
+                                cand.old_asns.len()
+                            );
                             // Race-condition protection: BGP may start before RDAP updates propagate
                             cand.retry_scheduled = true;
                             let rtx = retry_tx.clone();
@@ -690,6 +960,13 @@ pub fn spawn_seizure_tracker(
                                 rec.ipv4_ips
                             );
                             persist_and_cache(rec, &db, &seizure_cache);
+                        } else {
+                            info!(
+                                "[Seizure] Delayed RDAP retry for AS{} ({}, {} prefixes): no seizure markers",
+                                cand.new_asn,
+                                cand.new_as_name,
+                                cand.prefixes.len()
+                            );
                         }
                     }
                 }
@@ -789,6 +1066,25 @@ mod tests {
     }
 
     #[test]
+    fn strict_rdap_backfill_requires_explicit_seizure_marker() {
+        let seized_net = json!({
+            "handle": "185.242.85.0 - 185.242.85.255",
+            "name": "NL-FIOD-SEIZED-NET"
+        });
+        assert!(!extract_explicit_rdap_seizure_evidence(&seized_net, "185.242.85.0").is_empty());
+
+        let normal_police_office = json!({
+            "handle": "198.51.100.0 - 198.51.100.255",
+            "name": "POLITIE-HQ-NET",
+            "remarks": [{ "description": ["Nationale Politie corporate office network"] }]
+        });
+        assert!(
+            extract_explicit_rdap_seizure_evidence(&normal_police_office, "198.51.100.0")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn candidate_aggregates_prefixes_ips_and_seized_asns() {
         let s1 = OriginTakeoverSample {
             new_asn: 218916,
@@ -800,7 +1096,6 @@ mod tests {
             new_as_name: "Fiscale Inlichtingen en Opsporingsdienst (FIOD)".to_string(),
             new_as_org: "FIOD".to_string(),
             old_as_name: "WorkTitans B.V.".to_string(),
-            old_last_seen_ts: 1_797_543_672,
         };
         let s2 = OriginTakeoverSample {
             prefix: "103.106.0.0/24".to_string(),

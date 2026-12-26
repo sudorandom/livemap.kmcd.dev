@@ -1394,6 +1394,49 @@ impl Db {
         results
     }
 
+    pub fn get_active_asns_with_min_prefixes(&self, min_prefixes: usize) -> Vec<(u32, u32)> {
+        let mut results = Vec::new();
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare(
+                "SELECT origin_asn, COUNT(*) FROM prefix_state
+                 WHERE origin_asn > 0
+                 GROUP BY origin_asn
+                 HAVING COUNT(*) >= ?1",
+            )
+            && let Ok(mut rows) = stmt.query(params![min_prefixes as i64])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                if let (Ok(asn), Ok(cnt)) = (row.get::<_, u32>(0), row.get::<_, u32>(1)) {
+                    results.push((asn, cnt));
+                }
+            }
+        }
+        results
+    }
+
+    pub fn get_prefixes_for_asn(&self, asn: u32) -> Vec<(String, i64, String)> {
+        let mut results = Vec::new();
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare(
+                "SELECT prefix, last_update_ts, state FROM prefix_state
+                 WHERE origin_asn = ?1
+                 ORDER BY last_update_ts DESC",
+            )
+            && let Ok(mut rows) = stmt.query(params![asn])
+        {
+            while let Ok(Some(row)) = rows.next() {
+                if let (Ok(prefix), Ok(ts), Ok(state)) = (
+                    row.get::<_, String>(0),
+                    row.get::<_, i64>(1),
+                    row.get::<_, String>(2),
+                ) {
+                    results.push((prefix, ts, state));
+                }
+            }
+        }
+        results
+    }
+
     pub fn get_stale_prefixes(&self, stale_threshold: i64) -> Vec<(String, String)> {
         let mut results = Vec::new();
         if let Ok(conn) = self.pool.get()
