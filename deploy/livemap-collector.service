@@ -10,6 +10,7 @@ ExecStart=%h/.local/bin/bgp-collector --listen 0.0.0.0:50051 --mmdb %h/livemap/a
 Restart=always
 RestartSec=3
 Environment=RUST_LOG=info
+EnvironmentFile=-%h/livemap/.env
 
 [Install]
 WantedBy=default.target
