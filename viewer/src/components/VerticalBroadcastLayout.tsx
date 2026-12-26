@@ -39,6 +39,7 @@ const LENS_LABEL: Partial<Record<MapLens, string>> = {
   rpki: 'RPKI Map',
   ipv6: 'IPv6 Map',
   volatility: 'Volatility Map',
+  seizures: 'Seizures Map',
   backbone: 'Subsea Backbone',
 };
 

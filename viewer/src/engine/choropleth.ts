@@ -1,7 +1,11 @@
 import { COUNTRY_TO_ID } from './countryIds';
-import type { CountryNetworkStatItem, VolatileCountryItem } from '../grpc/liveMapClient';
+import type {
+  CountryNetworkStatItem,
+  SeizureItem,
+  VolatileCountryItem,
+} from '../grpc/liveMapClient';
 
-export type MapLens = 'live' | 'rpki' | 'ipv6' | 'volatility' | 'backbone';
+export type MapLens = 'live' | 'rpki' | 'ipv6' | 'volatility' | 'seizures' | 'backbone';
 
 interface ColorStop {
   t: number;
@@ -63,6 +67,39 @@ const VOLATILITY_STOPS: ColorStop[] = [
   { t: 1, r: 255, g: 36, b: 48, a: 250 },
 ];
 
+// Law enforcement seizure footprint: soft bronze (1-2 blocks) -> amber -> bright gold
+const SEIZURE_STOPS: ColorStop[] = [
+  { t: 0.0, r: 102, g: 76, b: 36, a: 215 },
+  { t: 0.28, r: 172, g: 122, b: 38, a: 226 },
+  { t: 0.64, r: 238, g: 178, b: 56, a: 238 },
+  { t: 1.0, r: 255, g: 224, b: 122, a: 248 },
+];
+
+export function seizureCountryTotals(
+  seizures: SeizureItem[],
+): { code: string; blocks: number }[] {
+  const counts = new Map<string, number>();
+  for (const s of seizures) {
+    const seenFromLocations = new Set<string>();
+    if (Array.isArray(s.locations) && s.locations.length > 0) {
+      for (const loc of s.locations) {
+        const cc = (loc.country || '').trim().toUpperCase();
+        if (!cc) continue;
+        seenFromLocations.add(cc);
+        counts.set(cc, (counts.get(cc) ?? 0) + Math.max(1, loc.prefixCount || 1));
+      }
+    }
+    for (const ccRaw of s.countries ?? []) {
+      const cc = ccRaw.trim().toUpperCase();
+      if (!cc || seenFromLocations.has(cc)) continue;
+      counts.set(cc, (counts.get(cc) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([code, blocks]) => ({ code, blocks }))
+    .sort((a, b) => b.blocks - a.blocks || a.code.localeCompare(b.code));
+}
+
 export function volatilityTone(percentage: number) {
   return percentage < 1 ? 'emerald' : percentage < 4 ? 'amber' : 'crimson';
 }
@@ -95,10 +132,35 @@ export function buildChoroplethPalette(
   lens: MapLens,
   countryNetworkStats: CountryNetworkStatItem[],
   volatileCountries: VolatileCountryItem[],
+  seizures: SeizureItem[] = [],
 ): Uint8Array | null {
   if (lens === 'live' || lens === 'backbone') return null;
 
   const lut = new Uint8Array(256 * 4);
+
+  if (lens === 'seizures') {
+    const totals = seizureCountryTotals(seizures);
+    if (totals.length === 0) return null;
+    fillBaseLand(lut, 24, 34, 48, 178);
+    const maxBlocks = Math.max(1, totals[0].blocks);
+    let populated = 0;
+    for (const { code, blocks } of totals) {
+      const id = COUNTRY_TO_ID[code];
+      if (!id) continue;
+      const norm =
+        maxBlocks <= 1
+          ? 0.8
+          : Math.pow(Math.min(1, blocks / maxBlocks), 0.45);
+      const [r, g, b, a] = sampleRamp(SEIZURE_STOPS, norm);
+      const o = id * 4;
+      lut[o] = r;
+      lut[o + 1] = g;
+      lut[o + 2] = b;
+      lut[o + 3] = a;
+      populated++;
+    }
+    return populated > 0 ? lut : null;
+  }
 
   if (lens === 'rpki') {
     fillBaseLand(lut, 30, 42, 58, 175);
@@ -182,9 +244,26 @@ export function buildMicrostateLensDots(
   codes: ReadonlySet<string>,
   countryNetworkStats: CountryNetworkStatItem[],
   volatileCountries: VolatileCountryItem[],
+  seizures: SeizureItem[] = [],
 ): LensDotSample[] {
   if (lens === 'live' || lens === 'backbone') return [];
   const out: LensDotSample[] = [];
+
+  if (lens === 'seizures') {
+    const totals = seizureCountryTotals(seizures);
+    if (totals.length === 0) return [];
+    const maxBlocks = Math.max(1, totals[0].blocks);
+    for (const { code, blocks } of totals) {
+      if (!codes.has(code)) continue;
+      const norm =
+        maxBlocks <= 1
+          ? 0.8
+          : Math.pow(Math.min(1, blocks / maxBlocks), 0.45);
+      const [r, g, b] = sampleRamp(SEIZURE_STOPS, norm);
+      out.push({ code, rgb: `rgb(${r}, ${g}, ${b})`, r, g, b, elevated: blocks >= 3 });
+    }
+    return out;
+  }
 
   if (lens === 'rpki') {
     for (const c of countryNetworkStats) {
@@ -246,6 +325,13 @@ export const LENS_LEGEND: Record<
     lowLabel: 'Calm',
     highLabel: '6%+',
     gradient: `linear-gradient(90deg, ${VOLATILITY_STOPS.map(({ t, r, g, b }) =>
+      `rgb(${r}, ${g}, ${b}) ${t * 100}%`).join(', ')})`,
+  },
+  seizures: {
+    label: 'Former Hosting Footprint',
+    lowLabel: '1 block',
+    highLabel: 'Highest',
+    gradient: `linear-gradient(90deg, ${SEIZURE_STOPS.map(({ t, r, g, b }) =>
       `rgb(${r}, ${g}, ${b}) ${t * 100}%`).join(', ')})`,
   },
   backbone: {

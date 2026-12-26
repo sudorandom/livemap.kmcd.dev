@@ -91,6 +91,7 @@ function readConfigFromUrl(): ViewerConfig {
     lensRaw === 'rpki' ||
     lensRaw === 'ipv6' ||
     lensRaw === 'volatility' ||
+    lensRaw === 'seizures' ||
     lensRaw === 'backbone'
       ? lensRaw
       : 'auto';
@@ -563,6 +564,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           'rpki',
           'ipv6',
           'volatility',
+          'seizures',
           'backbone',
           'live',
         ];
@@ -599,9 +601,10 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     if (activeSlide === 'rpki') return 'rpki';
     if (activeSlide === 'ipv6') return 'ipv6';
     if (activeSlide === 'countries') return 'volatility';
+    if (activeSlide === 'seizures' && telemetry.seizures.length > 0) return 'seizures';
     if (activeSlide === 'backbone') return 'backbone';
     return 'live';
-  }, [lensOverride, activeSlide]);
+  }, [lensOverride, activeSlide, telemetry.seizures.length]);
 
   const activeChoroplethLut = useMemo(
     () =>
@@ -609,13 +612,18 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         desiredMapLens,
         telemetry.countryNetworkStats,
         telemetry.volatileCountries,
+        telemetry.seizures,
       ),
-    [desiredMapLens, telemetry.countryNetworkStats, telemetry.volatileCountries],
+    [
+      desiredMapLens,
+      telemetry.countryNetworkStats,
+      telemetry.volatileCountries,
+      telemetry.seizures,
+    ],
   );
 
   const showMitigationMap = !minimalUi && activeSlide === 'ddos';
   const showFlappingMap = !minimalUi && activeSlide === 'flappiest' && telemetry.flappingCountries.length > 0;
-  const showSeizuresMap = !minimalUi && activeSlide === 'seizures' && telemetry.seizures.length > 0;
   const isBackboneLens = desiredMapLens === 'backbone';
   const effectiveMapLens: MapLens = isBackboneLens
     ? 'backbone'
@@ -632,7 +640,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     renderer.setBackboneMode(isBackboneLens, immediate);
   }, [activeChoroplethLut, isBackboneLens, contextEpoch, initialConfig.pinnedFromUrl]);
 
-  const showAlerts = !hideUi && effectiveMapLens === 'live' && !showMitigationMap && !showFlappingMap && !showSeizuresMap;
+  const showAlerts = !hideUi && effectiveMapLens === 'live' && !showMitigationMap && !showFlappingMap;
   useEffect(() => {
     rendererRef.current?.setAlertCountries(
       showAlerts ? activeAlertCountries(telemetry.cloudflareOutages, telemetry.anomalies) : [],
@@ -678,14 +686,6 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
               aspect={aspect}
             />
           </OverlayLayer>
-          <OverlayLayer active={effectiveMapLens === 'live' && showSeizuresMap}>
-            <SeizureMarkers
-              seizures={telemetry.seizures}
-              camera={GLOBAL_CAMERA}
-              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
-              aspect={aspect}
-            />
-          </OverlayLayer>
           <OverlayLayer active={showAlerts}>
             <CloudflareOutageOverlay
               outages={telemetry.cloudflareOutages}
@@ -711,13 +711,24 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
             active={
               effectiveMapLens === 'ipv6' ||
               effectiveMapLens === 'rpki' ||
-              effectiveMapLens === 'volatility'
+              effectiveMapLens === 'volatility' ||
+              effectiveMapLens === 'seizures'
             }
           >
             <MicrostateDotsOverlay
               lens={effectiveMapLens}
               countryStats={telemetry.countryNetworkStats}
               volatileCountries={telemetry.volatileCountries}
+              seizures={telemetry.seizures}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
+          <OverlayLayer active={effectiveMapLens === 'seizures'}>
+            <SeizureMarkers
+              visible
+              seizures={telemetry.seizures}
               camera={GLOBAL_CAMERA}
               mapScale={rendererRef.current?.getMapScale() ?? 0.80}
               aspect={aspect}

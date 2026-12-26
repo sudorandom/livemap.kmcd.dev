@@ -96,7 +96,7 @@ const SLIDE_META: Record<
     title: 'Law Enforcement Seizures',
     dot: '#f6c453',
     explainer:
-      'IP blocks seized via court orders and rerouted to agency sinkholes. Pins mark former hosting locations.',
+      'IP blocks seized via court orders and rerouted to agency sinkholes. Shading marks former hosting countries.',
   },
   vulnerabilities: {
     title: 'Exploited CVEs',

@@ -85,6 +85,7 @@ function parseCommand(cmd: ViewerCommand): Omit<CoordinatorRemoteState, 'connect
     rawLens === 'rpki' ||
     rawLens === 'ipv6' ||
     rawLens === 'volatility' ||
+    rawLens === 'seizures' ||
     rawLens === 'backbone' ||
     rawLens === 'auto'
       ? rawLens

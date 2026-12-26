@@ -5,13 +5,18 @@ import {
   MICROSTATE_CODES,
   geoToViewportPercent,
 } from '../engine/countryCentroids';
-import type { CountryNetworkStatItem, VolatileCountryItem } from '../grpc/liveMapClient';
+import type {
+  CountryNetworkStatItem,
+  SeizureItem,
+  VolatileCountryItem,
+} from '../grpc/liveMapClient';
 import type { CameraState } from '../renderer/mollweide';
 
 interface MicrostateDotsOverlayProps {
   lens: MapLens;
   countryStats: CountryNetworkStatItem[];
   volatileCountries: VolatileCountryItem[];
+  seizures?: SeizureItem[];
   camera: CameraState;
   mapScale: number;
   aspect: number;
@@ -25,13 +30,14 @@ export function MicrostateDotsOverlay({
   lens,
   countryStats,
   volatileCountries,
+  seizures = [],
   camera,
   mapScale,
   aspect,
 }: MicrostateDotsOverlayProps) {
   const dots = useMemo(
-    () => buildMicrostateLensDots(lens, MICROSTATE_CODES, countryStats, volatileCountries),
-    [lens, countryStats, volatileCountries],
+    () => buildMicrostateLensDots(lens, MICROSTATE_CODES, countryStats, volatileCountries, seizures),
+    [lens, countryStats, volatileCountries, seizures],
   );
 
   if (dots.length === 0) return null;

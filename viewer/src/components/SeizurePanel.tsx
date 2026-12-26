@@ -16,6 +16,13 @@ interface AffectedNetworkRow {
   sortWeight: number;
 }
 
+interface SeizingAgencyRow {
+  asn: number;
+  name: string;
+  country: string;
+  blocks: number;
+}
+
 function shortAgencyLabel(s: SeizureItem): string {
   const org = (s.agencyOrg || '').trim();
   if (org && org.length <= 18) return org;
@@ -55,7 +62,7 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
             agencyAsn: s.agencyAsn,
             seizedPct: pct,
             fallbackBlocks: victim.prefixCount,
-            sortWeight: victim.ipv4Ips ?? victim.prefixCount * 256,
+            sortWeight: victim.prefixCount,
           });
         }
       } else {
@@ -67,36 +74,30 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
           agencyAsn: s.agencyAsn,
           seizedPct: null,
           fallbackBlocks: s.prefixCount,
-          sortWeight: s.ipv4Ips || s.prefixCount * 256,
+          sortWeight: s.prefixCount,
         });
       }
     }
     return rows.sort((a, b) => b.sortWeight - a.sortWeight).slice(0, 3);
   }, [seizures]);
 
-  const topCountries = useMemo(() => {
-    const counts = new Map<string, { code: string; prefixes: number }>();
+  const agencies = useMemo<SeizingAgencyRow[]>(() => {
+    const byAsn = new Map<number, SeizingAgencyRow>();
     for (const s of seizures) {
-      if (Array.isArray(s.locations) && s.locations.length > 0) {
-        for (const loc of s.locations) {
-          const cc = (loc.country || '').trim().toUpperCase();
-          if (!cc) continue;
-          const entry = counts.get(cc) ?? { code: cc, prefixes: 0 };
-          entry.prefixes += loc.prefixCount || 1;
-          counts.set(cc, entry);
-        }
+      const existing = byAsn.get(s.agencyAsn);
+      if (existing) {
+        existing.blocks += s.prefixCount;
       } else {
-        for (const ccRaw of s.countries ?? []) {
-          const cc = ccRaw.trim().toUpperCase();
-          if (!cc) continue;
-          const entry = counts.get(cc) ?? { code: cc, prefixes: 0 };
-          entry.prefixes += 1;
-          counts.set(cc, entry);
-        }
+        byAsn.set(s.agencyAsn, {
+          asn: s.agencyAsn,
+          name: shortAgencyLabel(s),
+          country: s.agencyCountry ? countryNameFromCode(s.agencyCountry) : '',
+          blocks: s.prefixCount,
+        });
       }
     }
-    return [...counts.values()]
-      .sort((a, b) => b.prefixes - a.prefixes || a.code.localeCompare(b.code))
+    return [...byAsn.values()]
+      .sort((a, b) => b.blocks - a.blocks || a.asn - b.asn)
       .slice(0, 4);
   }, [seizures]);
 
@@ -108,11 +109,11 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
     );
   }
 
-  const maxCountryPrefixes = Math.max(1, ...topCountries.map((c) => c.prefixes));
+  const maxAgencyBlocks = Math.max(1, ...agencies.map((a) => a.blocks));
 
   return (
     <div className="grid grid-cols-[1.55fr_1fr] gap-x-[1.15rem] items-center h-full">
-      {/* Middle Section: Seized ASN + Share of IP Space Seized */}
+      {/* Middle Section: Affected Network + % of Blocks Seized */}
       <table
         className="w-full table-fixed text-right leading-none"
         aria-label="Networks with IP blocks seized by law enforcement"
@@ -185,19 +186,19 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
         </tbody>
       </table>
 
-      {/* Right Column: Former Hosting Countries */}
+      {/* Right Column: Seizing Agencies + Total Seized Blocks */}
       <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
         <div className="flex items-baseline justify-between font-mono-num text-deck-label uppercase tracking-[0.04em] text-[#a5bdd6] shrink-0">
-          <span>Former Hosting Countries</span>
+          <span>Seizing Agencies</span>
           <span className="text-[#ffe18c] font-semibold">Blocks</span>
         </div>
-        <div className="flex-1 flex flex-col justify-around gap-[0.22rem] min-h-0 mt-[0.2rem]">
-          {topCountries.map((c) => {
-            const pct = Math.max(10, Math.min(100, (c.prefixes / maxCountryPrefixes) * 100));
+        <div className="flex-1 flex flex-col justify-center gap-[0.36rem] min-h-0 mt-[0.2rem]">
+          {agencies.map((agency) => {
+            const pct = Math.max(12, Math.min(100, (agency.blocks / maxAgencyBlocks) * 100));
             return (
               <div
-                key={c.code}
-                className="relative flex items-center justify-between gap-[0.5rem] px-[0.3rem] py-[0.12rem] rounded-[0.18rem] overflow-hidden"
+                key={agency.asn}
+                className="relative flex items-center justify-between gap-[0.55rem] px-[0.38rem] py-[0.28rem] rounded-[0.2rem] overflow-hidden"
               >
                 <span
                   aria-hidden="true"
@@ -207,11 +208,23 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
                     background: 'linear-gradient(90deg, rgba(246,196,83,0.24) 0%, rgba(246,196,83,0.04) 100%)',
                   }}
                 />
-                <span className="relative z-10 font-semibold text-deck-detail text-[#f4f8fd] truncate">
-                  {countryNameFromCode(c.code)}
-                </span>
-                <span className="relative z-10 font-mono-num text-deck-value font-bold text-[#ffe18c] shrink-0">
-                  {c.prefixes.toLocaleString('en-US')}
+                <div className="relative z-10 min-w-0">
+                  <div className="flex items-baseline gap-[0.38rem] min-w-0">
+                    <span className="font-bold text-deck-detail text-[#f4f8fd] truncate">
+                      {agency.name}
+                    </span>
+                    <span className="font-mono-num text-deck-label text-[#9eb6cf] shrink-0">
+                      AS{agency.asn}
+                    </span>
+                  </div>
+                  {agency.country && (
+                    <div className="text-[0.76rem] text-[#a5bdd6] leading-tight truncate">
+                      {agency.country}
+                    </div>
+                  )}
+                </div>
+                <span className="relative z-10 font-mono-num text-deck-emphasis font-bold text-[#ffe18c] shrink-0">
+                  {agency.blocks.toLocaleString('en-US')}
                 </span>
               </div>
             );
