@@ -305,8 +305,6 @@ fn find_explicit_seizure_marker_in_text(text: &str) -> Option<&'static str> {
         ("confiscated", "CONFISCATED"),
         ("takedown", "TAKEDOWN"),
         ("sinkhole", "SINKHOLE"),
-        ("court-order", "COURT-ORDER"),
-        ("court order", "COURT ORDER"),
         ("forfeiture", "FORFEITURE"),
     ];
     for &(needle, tag) in EXPLICIT {
@@ -317,14 +315,12 @@ fn find_explicit_seizure_marker_in_text(text: &str) -> Option<&'static str> {
     None
 }
 
-fn find_seizure_marker_in_text(text: &str) -> Option<&'static str> {
+fn find_agency_marker_in_identifier(text: &str) -> Option<&'static str> {
     if let Some(tag) = find_explicit_seizure_marker_in_text(text) {
         return Some(tag);
     }
     let lower = text.to_lowercase();
     const AGENCY_MARKERS: &[(&str, &str)] = &[
-        ("law-enforcement", "LAW-ENFORCEMENT"),
-        ("law enforcement", "LAW ENFORCEMENT"),
         ("fiscale inlichtingen", "FIOD"),
         ("europol", "EUROPOL"),
         ("bundeskriminalamt", "BKA"),
@@ -428,29 +424,43 @@ fn collect_rdap_strings(val: &Value, prefix: &str, out: &mut Vec<(String, String
 }
 
 /// Inspects an RFC 9083 RDAP JSON document for law-enforcement seizure / sinkhole markers.
+/// Free-text `remarks`/`notices` only match explicit seizure words (`SEIZED`, `SINKHOLE`,
+/// `TAKEDOWN`, `CONFISCATED`, `FORFEITURE`) so ISP abuse/subpoena footers ("for law enforcement
+/// requests..." / "for subpoena or court order...") never false-match. Structured identifiers
+/// (`handle`, `name`, `vcard.fn`, `vcard.org`) also match known law-enforcement agency names.
 pub fn extract_rdap_seizure_evidence(doc: &Value, subject: &str) -> Vec<String> {
-    extract_rdap_evidence_with(doc, subject, find_seizure_marker_in_text)
+    extract_rdap_evidence_with(doc, subject, false)
 }
 
 /// Strict RDAP extractor requiring explicit seizure/sinkhole keywords (`SEIZED`, `SINKHOLE`,
-/// `TAKEDOWN`, `CONFISCATED`, `COURT-ORDER`, `FORFEITURE`) — used during startup backfill so
-/// normal police/government office IP allocations are never flagged.
+/// `TAKEDOWN`, `CONFISCATED`, `FORFEITURE`) — used during startup backfill so normal
+/// police/government office IP allocations are never flagged.
 pub fn extract_explicit_rdap_seizure_evidence(doc: &Value, subject: &str) -> Vec<String> {
-    extract_rdap_evidence_with(doc, subject, find_explicit_seizure_marker_in_text)
+    extract_rdap_evidence_with(doc, subject, true)
 }
 
-fn extract_rdap_evidence_with(
-    doc: &Value,
-    subject: &str,
-    matcher: fn(&str) -> Option<&'static str>,
-) -> Vec<String> {
+fn is_identifier_field(field: &str) -> bool {
+    field == "handle"
+        || field == "name"
+        || field.ends_with(".handle")
+        || field.ends_with(".name")
+        || field.ends_with(".vcard.fn")
+        || field.ends_with(".vcard.org")
+}
+
+fn extract_rdap_evidence_with(doc: &Value, subject: &str, explicit_only: bool) -> Vec<String> {
     let mut fields = Vec::new();
     collect_rdap_strings(doc, "", &mut fields, 0);
 
     let mut evidence = Vec::new();
     let mut seen_snippets = BTreeSet::new();
     for (field, text) in fields {
-        if let Some(tag) = matcher(&text) {
+        let hit = if !explicit_only && is_identifier_field(&field) {
+            find_agency_marker_in_identifier(&text)
+        } else {
+            find_explicit_seizure_marker_in_text(&text)
+        };
+        if let Some(tag) = hit {
             let snippet = truncate_snippet(&text, 100);
             let dedup_key = format!("{tag}:{}", snippet.to_lowercase());
             if seen_snippets.insert(dedup_key) {
@@ -1063,6 +1073,26 @@ mod tests {
         });
 
         assert!(extract_rdap_seizure_evidence(&doc, "AS46637").is_empty());
+
+        // Real-world ISP abuse/subpoena footers (Microsoft AS8075, Level 3 AS203) must NOT match
+        let isp_legal_footer = json!({
+            "handle": "AS8075",
+            "name": "MICROSOFT-CORP-MSN-AS-BLOCK",
+            "entities": [
+                {
+                    "handle": "MSFT",
+                    "remarks": [
+                        {
+                            "description": [
+                                "For legal and law enforcement-related requests, please contact msndcc@microsoft.com",
+                                "For subpoena or court order please fax 844.254.5800 or refer to our Trust & Safety page"
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+        assert!(extract_rdap_seizure_evidence(&isp_legal_footer, "AS8075").is_empty());
     }
 
     #[test]
