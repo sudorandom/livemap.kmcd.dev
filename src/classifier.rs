@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const OUTAGE_HOLDOFF_SECS: i64 = 45;
+pub const OUTAGE_HOLDOFF_SECS: i64 = 90;
 pub const OUTAGE_RECENT_WITHDRAWAL_WINDOW_SECS: i64 = 300;
-pub const OUTAGE_MIN_WITHDRAWN_HOSTS: usize = 5;
-pub const OUTAGE_MIN_WITHDRAWN_PEERS: usize = 10;
+pub const OUTAGE_MIN_WITHDRAWN_HOSTS: usize = 12;
+pub const OUTAGE_MIN_WITHDRAWN_PEERS: usize = 25;
 pub const OUTAGE_MIN_WITHDRAWN_RATIO: f64 = 0.85;
 pub const OUTAGE_TTL_SECS: i64 = 900;
 
@@ -558,6 +558,7 @@ pub struct Classifier {
     pub bgpkit_version: AtomicU64,
     pub bgpkit_cache: BgpkitCache,
     pub provider_db: dashmap::DashMap<(u32, u32), ()>,
+    pub active_supernets: dashmap::DashMap<IpNet, (u32, i64)>,
     pub country_total_prefixes: dashmap::DashMap<String, parking_lot::RwLock<HashMap<String, i64>>>,
     pub country_anomalous_prefixes:
         dashmap::DashMap<String, parking_lot::RwLock<HashMap<String, i64>>>,
@@ -684,6 +685,7 @@ impl Classifier {
             bgpkit_version: AtomicU64::new(1),
             bgpkit_cache: BgpkitCache::default(),
             provider_db: dashmap::DashMap::new(),
+            active_supernets: dashmap::DashMap::new(),
             country_total_prefixes: dashmap::DashMap::new(),
             country_anomalous_prefixes: dashmap::DashMap::new(),
             upstream_transits: dashmap::DashMap::new(),
@@ -884,6 +886,15 @@ impl Classifier {
             let res = self.update_announcement_stats(state, minute_ts, ctx, session_key);
             if ctx.origin_asn != 0 {
                 state.last_origin_asn = ctx.origin_asn;
+                if let Some(net) = ctx.prefix_net.or_else(|| IpNet::from_str(&prefix).ok()) {
+                    let is_supernet = match net {
+                        IpNet::V4(v4) => (8..=22).contains(&v4.prefix_len()),
+                        IpNet::V6(v6) => (20..=44).contains(&v6.prefix_len()),
+                    };
+                    if is_supernet {
+                        self.active_supernets.insert(net, (ctx.origin_asn, ctx.now));
+                    }
+                }
             }
             res
         };
@@ -1604,9 +1615,12 @@ impl Classifier {
                 ctx.prefix_net.or_else(|| IpNet::from_str(prefix).ok()),
                 resolved_asn,
             )
-            && !self.has_covering_same_asn_supernet(prefix, ctx.prefix_net, resolved_asn)
+            && !self.has_covering_same_asn_supernet(prefix, ctx.prefix_net, resolved_asn, ctx.now)
         {
             if ctx.now - cand_ts >= OUTAGE_HOLDOFF_SECS {
+                if let Some(net) = ctx.prefix_net.or_else(|| IpNet::from_str(prefix).ok()) {
+                    self.active_supernets.remove(&net);
+                }
                 if best
                     .as_ref()
                     .is_none_or(|b| b.classification_type.priority() < 90)
@@ -2733,19 +2747,65 @@ impl Classifier {
         prefix: &str,
         net_opt: Option<IpNet>,
         asn: u32,
+        now: i64,
     ) -> bool {
-        let Some(ref trie) = self.seen_db else {
-            return false;
-        };
         let Some(net) = net_opt.or_else(|| IpNet::from_str(prefix).ok()) else {
             return false;
         };
-        let lookup = match net {
-            IpNet::V4(v4) if v4.prefix_len() > 12 => {
-                trie.lookup_lpm_v4_bounded(v4.network(), v4.prefix_len() - 1, 12)
+
+        // 1. Check live announced supernets (lock-free DashMap) and healthy prefix_state rows in SQLite
+        let (min_plen, max_plen) = match net {
+            IpNet::V4(v4) if v4.prefix_len() > 8 => (8u8, v4.prefix_len() - 1),
+            IpNet::V6(v6) if v6.prefix_len() > 20 => (20u8, v6.prefix_len() - 1),
+            _ => return false,
+        };
+        let active_cutoff = now - 86_400;
+        let outage_code = ClassificationType::Outage as i32;
+
+        for plen in (min_plen..=max_plen).rev() {
+            let sup = match net {
+                IpNet::V4(v4) => {
+                    let Ok(s) = ipnet::Ipv4Net::new(v4.network(), plen) else {
+                        continue;
+                    };
+                    IpNet::V4(s.trunc())
+                }
+                IpNet::V6(v6) => {
+                    let Ok(s) = ipnet::Ipv6Net::new(v6.network(), plen) else {
+                        continue;
+                    };
+                    IpNet::V6(s.trunc())
+                }
+            };
+            if let Some(entry) = self.active_supernets.get(&sup) {
+                let (super_asn, seen_ts) = *entry;
+                if seen_ts >= active_cutoff
+                    && super_asn != 0
+                    && (super_asn == asn || self.is_likely_sibling(super_asn, asn))
+                {
+                    return true;
+                }
             }
-            IpNet::V6(v6) if v6.prefix_len() > 29 => {
-                trie.lookup_lpm_v6_bounded(v6.network(), v6.prefix_len() - 1, 29)
+            if let Some(ref db) = self.state_db
+                && let Some((super_asn, c_type)) = db.get_prefix_origin_and_type(&sup.to_string())
+                && c_type != outage_code
+                && super_asn != 0
+                && (super_asn == asn || self.is_likely_sibling(super_asn, asn))
+            {
+                return true;
+            }
+        }
+
+        // 2. Fallback to historical RIB trie (now covering down to IPv4 /8 and IPv6 /20)
+        let Some(ref trie) = self.seen_db else {
+            return false;
+        };
+        let lookup = match net {
+            IpNet::V4(v4) if v4.prefix_len() > 8 => {
+                trie.lookup_lpm_v4_bounded(v4.network(), v4.prefix_len() - 1, 8)
+            }
+            IpNet::V6(v6) if v6.prefix_len() > 20 => {
+                trie.lookup_lpm_v6_bounded(v6.network(), v6.prefix_len() - 1, 20)
             }
             _ => return false,
         };
@@ -2791,10 +2851,14 @@ impl Classifier {
 
         let prefix_net = IpNet::from_str(prefix).ok();
         if is_beacon_or_research(prefix_net, resolved_asn)
-            || self.has_covering_same_asn_supernet(prefix, prefix_net, resolved_asn)
+            || self.has_covering_same_asn_supernet(prefix, prefix_net, resolved_asn, now)
         {
             state.outage_candidate_ts = None;
             return None;
+        }
+
+        if let Some(net) = prefix_net {
+            self.active_supernets.remove(&net);
         }
 
         let old_classified_type = state.classified_type;
@@ -4004,11 +4068,17 @@ mod tests {
             None,
         );
 
-        // 10 peers on a SINGLE collector withdraw -> must NOT trigger outage or schedule timer
+        // Localized peering reset (10 peers across 5 collectors) must NOT trigger a global outage
         for i in 0..10 {
             let (res, needs_timer) = classifier.classify_event(
                 prefix.clone(),
-                &mock_ctx(8000, "rrc00", &format!("p-single-{}", i), true, 0),
+                &mock_ctx(
+                    8000,
+                    &format!("rrc{:02}", i % 5),
+                    &format!("p-local-{}", i),
+                    true,
+                    0,
+                ),
                 0.0,
                 0.0,
                 None,
@@ -4020,12 +4090,13 @@ mod tests {
             }
         }
 
-        // Now add withdrawals from 4 more distinct collector hosts (total 5 hosts, 14 withdrawn vs 1 ghost = 93.3%)
+        // Now add withdrawals reaching 12+ collectors and 25+ peers vs 1 ghost peer (>96%)
         let mut timers_scheduled = 0usize;
-        for h in 1..=5 {
+        for i in 0..20 {
+            let host = format!("rrc{:02}", 5 + (i % 10));
             let (_, needs_timer) = classifier.classify_event(
                 prefix.clone(),
-                &mock_ctx(8010, &format!("rrc0{}", h), &format!("p-h{}", h), true, 0),
+                &mock_ctx(8010, &host, &format!("p-global-{}", i), true, 0),
                 0.0,
                 0.0,
                 None,
@@ -4038,10 +4109,10 @@ mod tests {
         // Exactly ONE timer should be scheduled (deduplicated across subsequent withdrawals)
         assert_eq!(timers_scheduled, 1);
 
-        // Before holdoff (45s), check_outage must return None
-        assert!(classifier.check_outage(&prefix, 8010 + 30).is_none());
+        // Before holdoff (90s), check_outage must return None
+        assert!(classifier.check_outage(&prefix, 8010 + 45).is_none());
 
-        // After holdoff (45s), check_outage MUST fire Outage despite the 1 ghost peer!
+        // After holdoff (90s), check_outage MUST fire Outage despite the 1 ghost peer!
         let outage = classifier
             .check_outage(&prefix, 8010 + OUTAGE_HOLDOFF_SECS)
             .expect("expected outage after holdoff");
@@ -4077,12 +4148,12 @@ mod tests {
         let beacon = "84.205.65.0/24".to_string();
         trie.insert(IpNet::from_str(&beacon).unwrap(), &12654u32.to_be_bytes())
             .unwrap();
-        for i in 0..12 {
+        for i in 0..30 {
             let (res, needs_timer) = classifier.classify_event(
                 beacon.clone(),
                 &mock_ctx(
                     5000,
-                    &format!("rrc{:02}", i % 6),
+                    &format!("rrc{:02}", i % 14),
                     &format!("p{}", i),
                     true,
                     0,
@@ -4097,23 +4168,23 @@ mod tests {
                 assert_ne!(ev.classification_type, ClassificationType::Outage);
             }
         }
-        assert!(classifier.check_outage(&beacon, 5100).is_none());
+        assert!(classifier.check_outage(&beacon, 5200).is_none());
 
-        // 2. Same-ASN covering supernet (203.0.112.0/20 -> AS64500): withdrawing 203.0.113.0/24 is de-aggregation, NOT an outage
+        // 2. Same-ASN covering supernet in trie down to /10 (132.0.0.0/10 -> AS64500): withdrawing /24 is NOT an outage
         trie.insert(
-            IpNet::from_str("203.0.112.0/20").unwrap(),
+            IpNet::from_str("132.0.0.0/10").unwrap(),
             &64500u32.to_be_bytes(),
         )
         .unwrap();
-        let sub = "203.0.113.0/24".to_string();
+        let sub = "132.50.253.0/24".to_string();
         trie.insert(IpNet::from_str(&sub).unwrap(), &64500u32.to_be_bytes())
             .unwrap();
-        for i in 0..12 {
+        for i in 0..30 {
             let (_, needs_timer) = classifier.classify_event(
                 sub.clone(),
                 &mock_ctx(
                     6000,
-                    &format!("rrc{:02}", i % 6),
+                    &format!("rrc{:02}", i % 14),
                     &format!("p{}", i),
                     true,
                     0,
@@ -4125,9 +4196,45 @@ mod tests {
             );
             assert!(!needs_timer);
         }
-        assert!(classifier.check_outage(&sub, 6100).is_none());
+        assert!(classifier.check_outage(&sub, 6200).is_none());
+
+        // 2b. Live announced same-ASN supernet (not in static trie): withdrawing /24 is NOT an outage
+        classifier.classify_event(
+            "222.17.0.0/16".to_string(),
+            &mock_ctx(6500, "rrc01", "p-sup", false, 4538),
+            0.0,
+            0.0,
+            None,
+            None,
+        );
+        let live_sub = "222.17.168.0/24".to_string();
+        trie.insert(IpNet::from_str(&live_sub).unwrap(), &4538u32.to_be_bytes())
+            .unwrap();
+        for i in 0..30 {
+            let (_, needs_timer) = classifier.classify_event(
+                live_sub.clone(),
+                &mock_ctx(
+                    6600,
+                    &format!("rrc{:02}", i % 14),
+                    &format!("p{}", i),
+                    true,
+                    0,
+                ),
+                0.0,
+                0.0,
+                None,
+                None,
+            );
+            assert!(!needs_timer);
+        }
+        assert!(classifier.check_outage(&live_sub, 6800).is_none());
 
         // 3. Different-ASN covering supernet (customer /24 under upstream LIR /20): MUST still detect outage!
+        trie.insert(
+            IpNet::from_str("203.0.112.0/20").unwrap(),
+            &64500u32.to_be_bytes(),
+        )
+        .unwrap();
         let customer_sub = "203.0.114.0/24".to_string();
         trie.insert(
             IpNet::from_str(&customer_sub).unwrap(),
@@ -4135,12 +4242,12 @@ mod tests {
         )
         .unwrap();
         let mut scheduled = false;
-        for i in 0..12 {
+        for i in 0..30 {
             let (_, needs_timer) = classifier.classify_event(
                 customer_sub.clone(),
                 &mock_ctx(
                     7000,
-                    &format!("rrc{:02}", i % 6),
+                    &format!("rrc{:02}", i % 14),
                     &format!("p{}", i),
                     true,
                     0,

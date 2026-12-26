@@ -820,6 +820,21 @@ impl Db {
         None
     }
 
+    pub fn get_prefix_origin_and_type(&self, prefix: &str) -> Option<(u32, i32)> {
+        if let Ok(conn) = self.pool.get()
+            && let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT origin_asn, classified_type FROM prefix_state WHERE prefix = ?1",
+            )
+        {
+            return stmt
+                .query_row([prefix], |row| {
+                    Ok((row.get::<_, u32>(0)?, row.get::<_, i32>(1)?))
+                })
+                .ok();
+        }
+        None
+    }
+
     pub fn upsert_prefix_state(
         &self,
         prefix: &str,
