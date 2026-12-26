@@ -561,7 +561,7 @@ fn persist_and_cache(record: SeizureRecord, db: &Db, cache: &Arc<RwLock<Vec<Seiz
     } else {
         list.push(record);
     }
-    list.sort_by(|a, b| b.last_seen_ts.cmp(&a.last_seen_ts));
+    list.sort_by_key(|a| std::cmp::Reverse(a.last_seen_ts));
     let cutoff = Utc::now().timestamp() - SEIZURE_RETENTION_SECS;
     list.retain(|r| r.last_seen_ts >= cutoff);
     if list.len() > 100 {
