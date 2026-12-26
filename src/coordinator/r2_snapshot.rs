@@ -86,13 +86,6 @@ async fn post_collector_json(client: &reqwest::Client, url: &str, body: Value) -
     }
 }
 
-async fn get_collector_json(client: &reqwest::Client, url: &str) -> Option<Value> {
-    match client.get(url).send().await {
-        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
-        _ => None,
-    }
-}
-
 fn json_u64(v: &Value, key: &str) -> u64 {
     match v.get(key) {
         Some(Value::Number(n)) => n
@@ -484,14 +477,14 @@ pub async fn fetch_snapshot(
     let alerts_url = format!("{base}/livemap.v1.LiveMapService/GetRecentAlerts");
     let vulns_url = format!("{base}/livemap.v1.LiveMapService/GetRecentVulnerabilities");
     let flappiest_url = format!("{base}/livemap.v1.LiveMapService/GetFlappiestNetworks");
-    let seizures_url = format!("{base}/api/seizures");
+    let seizures_url = format!("{base}/livemap.v1.LiveMapService/GetSeizures");
     let (outages, alerts, live_alerts, vulns, flappiest, seizures) = tokio::join!(
         post_collector_json(client, &outages_url, json!({})),
         post_collector_json(client, &alerts_url, json!({ "liveOnly": false })),
         post_collector_json(client, &alerts_url, json!({ "liveOnly": true })),
         post_collector_json(client, &vulns_url, json!({})),
         post_collector_json(client, &flappiest_url, json!({ "limit": 100 })),
-        get_collector_json(client, &seizures_url),
+        post_collector_json(client, &seizures_url, json!({})),
     );
 
     let now_iso = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);

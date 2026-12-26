@@ -328,6 +328,7 @@ service LiveMapService {
     rpc GetActivityAggregate(GetActivityAggregateRequest) returns (GetActivityAggregateResponse);
     rpc GetActivityHistory(GetActivityHistoryRequest) returns (GetActivityHistoryResponse);
     rpc GetRecentVulnerabilities(GetRecentVulnerabilitiesRequest) returns (GetRecentVulnerabilitiesResponse);
+    rpc GetSeizures(GetSeizuresRequest) returns (GetSeizuresResponse);
 }
 
 message CloudflareOutage {
@@ -465,4 +466,49 @@ message MitigationBreakdown {
     uint32 ipv4_blocks = 5;
     uint32 ipv6_hosts = 6;
     uint32 ipv6_blocks = 7;
+}
+
+message GetSeizuresRequest {}
+
+message SeizedAsnInfo {
+    uint32 asn = 1;
+    string name = 2;
+    uint32 prefix_count = 3;
+    uint64 ipv4_ips = 4;
+    uint64 total_ipv4_ips = 5;
+    uint32 total_prefixes = 6;
+    float seized_pct = 7;
+}
+
+message SeizedLocation {
+    string city = 1;
+    string country = 2;
+    float lat = 3;
+    float lon = 4;
+    uint32 prefix_count = 5;
+}
+
+message SeizureRecord {
+    string id = 1;
+    uint32 agency_asn = 2;
+    string agency_name = 3;
+    string agency_org = 4;
+    string agency_country = 5;
+    repeated SeizedAsnInfo seized_asns = 6;
+    uint32 prefix_count = 7;
+    uint64 ipv4_ips = 8;
+    uint32 ipv6_prefixes = 9;
+    repeated string countries = 10;
+    repeated SeizedLocation locations = 11;
+    repeated string sample_prefixes = 12;
+    string confidence = 13;
+    repeated string evidence = 14;
+    repeated string rdap_urls = 15;
+    int64 first_seen_ts = 16;
+    int64 last_seen_ts = 17;
+    int64 rdap_checked_ts = 18;
+}
+
+message GetSeizuresResponse {
+    repeated SeizureRecord seizures = 1;
 }

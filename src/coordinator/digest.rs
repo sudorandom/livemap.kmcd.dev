@@ -44,13 +44,6 @@ async fn post_collector_json(client: &reqwest::Client, url: &str, body: Value) -
     }
 }
 
-async fn get_collector_json(client: &reqwest::Client, url: &str) -> Option<Value> {
-    match client.get(url).send().await {
-        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
-        _ => None,
-    }
-}
-
 /// Smart daily event digest builder for YouTube Community Posts & Twitch updates.
 /// Uses SQLite history (`announced_items`) to avoid repeating chronic daily flappers or
 /// previously highlighted CVEs/outages unless a genuinely new spike occurs.
@@ -93,9 +86,13 @@ pub async fn generate_daily_digest(
     )
     .await
     .unwrap_or(Value::Null);
-    let seizures = get_collector_json(&client, &format!("{base}/api/seizures"))
-        .await
-        .unwrap_or(Value::Null);
+    let seizures = post_collector_json(
+        &client,
+        &format!("{base}/livemap.v1.LiveMapService/GetSeizures"),
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap_or(Value::Null);
 
     Ok(compose_smart_digest(
         summary.as_ref(),
@@ -1371,7 +1368,13 @@ pub fn compose_smart_digest(
                 })
                 .unwrap_or("Law Enforcement")
                 .to_string();
-            let ipv4_ips = s.get("ipv4Ips").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ipv4_ips = s
+                .get("ipv4Ips")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|raw| raw.parse::<u64>().ok()))
+                })
+                .unwrap_or(0);
             let country_count = s
                 .get("countries")
                 .and_then(|v| v.as_array())

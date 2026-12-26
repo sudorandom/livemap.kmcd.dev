@@ -34,7 +34,7 @@ const RDAP_RETRY_DELAY_SECS: u64 = 45 * 60;
 const RDAP_NEG_CACHE_SECS: i64 = 12 * 3600;
 /// Cache TTL for RDAP lookups that confirmed seizure markers (7 days).
 const RDAP_POS_CACHE_SECS: i64 = 7 * 86_400;
-/// Retention window returned by `/api/seizures` (30 days).
+/// Retention window returned by `GetSeizures` (30 days).
 pub const SEIZURE_RETENTION_SECS: i64 = 30 * 86_400;
 
 #[derive(Debug, Clone)]
@@ -103,6 +103,56 @@ pub struct SeizureRecord {
     pub first_seen_ts: i64,
     pub last_seen_ts: i64,
     pub rdap_checked_ts: i64,
+}
+
+impl SeizureRecord {
+    pub fn to_proto(&self) -> crate::livemap_proto::SeizureRecord {
+        crate::livemap_proto::SeizureRecord {
+            id: self.id.clone(),
+            agency_asn: self.agency_asn,
+            agency_name: self.agency_name.clone(),
+            agency_org: self.agency_org.clone(),
+            agency_country: self.agency_country.clone(),
+            seized_asns: self
+                .seized_asns
+                .iter()
+                .map(|a| crate::livemap_proto::SeizedAsnInfo {
+                    asn: a.asn,
+                    name: a.name.clone(),
+                    prefix_count: a.prefix_count,
+                    ipv4_ips: a.ipv4_ips,
+                    total_ipv4_ips: a.total_ipv4_ips,
+                    total_prefixes: a.total_prefixes,
+                    seized_pct: a.seized_pct,
+                    ..Default::default()
+                })
+                .collect(),
+            prefix_count: self.prefix_count,
+            ipv4_ips: self.ipv4_ips,
+            ipv6_prefixes: self.ipv6_prefixes,
+            countries: self.countries.clone(),
+            locations: self
+                .locations
+                .iter()
+                .map(|l| crate::livemap_proto::SeizedLocation {
+                    city: l.city.clone(),
+                    country: l.country.clone(),
+                    lat: l.lat,
+                    lon: l.lon,
+                    prefix_count: l.prefix_count,
+                    ..Default::default()
+                })
+                .collect(),
+            sample_prefixes: self.sample_prefixes.clone(),
+            confidence: self.confidence.clone(),
+            evidence: self.evidence.clone(),
+            rdap_urls: self.rdap_urls.clone(),
+            first_seen_ts: self.first_seen_ts,
+            last_seen_ts: self.last_seen_ts,
+            rdap_checked_ts: self.rdap_checked_ts,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

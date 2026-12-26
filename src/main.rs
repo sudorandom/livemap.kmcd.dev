@@ -360,6 +360,24 @@ impl LiveMapTrait for LiveMapServiceImpl {
         Ok(Response::new(response))
     }
 
+    async fn get_seizures(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, livemap_proto::GetSeizuresRequest>,
+    ) -> ServiceResult<livemap_proto::GetSeizuresResponse> {
+        let seizures = self
+            .state
+            .seizure_cache
+            .read()
+            .iter()
+            .map(seizures::SeizureRecord::to_proto)
+            .collect();
+        Ok(Response::new(livemap_proto::GetSeizuresResponse {
+            seizures,
+            ..Default::default()
+        }))
+    }
+
     async fn get_cloudflare_outages(
         &self,
         _ctx: RequestContext,
@@ -1700,26 +1718,7 @@ fn build_rpc_app(
         ]);
 
     let peering_cities_cache = city_ips_cache.clone();
-    let seizures_state = metrics_state.seizure_cache.clone();
     Ok(axum::Router::new()
-        .route(
-            "/api/seizures",
-            axum::routing::get(move || {
-                let cache = seizures_state.clone();
-                async move {
-                    let seizures = cache.read().clone();
-                    (
-                        http::StatusCode::OK,
-                        [
-                            (http::header::CONTENT_TYPE, "application/json"),
-                            (http::header::CACHE_CONTROL, "public, max-age=60"),
-                        ],
-                        serde_json::to_string(&json!({ "seizures": seizures }))
-                            .unwrap_or_else(|_| "{\"seizures\":[]}".to_string()),
-                    )
-                }
-            }),
-        )
         .route(
             "/assets/city-ips.png",
             axum::routing::get(move || {
@@ -4119,6 +4118,12 @@ mod connect_rpc_tests {
             .into_owned();
         assert_eq!(catalog.vulnerabilities.len(), 1);
         assert_eq!(catalog.vulnerabilities[0].cve_id, "CVE-A");
+        let seizures_resp = client
+            .get_seizures(livemap_proto::GetSeizuresRequest::default())
+            .await
+            .expect("GetSeizures over Connect")
+            .into_owned();
+        assert!(seizures_resp.seizures.is_empty());
         let summary = client
             .get_summary(GetSummaryRequest::default())
             .await

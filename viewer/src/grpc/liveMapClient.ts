@@ -854,7 +854,7 @@ export class ConnectLiveMapClient {
           this.pollSummary(client, ac.signal),
           this.pollCloudflareOutages(client, ac.signal),
           this.pollVulnerabilities(client, ac.signal),
-          this.pollSeizures(ac.signal),
+          this.pollSeizures(client, ac.signal),
           this.consumeEvents(client, ac.signal),
           this.consumeAlerts(client, ac.signal),
         ]);
@@ -962,22 +962,53 @@ export class ConnectLiveMapClient {
     }
   }
 
-  private async pollSeizures(signal: AbortSignal): Promise<void> {
-    const url = `${this.endpoint.replace(/\/+$/, '')}/api/seizures`;
+  private async pollSeizures(
+    client: ReturnType<typeof createClient<typeof LiveMapService>>,
+    signal: AbortSignal,
+  ): Promise<void> {
     const fetchOnce = async () => {
       try {
-        const resp = await fetch(url, { signal });
-        if (!resp.ok) return;
-        const data = (await resp.json()) as { seizures?: SeizureItem[] };
-        if (Array.isArray(data.seizures)) {
-          const items = data.seizures;
-          this.callbacks.onTelemetryUpdate((prev) => ({
-            ...prev,
-            seizures: items,
-          }));
-        }
+        const resp = await client.getSeizures({}, { signal });
+        const items: SeizureItem[] = resp.seizures.map((s) => ({
+          id: s.id,
+          agencyAsn: s.agencyAsn,
+          agencyName: s.agencyName,
+          agencyOrg: s.agencyOrg,
+          agencyCountry: s.agencyCountry,
+          seizedAsns: s.seizedAsns.map((a) => ({
+            asn: a.asn,
+            name: a.name,
+            prefixCount: a.prefixCount,
+            ipv4Ips: Number(a.ipv4Ips),
+            totalIpv4Ips: Number(a.totalIpv4Ips),
+            totalPrefixes: a.totalPrefixes,
+            seizedPct: a.seizedPct,
+          })),
+          prefixCount: s.prefixCount,
+          ipv4Ips: Number(s.ipv4Ips),
+          ipv6Prefixes: s.ipv6Prefixes,
+          countries: [...s.countries],
+          locations: s.locations.map((l) => ({
+            city: l.city,
+            country: l.country,
+            lat: l.lat,
+            lon: l.lon,
+            prefixCount: l.prefixCount,
+          })),
+          samplePrefixes: [...s.samplePrefixes],
+          confidence: s.confidence,
+          evidence: [...s.evidence],
+          rdapUrls: [...s.rdapUrls],
+          firstSeenTs: Number(s.firstSeenTs),
+          lastSeenTs: Number(s.lastSeenTs),
+          rdapCheckedTs: Number(s.rdapCheckedTs),
+        }));
+        this.callbacks.onTelemetryUpdate((prev) => ({
+          ...prev,
+          seizures: items,
+        }));
       } catch {
-        // Non-fatal: older collectors may not expose /api/seizures
+        // Non-fatal: older collectors may not implement GetSeizures yet
       }
     };
 
