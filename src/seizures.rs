@@ -753,6 +753,172 @@ fn persist_and_cache(mut record: SeizureRecord, db: &Db, cache: &Arc<RwLock<Vec<
     }
 }
 
+/// Extracts the most recent pre-seizure origin ASN (excluding `agency_asn`) from a RIPEstat
+/// `routing-history` JSON response for a prefix.
+fn extract_latest_former_origin_from_ripestat(doc: &Value, agency_asn: u32) -> Option<u32> {
+    let by_origin = doc.pointer("/data/by_origin")?.as_array()?;
+    let mut best: Option<(u32, &str)> = None;
+    for entry in by_origin {
+        let Some(origin) = entry
+            .get("origin")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            continue;
+        };
+        if origin == 0 || origin == agency_asn {
+            continue;
+        }
+        let Some(prefixes) = entry.get("prefixes").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut latest_end = "";
+        for p in prefixes {
+            if let Some(timelines) = p.get("timelines").and_then(Value::as_array) {
+                for tl in timelines {
+                    if let Some(end) = tl.get("endtime").and_then(Value::as_str)
+                        && end > latest_end
+                    {
+                        latest_end = end;
+                    }
+                }
+            }
+        }
+        if !latest_end.is_empty() && best.map(|(_, prev)| latest_end > prev).unwrap_or(true) {
+            best = Some((origin, latest_end));
+        }
+    }
+    best.map(|(asn, _)| asn)
+}
+
+/// Extracts all distinct prefixes announced by an ASN from a RIPEstat `routing-history` response.
+fn extract_asn_prefixes_from_ripestat(doc: &Value) -> Vec<String> {
+    let mut prefixes = BTreeSet::new();
+    let Some(by_origin) = doc.pointer("/data/by_origin").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    for entry in by_origin {
+        if let Some(list) = entry.get("prefixes").and_then(Value::as_array) {
+            for item in list {
+                if let Some(pfx) = item.get("prefix").and_then(Value::as_str) {
+                    let trimmed = pfx.trim();
+                    if !trimmed.is_empty() {
+                        prefixes.insert(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    prefixes.into_iter().collect()
+}
+
+/// Recovers former (pre-seizure) origin ASNs via RIPEstat `routing-history` when local
+/// `prefix_state` only saw the agency ASN (for example, seizures that began before collector start).
+async fn recover_former_asns_via_ripestat(
+    client: &reqwest::Client,
+    agency_asn: u32,
+    rows: &[(String, i64, String)],
+    classifier: &Classifier,
+    now: i64,
+) -> Vec<SeizedAsnInfo> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let start_ts = now.saturating_sub(365 * 86_400);
+    let starttime = chrono::DateTime::from_timestamp(start_ts, 0)
+        .map(|dt| dt.format("%Y-%m-%dT00:00:00Z").to_string())
+        .unwrap_or_else(|| "2025-01-01T00:00:00Z".to_string());
+
+    // Sample up to 8 evenly spaced prefixes to discover former origin ASN(s)
+    let sample_count = rows.len().min(8);
+    let step = (rows.len() / sample_count).max(1);
+    let mut discovered_asns: Vec<u32> = Vec::new();
+    for i in 0..sample_count {
+        let idx = (i * step).min(rows.len() - 1);
+        let pfx = &rows[idx].0;
+        let url = format!(
+            "https://stat.ripe.net/data/routing-history/data.json?resource={pfx}&starttime={starttime}"
+        );
+        if let Ok(resp) = client.get(&url).send().await
+            && resp.status().is_success()
+            && let Ok(doc) = resp.json::<Value>().await
+            && let Some(old_asn) = extract_latest_former_origin_from_ripestat(&doc, agency_asn)
+            && !discovered_asns.contains(&old_asn)
+        {
+            discovered_asns.push(old_asn);
+            if discovered_asns.len() >= 5 {
+                break;
+            }
+        }
+    }
+
+    if discovered_asns.is_empty() {
+        return Vec::new();
+    }
+
+    // Intersect each discovered ASN's 1-year routing history against the agency's held prefixes
+    let agency_prefixes: HashMap<&str, u64> = rows
+        .iter()
+        .map(|(p, _, _)| {
+            let ips = match IpNet::from_str(p) {
+                Ok(IpNet::V4(v4)) => {
+                    let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
+                    if shift < 64 { 1u64 << shift } else { 0 }
+                }
+                _ => 0,
+            };
+            (p.as_str(), ips)
+        })
+        .collect();
+
+    let mut assigned_prefixes: BTreeSet<String> = BTreeSet::new();
+    let mut results: Vec<SeizedAsnInfo> = Vec::new();
+
+    for old_asn in discovered_asns {
+        let url = format!(
+            "https://stat.ripe.net/data/routing-history/data.json?resource=AS{old_asn}&starttime={starttime}"
+        );
+        if let Ok(resp) = client.get(&url).send().await
+            && resp.status().is_success()
+            && let Ok(doc) = resp.json::<Value>().await
+        {
+            let hist_prefixes = extract_asn_prefixes_from_ripestat(&doc);
+            let mut matched_count = 0u32;
+            let mut matched_ips = 0u64;
+            for pfx in hist_prefixes {
+                if let Some(&ips) = agency_prefixes.get(pfx.as_str())
+                    && assigned_prefixes.insert(pfx)
+                {
+                    matched_count = matched_count.saturating_add(1);
+                    matched_ips = matched_ips.saturating_add(ips);
+                }
+            }
+            if matched_count > 0 {
+                results.push(SeizedAsnInfo {
+                    asn: old_asn,
+                    name: classifier.get_as_name(old_asn).unwrap_or_default(),
+                    prefix_count: matched_count,
+                    ipv4_ips: matched_ips,
+                    total_ipv4_ips: matched_ips,
+                    total_prefixes: matched_count,
+                    seized_pct: 100.0,
+                });
+            }
+        }
+    }
+
+    results.sort_by(|a, b| {
+        b.prefix_count
+            .cmp(&a.prefix_count)
+            .then_with(|| b.ipv4_ips.cmp(&a.ipv4_ips))
+            .then_with(|| a.asn.cmp(&b.asn))
+    });
+    results
+}
+
 async fn startup_scan_active_agency_asns(
     client: &reqwest::Client,
     db: &Arc<Db>,
@@ -1004,10 +1170,28 @@ async fn startup_scan_active_agency_asns(
                 seized_pct: 100.0,
             })
             .collect();
+        if seized_asns.is_empty() {
+            if let Some(ref prev) = existing_for_asn
+                && !prev.seized_asns.is_empty()
+            {
+                seized_asns = prev.seized_asns.clone();
+            } else {
+                seized_asns =
+                    recover_former_asns_via_ripestat(client, *asn, &rows, classifier, now).await;
+                if !seized_asns.is_empty() {
+                    info!(
+                        "[Seizure] RIPEstat recovered {} former ASN(s) for AS{} ({})",
+                        seized_asns.len(),
+                        asn,
+                        name
+                    );
+                }
+            }
+        }
         seized_asns.sort_by(|a, b| {
-            b.ipv4_ips
-                .cmp(&a.ipv4_ips)
-                .then_with(|| b.prefix_count.cmp(&a.prefix_count))
+            b.prefix_count
+                .cmp(&a.prefix_count)
+                .then_with(|| b.ipv4_ips.cmp(&a.ipv4_ips))
                 .then_with(|| a.asn.cmp(&b.asn))
         });
 
@@ -1422,5 +1606,49 @@ mod tests {
             .find(|a| a.asn == 209847)
             .unwrap();
         assert!((wt.seized_pct - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn ripestat_parsers_extract_former_origin_and_asn_prefixes() {
+        let prefix_doc = json!({
+            "data": {
+                "by_origin": [
+                    {
+                        "origin": "33993",
+                        "prefixes": [{ "prefix": "91.194.160.0/24", "timelines": [{ "starttime": "2025-12-01T00:00:00", "endtime": "2026-02-01T00:00:00" }] }]
+                    },
+                    {
+                        "origin": "209847",
+                        "prefixes": [{ "prefix": "91.194.160.0/24", "timelines": [{ "starttime": "2026-02-02T00:00:00", "endtime": "2026-10-15T23:59:59" }] }]
+                    },
+                    {
+                        "origin": "218916",
+                        "prefixes": [{ "prefix": "91.194.160.0/24", "timelines": [{ "starttime": "2026-12-20T00:00:00", "endtime": "2026-12-26T16:00:00" }] }]
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_latest_former_origin_from_ripestat(&prefix_doc, 218916),
+            Some(209847)
+        );
+
+        let asn_doc = json!({
+            "data": {
+                "by_origin": [
+                    {
+                        "origin": "209847",
+                        "prefixes": [
+                            { "prefix": "91.194.160.0/24" },
+                            { "prefix": "185.242.85.0/24" }
+                        ]
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_asn_prefixes_from_ripestat(&asn_doc),
+            vec!["185.242.85.0/24".to_string(), "91.194.160.0/24".to_string()]
+        );
     }
 }
