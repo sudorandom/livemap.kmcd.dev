@@ -7,15 +7,16 @@ import {
   resolveCalendarTheme,
 } from '../src/engine/themes.ts';
 
-test('calendar schedule enables snow in Dec-Feb and normal in Mar-Nov', () => {
-  assert.equal(resolveCalendarTheme(new Date(2026, 11, 1)), 'snow'); // Dec 1
+test('calendar schedule enables snow only on Dec 24-25 and normal the rest of the year', () => {
+  assert.equal(resolveCalendarTheme(new Date(2026, 11, 1)), 'normal'); // Dec 1
+  assert.equal(resolveCalendarTheme(new Date(2026, 11, 23)), 'normal'); // Dec 23
+  assert.equal(resolveCalendarTheme(new Date(2026, 11, 24)), 'snow'); // Dec 24
   assert.equal(resolveCalendarTheme(new Date(2026, 11, 25)), 'snow'); // Dec 25
-  assert.equal(resolveCalendarTheme(new Date(2026, 11, 31)), 'snow'); // Dec 31
-  assert.equal(resolveCalendarTheme(new Date(2027, 0, 15)), 'snow'); // Jan 15
-  assert.equal(resolveCalendarTheme(new Date(2027, 1, 28)), 'snow'); // Feb 28
-  assert.equal(resolveCalendarTheme(new Date(2027, 2, 1)), 'normal'); // Mar 1
+  assert.equal(resolveCalendarTheme(new Date(2026, 11, 26)), 'normal'); // Dec 26
+  assert.equal(resolveCalendarTheme(new Date(2026, 11, 31)), 'normal'); // Dec 31
+  assert.equal(resolveCalendarTheme(new Date(2027, 0, 15)), 'normal'); // Jan 15
+  assert.equal(resolveCalendarTheme(new Date(2027, 1, 28)), 'normal'); // Feb 28
   assert.equal(resolveCalendarTheme(new Date(2027, 6, 4)), 'normal'); // Jul 4
-  assert.equal(resolveCalendarTheme(new Date(2027, 10, 30)), 'normal'); // Nov 30
 });
 
 test('URL overrides and manual cycling work as expected', () => {

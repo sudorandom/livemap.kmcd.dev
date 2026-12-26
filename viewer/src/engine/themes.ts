@@ -2,8 +2,8 @@
  * Reusable calendar-based visual themes for livemap.kmcd.dev.
  *
  * Schedule:
- *   - December–February: 'snow'
- *   - March–November:    'normal'
+ *   - December 24–25:   'snow'
+ *   - Rest of the year: 'normal'
  *
  * Themes can also be forced via `?theme=normal|snow|christmas|auto`
  * or cycled live with the `T` keyboard shortcut.
@@ -43,8 +43,9 @@ export const THEME_META: Record<ThemeId, ThemeMeta> = {
 };
 
 export function resolveCalendarTheme(now: Date = new Date()): ThemeId {
-  const month = now.getMonth(); // 0 = Jan, 1 = Feb, ..., 11 = Dec
-  if (month === 11 || month === 0 || month === 1) {
+  const month = now.getMonth(); // 0 = Jan, ..., 11 = Dec
+  const day = now.getDate();
+  if (month === 11 && (day === 24 || day === 25)) {
     return 'snow';
   }
   return 'normal';
