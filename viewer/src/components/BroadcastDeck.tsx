@@ -18,6 +18,7 @@ import { VulnerabilityPanel } from './VulnerabilityPanel';
 import { BackboneDiagram } from './BackboneDiagram';
 import { MitigationPanel } from './MitigationPanel';
 import { SeizurePanel } from './SeizurePanel';
+import { LatencyPanel } from './LatencyPanel';
 import { MetricTrendChart } from './MetricTrendChart';
 
 interface BroadcastDeckProps {
@@ -43,6 +44,7 @@ function readPinnedSlide(): SlideId | null {
     raw === 'flappiest' ||
     raw === 'ddos' ||
     raw === 'seizures' ||
+    raw === 'latency' ||
     raw === 'vulnerabilities' ||
     raw === 'countries' ||
     raw === 'rpki' ||
@@ -97,6 +99,12 @@ const SLIDE_META: Record<
     dot: '#f6c453',
     explainer:
       'IP blocks seized via court orders and rerouted to agency sinkholes. Shading marks former hosting countries.',
+  },
+  latency: {
+    title: 'Ping Looking Glass',
+    dot: '#38bdf8',
+    explainer:
+      'Live RIPE Atlas pings across global hubs. Light moves at 2/3 c in optical fiber (~200k km/s, ~10 ms RTT per 1,000 km).',
   },
   vulnerabilities: {
     title: 'Exploited CVEs',
@@ -327,7 +335,11 @@ function StateBreakdownColumn({
 
       <div className="flex-1 grid grid-rows-4 gap-[0.04rem] pt-[0.06rem] min-h-0">
         {rows.map((row) => {
-          const active = row.rate > 0 || row.ipv4Count > 0n || row.ipv6PrefixCount > 0;
+          const active =
+            row.rate >= 0.05 ||
+            row.asnCount > 0 ||
+            row.ipv4PrefixCount > 0 ||
+            row.ipv6PrefixCount > 0;
           const barPct = active
             ? Math.max(6, Math.min(100, (Math.log10(row.rate + 1) / Math.log10(maxRate + 1)) * 100))
             : 0;
@@ -824,6 +836,8 @@ export function BroadcastDeck({
   const hasVulnerabilities = vulnerabilities.length > 0 || !!catalog?.weekly?.length;
   const seizures = telemetry.seizures ?? [];
   const hasSeizures = seizures.length > 0;
+  const latencyLinks = telemetry.latencyLinks ?? [];
+  const hasLatency = latencyLinks.length > 0;
   const hasMitigations = mitigations.length > 0;
   // The collector's distinct total is valid only for the complete snapshot.
   const mitigationPrefixCount = !hasMitigations
@@ -845,6 +859,7 @@ export function BroadcastDeck({
     if (hasFlappiest) s.add('flappiest');
     if (hasMitigations || pinnedSlide === 'ddos') s.add('ddos');
     if (hasSeizures || pinnedSlide === 'seizures') s.add('seizures');
+    if (hasLatency || pinnedSlide === 'latency') s.add('latency');
     if (hasVulnerabilities || pinnedSlide === 'vulnerabilities') s.add('vulnerabilities');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
@@ -861,6 +876,7 @@ export function BroadcastDeck({
     hasFlappiest,
     hasMitigations,
     hasSeizures,
+    hasLatency,
     hasVulnerabilities,
     hasCountries,
     hasRpki,
@@ -1266,6 +1282,10 @@ export function BroadcastDeck({
             )}
 
             {displayedSlide === 'seizures' && <SeizurePanel seizures={seizures} />}
+
+            {displayedSlide === 'latency' && (
+              <LatencyPanel links={latencyLinks} source={telemetry.latencySource} />
+            )}
 
             {displayedSlide === 'vulnerabilities' && (
               <VulnerabilityPanel

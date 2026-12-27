@@ -30,16 +30,19 @@ pub mod digest;
 pub mod oauth;
 pub mod pipeline;
 pub mod platform_api;
+pub mod polls;
 pub mod r2_snapshot;
 pub mod sysmon;
 pub mod timelapse;
 
 pub mod coordinator {
     pub use crate::{
-        audio, cdp_capture, chat, db, digest, oauth, pipeline, platform_api, sysmon, timelapse,
+        audio, cdp_capture, chat, db, digest, oauth, pipeline, platform_api, polls, sysmon,
+        timelapse,
     };
 }
 
+#[allow(clippy::wrong_self_convention)]
 mod proto {
     connectrpc::include_generated!();
 }
@@ -47,15 +50,17 @@ include!(concat!(env!("OUT_DIR"), "/dashboard_assets.rs"));
 include!(concat!(env!("OUT_DIR"), "/viewer_assets.rs"));
 
 use crate::proto::coordinator::v1::{
-    Ack, AudioCommand, AudioState, BrowserSessionStatus, CaptureEngine, CaptureMode, ChatMessage,
-    CollectorHealth as ProtoCollectorHealth, ConfiguredOutput as ProtoConfiguredOutput,
-    CoordinatorService as CoordinatorTrait, CoordinatorServiceExt, CoordinatorStatus, DailyPost,
+    Ack, ActivePollState as ProtoActivePollState, AudioCommand, AudioState, BrowserSessionStatus,
+    CaptureEngine, CaptureMode, ChatMessage, CollectorHealth as ProtoCollectorHealth,
+    ConfiguredOutput as ProtoConfiguredOutput, CoordinatorService as CoordinatorTrait,
+    CoordinatorServiceExt, CoordinatorStatus, DailyPost,
     DailyScheduleConfig as ProtoDailyScheduleConfig, DashboardClientMessage, DashboardEvent,
     DashboardSnapshot, DiscoverChannelResponse, DualPreviewMeta as ProtoDualPreviewMeta, Empty,
     EventLogEntry, GenerateDailyPostRequest, GetChatHistoryRequest, GetChatHistoryResponse,
     GetEventLogRequest, GetEventLogResponse, GetRecentDailyPostsResponse, NetworkConfig,
     OutputActionRequest, OutputIdRequest, OutputPlatform, OutputState, OutputStatus,
     OverlayMessageConfig, OverlayPosition, PipConfig, PipPosition, PlatformAccountRequest,
+    PollActionRequest, PollConfig as ProtoPollConfig, PollOptionState as ProtoPollOptionState,
     PreviewMeta as ProtoPreviewMeta, QueueMetric as ProtoQueueMetric,
     ResourceSlice as ProtoResourceSlice, SaveOutputRequest, StreamKeysStatus, StreamMetadataConfig,
     SystemStatus, TimelapseScheduleConfig as ProtoTimelapseScheduleConfig,
@@ -249,6 +254,7 @@ struct CoordinatorState {
     vertical_overlay: RwLock<OverlaySettings>,
     daily_schedule: RwLock<digest::DailyScheduleConfig>,
     timelapse: Arc<timelapse::TimelapseManager>,
+    polls: Arc<polls::PollManager>,
     viewer_cmd_tx: broadcast::Sender<ViewerCommand>,
 }
 
@@ -259,6 +265,7 @@ impl CoordinatorState {
         let vertical_overlay = self.vertical_overlay.read().clone();
         let audio = self.audio.snapshot();
         let track = audio.current_track().map(track_to_proto);
+        let active_poll = self.polls.snapshot();
 
         ViewerCommand {
             timestamp: Utc::now().timestamp(),
@@ -268,6 +275,7 @@ impl CoordinatorState {
             current_track: MessageField::from(track),
             audio_playing: audio.playing,
             reload,
+            active_poll: MessageField::some(active_poll_to_proto(&active_poll)),
             ..Default::default()
         }
     }
@@ -425,6 +433,8 @@ impl CoordinatorState {
             public_hostname,
             public_origin,
             queues,
+            poll_config: MessageField::some(poll_config_to_proto(&self.polls.settings())),
+            active_poll: MessageField::some(active_poll_to_proto(&self.polls.snapshot())),
             ..Default::default()
         }
     }
@@ -1921,6 +1931,45 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
             })),
         }
     }
+
+    async fn update_poll_config(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ProtoPollConfig>,
+    ) -> ServiceResult<ProtoPollConfig> {
+        let r = req.to_owned_message();
+        let updated = self.state.polls.update_settings(polls::PollSettings {
+            enabled: r.enabled,
+            interval_minutes: if r.interval_minutes == 0 {
+                30
+            } else {
+                r.interval_minutes
+            },
+            duration_seconds: if r.duration_seconds == 0 {
+                300
+            } else {
+                r.duration_seconds
+            },
+            reveal_seconds: if r.reveal_seconds == 0 {
+                30
+            } else {
+                r.reveal_seconds
+            },
+            post_youtube: r.post_youtube,
+            post_twitch: r.post_twitch,
+        });
+        Ok(ServiceResponse::new(poll_config_to_proto(&updated)))
+    }
+
+    async fn control_poll(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, PollActionRequest>,
+    ) -> ServiceResult<ProtoActivePollState> {
+        let r = req.to_owned_message();
+        let snap = self.state.polls.control(&r.action).await;
+        Ok(ServiceResponse::new(active_poll_to_proto(&snap)))
+    }
 }
 
 async fn apply_audio_action(
@@ -2557,6 +2606,47 @@ fn daily_schedule_to_proto(s: &digest::DailyScheduleConfig) -> ProtoDailySchedul
     }
 }
 
+fn poll_config_to_proto(c: &polls::PollSettings) -> ProtoPollConfig {
+    ProtoPollConfig {
+        enabled: c.enabled,
+        interval_minutes: c.interval_minutes,
+        duration_seconds: c.duration_seconds,
+        reveal_seconds: c.reveal_seconds,
+        post_youtube: c.post_youtube,
+        post_twitch: c.post_twitch,
+        ..Default::default()
+    }
+}
+
+fn active_poll_to_proto(s: &polls::PollSnapshot) -> ProtoActivePollState {
+    ProtoActivePollState {
+        id: s.id.clone(),
+        category: s.category.clone(),
+        phase: s.phase.clone(),
+        question: s.question.clone(),
+        options: s
+            .options
+            .iter()
+            .map(|o| ProtoPollOptionState {
+                text: o.text.clone(),
+                votes: o.votes,
+                ..Default::default()
+            })
+            .collect(),
+        correct_index: s.correct_index,
+        answer_headline: s.answer_headline.clone(),
+        answer_detail: s.answer_detail.clone(),
+        total_votes: s.total_votes,
+        opened_at: s.opened_at,
+        closes_at: s.closes_at,
+        reveal_until: s.reveal_until,
+        next_poll_at: s.next_poll_at,
+        youtube_active: s.youtube_active,
+        twitch_active: s.twitch_active,
+        ..Default::default()
+    }
+}
+
 fn timelapse_schedule_to_proto(
     s: &timelapse::TimelapseScheduleConfig,
 ) -> ProtoTimelapseScheduleConfig {
@@ -3118,6 +3208,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.collector_url.clone(),
     );
 
+    let polls = polls::PollManager::new(db.clone(), chat.clone(), cli.collector_url.clone());
+
     let state = Arc::new(CoordinatorState {
         db: db.clone(),
         sysmon: sysmon::SystemMonitor::new(),
@@ -3137,8 +3229,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         vertical_overlay: RwLock::new(initial_vertical_overlay),
         daily_schedule: RwLock::new(initial_schedule),
         timelapse,
+        polls: polls.clone(),
         viewer_cmd_tx,
     });
+
+    {
+        let st_weak = Arc::downgrade(&state);
+        polls.set_on_change(Arc::new(move || {
+            if let Some(st) = st_weak.upgrade() {
+                st.broadcast_viewer_update(false);
+            }
+        }));
+    }
 
     // Periodic Cloudflare R2 public snapshot publisher (for livemap.kmcd.dev explorer)
     r2_snapshot::spawn_r2_snapshot_publisher(cli.collector_url.clone());

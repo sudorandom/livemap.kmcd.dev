@@ -446,6 +446,8 @@
                       <option value="rpki">RPKI Security</option>
                       <option value="ipv6">IPv6 Adoption</option>
                       <option value="volatility">Regional Volatility</option>
+                      <option value="seizures">Law Enforcement Seizures</option>
+                      <option value="latency">Ping Looking Glass</option>
                       <option value="backbone">Internet Backbone</option>
                     </select>
                   </label>
@@ -522,6 +524,46 @@
                     <button id="btn-ov-clear" type="button" class="btn btn-secondary">Hide</button>
                     <button id="btn-ov-reset" type="button" class="btn btn-ghost btn-sm">Clear Draft</button>
                     <button id="btn-ov-copy" type="button" class="btn btn-secondary btn-sm" title="Copy heading, message, and accent color to the other layout">Copy to 9:16</button>
+                  </div>
+                </form>
+              </section>
+
+              <section class="panel" aria-labelledby="polls-h">
+                <div class="panel-head">
+                  <h2 id="polls-h">Periodic Stream Polls</h2>
+                  <span id="poll-badge" class="badge is-neutral">Off</span>
+                </div>
+                <form id="poll-form" class="settings-form">
+                  <label class="check-label">
+                    <input id="poll-enabled" type="checkbox" checked />
+                    <span>Run periodic polls automatically</span>
+                  </label>
+                  <div class="form-grid cols-2">
+                    <label class="field">
+                      <span class="field-label">Interval (min)</span>
+                      <input id="poll-interval" type="number" min="5" max="240" value="30" />
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Open Duration (min)</span>
+                      <input id="poll-duration" type="number" min="1" max="15" value="5" />
+                    </label>
+                  </div>
+                  <div class="form-grid cols-2">
+                    <label class="check-label">
+                      <input id="poll-yt" type="checkbox" checked />
+                      <span>YouTube Poll</span>
+                    </label>
+                    <label class="check-label">
+                      <input id="poll-tw" type="checkbox" checked />
+                      <span>Twitch Chat</span>
+                    </label>
+                  </div>
+                  <div id="poll-status-text" class="field-note">Polls idle.</div>
+                  <div class="form-btns">
+                    <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                    <button id="btn-poll-start" type="button" class="btn btn-secondary btn-sm">Start Poll Now</button>
+                    <button id="btn-poll-reveal" type="button" class="btn btn-ghost btn-sm" hidden>Reveal Answer</button>
+                    <button id="btn-poll-cancel" type="button" class="btn btn-ghost btn-sm" hidden>Cancel</button>
                   </div>
                 </form>
               </section>

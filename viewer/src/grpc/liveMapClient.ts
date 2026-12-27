@@ -267,6 +267,42 @@ export interface TelemetrySnapshot {
   cloudflareLastErrorAt: number;
   cloudflareRpcError: boolean;
   seizures: SeizureItem[];
+  latencyHubs: LatencyHubItem[];
+  latencyLinks: LatencyLinkItem[];
+  latencyUpdatedAt: number;
+  latencySource: string;
+}
+
+export interface LatencyHubItem {
+  id: string;
+  city: string;
+  country: string;
+  region: string;
+  lat: number;
+  lon: number;
+}
+
+export interface LatencyLinkItem {
+  fromId: string;
+  toId: string;
+  fromCity: string;
+  toCity: string;
+  fromCountry: string;
+  toCountry: string;
+  fromRegion: string;
+  toRegion: string;
+  fromLat: number;
+  fromLon: number;
+  toLat: number;
+  toLon: number;
+  rttMs: number;
+  distanceKm: number;
+  fiberFloorMs: number;
+  vacuumFloorMs: number;
+  fiberRatio: number;
+  sampleCount: number;
+  measuredAt: number;
+  inMesh: boolean;
 }
 
 export function createInitialTelemetry(endpoint: string, isDemo: boolean): TelemetrySnapshot {
@@ -334,6 +370,10 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     cloudflareLastErrorAt: 0,
     cloudflareRpcError: false,
     seizures: [],
+    latencyHubs: [],
+    latencyLinks: [],
+    latencyUpdatedAt: 0,
+    latencySource: '',
   };
 }
 
@@ -855,6 +895,7 @@ export class ConnectLiveMapClient {
           this.pollCloudflareOutages(client, ac.signal),
           this.pollVulnerabilities(client, ac.signal),
           this.pollSeizures(client, ac.signal),
+          this.pollLatencyMesh(client, ac.signal),
           this.consumeEvents(client, ac.signal),
           this.consumeAlerts(client, ac.signal),
         ]);
@@ -1009,6 +1050,63 @@ export class ConnectLiveMapClient {
         }));
       } catch {
         // Non-fatal: older collectors may not implement GetSeizures yet
+      }
+    };
+
+    await fetchOnce();
+    while (!signal.aborted) {
+      await sleepAbortable(60_000, signal);
+      if (signal.aborted) return;
+      await fetchOnce();
+    }
+  }
+
+  private async pollLatencyMesh(
+    client: ReturnType<typeof createClient<typeof LiveMapService>>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const fetchOnce = async () => {
+      try {
+        const resp = await client.getLatencyMesh({}, { signal });
+        const hubs: LatencyHubItem[] = resp.hubs.map((h) => ({
+          id: h.id,
+          city: h.city,
+          country: h.country,
+          region: h.region,
+          lat: h.lat,
+          lon: h.lon,
+        }));
+        const links: LatencyLinkItem[] = resp.links.map((l) => ({
+          fromId: l.fromId,
+          toId: l.toId,
+          fromCity: l.fromCity,
+          toCity: l.toCity,
+          fromCountry: l.fromCountry,
+          toCountry: l.toCountry,
+          fromRegion: l.fromRegion,
+          toRegion: l.toRegion,
+          fromLat: l.fromLat,
+          fromLon: l.fromLon,
+          toLat: l.toLat,
+          toLon: l.toLon,
+          rttMs: l.rttMs,
+          distanceKm: l.distanceKm,
+          fiberFloorMs: l.fiberFloorMs,
+          vacuumFloorMs: l.vacuumFloorMs,
+          fiberRatio: l.fiberRatio,
+          sampleCount: l.sampleCount,
+          measuredAt: Number(l.measuredAt),
+          inMesh: l.inMesh,
+        }));
+        this.callbacks.onTelemetryUpdate((prev) => ({
+          ...prev,
+          latencyHubs: hubs,
+          latencyLinks: links,
+          latencyUpdatedAt: Number(resp.updatedAt),
+          latencySource: resp.source || 'RIPE Atlas',
+        }));
+      } catch {
+        // Non-fatal: older collectors may not implement GetLatencyMesh yet
       }
     };
 

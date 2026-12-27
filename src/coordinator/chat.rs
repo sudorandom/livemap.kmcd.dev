@@ -12,6 +12,7 @@ pub struct ChatHub {
     db: CoordinatorDb,
     audio: Arc<AudioEngine>,
     tx: broadcast::Sender<StoredChatMessage>,
+    twitch_out_tx: broadcast::Sender<String>,
     collector_url: String,
     http: reqwest::Client,
 }
@@ -19,10 +20,12 @@ pub struct ChatHub {
 impl ChatHub {
     pub fn new(db: CoordinatorDb, audio: Arc<AudioEngine>, collector_url: String) -> Arc<Self> {
         let (tx, _) = broadcast::channel(256);
+        let (twitch_out_tx, _) = broadcast::channel(64);
         let hub = Arc::new(Self {
             db,
             audio,
             tx,
+            twitch_out_tx,
             collector_url,
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(12))
@@ -67,6 +70,183 @@ impl ChatHub {
             let _ = self.tx.send(msg);
         }
         inserted
+    }
+
+    /// Queues an outbound chat message on the live authenticated Twitch IRC connection.
+    /// Returns true if an IRC loop receiver accepted the message.
+    pub fn send_twitch_chat(&self, text: &str) -> bool {
+        let clean: String = text
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .chars()
+            .take(480)
+            .collect();
+        if clean.is_empty() {
+            return false;
+        }
+        self.twitch_out_tx.send(clean).unwrap_or(0) > 0
+    }
+
+    /// Creates a native YouTube Live Chat poll on the active broadcast, returning its poll message ID.
+    pub async fn create_youtube_poll(
+        &self,
+        question: &str,
+        options: &[String],
+    ) -> Result<String, String> {
+        let token = crate::coordinator::oauth::get_valid_youtube_token(&self.db, &self.http)
+            .await
+            .ok_or_else(|| "YouTube OAuth token unavailable".to_string())?;
+        let (_, chat_id) = self
+            .fetch_active_youtube_broadcast(&token)
+            .await
+            .map_err(|quota| {
+                if quota {
+                    "YouTube API quota exceeded".to_string()
+                } else {
+                    "Failed to query active YouTube broadcast".to_string()
+                }
+            })?
+            .filter(|(_, cid)| !cid.is_empty())
+            .ok_or_else(|| "No active YouTube live broadcast chat found".to_string())?;
+
+        let q_text: String = question.trim().chars().take(100).collect();
+        let opt_objs: Vec<Value> = options
+            .iter()
+            .take(4)
+            .map(|o| {
+                let t: String = o.trim().chars().take(35).collect();
+                serde_json::json!({ "optionText": t })
+            })
+            .collect();
+        if opt_objs.len() < 2 {
+            return Err("YouTube polls require at least 2 options".to_string());
+        }
+
+        let payload = serde_json::json!({
+            "snippet": {
+                "liveChatId": chat_id,
+                "type": "pollEvent",
+                "pollDetails": {
+                    "metadata": {
+                        "questionText": q_text,
+                        "options": opt_objs,
+                    }
+                }
+            }
+        });
+
+        let resp = self
+            .http
+            .post("https://youtube.googleapis.com/youtube/v3/liveChat/messages?part=snippet")
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("YouTube poll create request failed: {e}"))?;
+        let status = resp.status();
+        let body: Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+        if !status.is_success() {
+            let msg = body
+                .pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown error");
+            return Err(format!("YouTube poll HTTP {}: {msg}", status.as_u16()));
+        }
+        let poll_id = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "YouTube poll response missing id".to_string())?;
+        Ok(poll_id.to_string())
+    }
+
+    /// Closes an active YouTube Live Chat poll and returns the per-option vote tallies.
+    pub async fn close_youtube_poll(&self, poll_id: &str) -> Result<Vec<u32>, String> {
+        let token = crate::coordinator::oauth::get_valid_youtube_token(&self.db, &self.http)
+            .await
+            .ok_or_else(|| "YouTube OAuth token unavailable".to_string())?;
+        let url = format!(
+            "https://youtube.googleapis.com/youtube/v3/liveChat/messages/transition?id={poll_id}&status=closed&part=snippet"
+        );
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| format!("YouTube poll close request failed: {e}"))?;
+        let status = resp.status();
+        let body: Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+        if !status.is_success() {
+            let msg = body
+                .pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown error");
+            return Err(format!(
+                "YouTube poll close HTTP {}: {msg}",
+                status.as_u16()
+            ));
+        }
+        let tallies = body
+            .pointer("/snippet/pollDetails/metadata/options")
+            .and_then(|v| v.as_array())
+            .map(|opts| {
+                opts.iter()
+                    .map(|o| {
+                        o.get("tally")
+                            .and_then(|t| {
+                                t.as_u64()
+                                    .or_else(|| t.as_str().and_then(|s| s.parse().ok()))
+                            })
+                            .unwrap_or(0) as u32
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(tallies)
+    }
+
+    /// Posts a plain text message into the active YouTube Live Chat.
+    pub async fn send_youtube_chat(&self, text: &str) -> Result<(), String> {
+        let clean: String = text
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .chars()
+            .take(198)
+            .collect();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        let token = crate::coordinator::oauth::get_valid_youtube_token(&self.db, &self.http)
+            .await
+            .ok_or_else(|| "YouTube OAuth token unavailable".to_string())?;
+        let (_, chat_id) = self
+            .fetch_active_youtube_broadcast(&token)
+            .await
+            .map_err(|_| "Failed to query active YouTube broadcast".to_string())?
+            .filter(|(_, cid)| !cid.is_empty())
+            .ok_or_else(|| "No active YouTube live broadcast chat found".to_string())?;
+        let payload = serde_json::json!({
+            "snippet": {
+                "liveChatId": chat_id,
+                "type": "textMessageEvent",
+                "textMessageDetails": {
+                    "messageText": clean
+                }
+            }
+        });
+        let resp = self
+            .http
+            .post("https://youtube.googleapis.com/youtube/v3/liveChat/messages?part=snippet")
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("YouTube chat send failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("YouTube chat send HTTP {}", resp.status().as_u16()));
+        }
+        Ok(())
     }
 
     pub fn format_command_reply(&self, text: &str) -> Option<Vec<String>> {
@@ -159,7 +339,30 @@ impl ChatHub {
                         "[Chat] Connected to Twitch IRC #{channel} (authenticated={authed})"
                     );
 
-                    'ws_loop: while let Some(frame) = ws.next().await {
+                    let mut twitch_out_rx = self.twitch_out_tx.subscribe();
+                    'ws_loop: loop {
+                        let frame = tokio::select! {
+                            out = twitch_out_rx.recv() => {
+                                if let Ok(text) = out {
+                                    if authed {
+                                        if let Err(err) = ws
+                                            .send(Message::Text(
+                                                format!("PRIVMSG #{channel} :{text}").into(),
+                                            ))
+                                            .await
+                                        {
+                                            log::warn!("[Chat] Failed to send outbound Twitch IRC message: {err}");
+                                            break 'ws_loop;
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            next = ws.next() => match next {
+                                Some(f) => f,
+                                None => break 'ws_loop,
+                            }
+                        };
                         let raw = match frame {
                             Ok(Message::Text(text)) => text,
                             Ok(Message::Ping(payload)) => {

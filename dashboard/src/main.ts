@@ -6,6 +6,7 @@ const SLIDES = [
   { id: 'flappiest', label: 'Flappiest', dot: '#ffa033' },
   { id: 'ddos', label: 'DDoS Mitigation', dot: '#d296ff' },
   { id: 'seizures', label: 'Seizures', dot: '#f6c453' },
+  { id: 'latency', label: 'Ping Looking Glass', dot: '#38bdf8' },
   { id: 'vulnerabilities', label: 'Exploited CVEs', dot: '#ff809e' },
   { id: 'countries', label: 'Volatility', dot: '#ff6b4a' },
   { id: 'rpki', label: 'RPKI', dot: '#00f5a0' },
@@ -2372,6 +2373,50 @@ function renderStatus(st) {
     $('stab-recap-pill').classList.toggle('is-on', pubOn);
   }
 
+  const pcfgLive = st.poll_config || {};
+  const ap = st.active_poll || {};
+  const pollBadge = $('poll-badge');
+  const pollStatusEl = $('poll-status-text');
+  const btnPollReveal = $('btn-poll-reveal');
+  const btnPollCancel = $('btn-poll-cancel');
+  if (pollBadge && pollStatusEl) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (ap.phase === 'open') {
+      const rem = Math.max(0, (ap.closes_at || 0) - nowSec);
+      const mins = Math.floor(rem / 60);
+      const secs = String(rem % 60).padStart(2, '0');
+      pollBadge.textContent = `Open · ${mins}:${secs}`;
+      pollBadge.className = 'badge is-ok';
+      const votePart = ap.total_votes > 0 ? ` · ${ap.total_votes} votes` : '';
+      pollStatusEl.textContent = `${ap.question || 'Active poll'}${votePart}`;
+      if (btnPollReveal) btnPollReveal.hidden = false;
+      if (btnPollCancel) btnPollCancel.hidden = false;
+    } else if (ap.phase === 'reveal') {
+      pollBadge.textContent = 'Revealing';
+      pollBadge.className = 'badge is-info';
+      pollStatusEl.textContent = `Answer: ${ap.answer_headline || ''}`;
+      if (btnPollReveal) btnPollReveal.hidden = true;
+      if (btnPollCancel) btnPollCancel.hidden = false;
+    } else if (pcfgLive.enabled) {
+      const rem = Math.max(0, (ap.next_poll_at || 0) - nowSec);
+      const mins = Math.ceil(rem / 60);
+      pollBadge.textContent = 'Enabled';
+      pollBadge.className = 'badge is-ok';
+      pollStatusEl.textContent =
+        rem > 0
+          ? `Next automatic poll in ~${mins} min (every ${pcfgLive.interval_minutes || 30} min).`
+          : `Automatic polls enabled (every ${pcfgLive.interval_minutes || 30} min).`;
+      if (btnPollReveal) btnPollReveal.hidden = true;
+      if (btnPollCancel) btnPollCancel.hidden = true;
+    } else {
+      pollBadge.textContent = 'Off';
+      pollBadge.className = 'badge is-neutral';
+      pollStatusEl.textContent = 'Periodic polls are paused.';
+      if (btnPollReveal) btnPollReveal.hidden = true;
+      if (btnPollCancel) btnPollCancel.hidden = true;
+    }
+  }
+
   if (!formsHydrated) {
     formsHydrated = true;
     const ov = st.overlay || {};
@@ -2407,6 +2452,13 @@ function renderStatus(st) {
     $('pip-y').value = pip.y ?? 120;
     $('pip-opacity').value = String(Math.round((pip.opacity ?? 1) * 100));
     $('pip-op-lbl').textContent = `${Math.round((pip.opacity ?? 1) * 100)}%`;
+
+    const pcfg = st.poll_config || {};
+    if ($('poll-enabled')) $('poll-enabled').checked = pcfg.enabled !== false;
+    if ($('poll-interval')) $('poll-interval').value = String(pcfg.interval_minutes || 30);
+    if ($('poll-duration')) $('poll-duration').value = String(Math.max(1, Math.round((pcfg.duration_seconds || 300) / 60)));
+    if ($('poll-yt')) $('poll-yt').checked = pcfg.post_youtube !== false;
+    if ($('poll-tw')) $('poll-tw').checked = pcfg.post_twitch !== false;
 
     const meta = st.metadata || {};
     $('meta-yt-title').value = meta.youtube_title || '';
@@ -4171,6 +4223,47 @@ $('timelapse-schedule-form')?.addEventListener('submit', async (ev) => {
   });
   syncTimelapseScheduleUI();
   showToast('Timelapse schedule saved');
+  await refreshAll();
+});
+
+async function savePollSettings(toastLabel: string) {
+  await rpc.updatePollConfig({
+    enabled: !!$('poll-enabled')?.checked,
+    interval_minutes: Number($('poll-interval')?.value) || 30,
+    duration_seconds: Math.max(30, (Number($('poll-duration')?.value) || 5) * 60),
+    reveal_seconds: 30,
+    post_youtube: !!$('poll-yt')?.checked,
+    post_twitch: !!$('poll-tw')?.checked,
+  });
+  showToast(toastLabel);
+  await refreshAll();
+}
+
+$('poll-form')?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  await savePollSettings('Poll settings saved');
+});
+
+$('poll-enabled')?.addEventListener('change', async () => {
+  const on = !!$('poll-enabled')?.checked;
+  await savePollSettings(on ? 'Periodic stream polls enabled' : 'Periodic stream polls paused');
+});
+
+$('btn-poll-start')?.addEventListener('click', async () => {
+  await rpc.controlPoll('start_now');
+  showToast('Started new stream poll');
+  await refreshAll();
+});
+
+$('btn-poll-reveal')?.addEventListener('click', async () => {
+  await rpc.controlPoll('reveal_now');
+  showToast('Closed poll and revealing answer');
+  await refreshAll();
+});
+
+$('btn-poll-cancel')?.addEventListener('click', async () => {
+  await rpc.controlPoll('cancel');
+  showToast('Cancelled active poll');
   await refreshAll();
 });
 

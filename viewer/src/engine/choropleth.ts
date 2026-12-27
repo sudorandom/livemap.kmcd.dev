@@ -5,7 +5,7 @@ import type {
   VolatileCountryItem,
 } from '../grpc/liveMapClient';
 
-export type MapLens = 'live' | 'rpki' | 'ipv6' | 'volatility' | 'seizures' | 'backbone';
+export type MapLens = 'live' | 'rpki' | 'ipv6' | 'volatility' | 'seizures' | 'latency' | 'backbone';
 
 interface ColorStop {
   t: number;
@@ -333,6 +333,12 @@ export const LENS_LEGEND: Record<
     highLabel: 'Highest',
     gradient: `linear-gradient(90deg, ${SEIZURE_STOPS.map(({ t, r, g, b }) =>
       `rgb(${r}, ${g}, ${b}) ${t * 100}%`).join(', ')})`,
+  },
+  latency: {
+    label: 'Live Round-Trip Ping',
+    lowLabel: '< 70 ms',
+    highLabel: '220+ ms',
+    gradient: 'linear-gradient(90deg, #34d399 0%, #38bdf8 38%, #fbbf24 72%, #fb7185 100%)',
   },
   backbone: {
     label: 'Peering & Cables',

@@ -367,6 +367,44 @@ message CoordinatorStatus {
     TimelapseScheduleConfig timelapse_schedule = 19;
     TimelapseStatus timelapse_status = 20;
     repeated QueueMetric queues = 21;
+    PollConfig poll_config = 22;
+    ActivePollState active_poll = 23;
+}
+
+message PollConfig {
+    bool enabled = 1;
+    uint32 interval_minutes = 2;
+    uint32 duration_seconds = 3;
+    uint32 reveal_seconds = 4;
+    bool post_youtube = 5;
+    bool post_twitch = 6;
+}
+
+message PollOptionState {
+    string text = 1;
+    uint32 votes = 2;
+}
+
+message ActivePollState {
+    string id = 1;
+    string category = 2;
+    string phase = 3;
+    string question = 4;
+    repeated PollOptionState options = 5;
+    uint32 correct_index = 6;
+    string answer_headline = 7;
+    string answer_detail = 8;
+    uint32 total_votes = 9;
+    int64 opened_at = 10;
+    int64 closes_at = 11;
+    int64 reveal_until = 12;
+    int64 next_poll_at = 13;
+    bool youtube_active = 14;
+    bool twitch_active = 15;
+}
+
+message PollActionRequest {
+    string action = 1;
 }
 
 message StreamKeysStatus {
@@ -503,6 +541,7 @@ message ViewerCommand {
     bool audio_playing = 5;
     bool reload = 6;
     OverlayMessageConfig vertical_overlay = 7;
+    ActivePollState active_poll = 8;
 }
 
 message ViewerTelemetry {
@@ -639,4 +678,6 @@ service CoordinatorService {
     rpc UpdateDailySchedule(DailyScheduleConfig) returns (DailyScheduleConfig);
     rpc UpdateTimelapseSchedule(TimelapseScheduleConfig) returns (TimelapseScheduleConfig);
     rpc TriggerDailyUpload(TriggerDailyUploadRequest) returns (Ack);
+    rpc UpdatePollConfig(PollConfig) returns (PollConfig);
+    rpc ControlPoll(PollActionRequest) returns (ActivePollState);
 }

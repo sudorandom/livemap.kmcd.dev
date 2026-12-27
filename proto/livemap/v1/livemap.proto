@@ -329,6 +329,7 @@ service LiveMapService {
     rpc GetActivityHistory(GetActivityHistoryRequest) returns (GetActivityHistoryResponse);
     rpc GetRecentVulnerabilities(GetRecentVulnerabilitiesRequest) returns (GetRecentVulnerabilitiesResponse);
     rpc GetSeizures(GetSeizuresRequest) returns (GetSeizuresResponse);
+    rpc GetLatencyMesh(GetLatencyMeshRequest) returns (GetLatencyMeshResponse);
 }
 
 message CloudflareOutage {
@@ -519,4 +520,47 @@ message SeizureRecord {
 
 message GetSeizuresResponse {
     repeated SeizureRecord seizures = 1;
+}
+
+message GetLatencyMeshRequest {}
+
+message LatencyHub {
+    string id = 1;
+    string city = 2;
+    string country = 3;
+    string region = 4;
+    float lat = 5;
+    float lon = 6;
+    uint32 anchor_probe_id = 7;
+    uint32 measurement_id = 8;
+}
+
+message LatencyLink {
+    string from_id = 1;
+    string to_id = 2;
+    string from_city = 3;
+    string to_city = 4;
+    string from_country = 5;
+    string to_country = 6;
+    string from_region = 7;
+    string to_region = 8;
+    float from_lat = 9;
+    float from_lon = 10;
+    float to_lat = 11;
+    float to_lon = 12;
+    float rtt_ms = 13;
+    float distance_km = 14;
+    float fiber_floor_ms = 15;
+    float vacuum_floor_ms = 16;
+    float fiber_ratio = 17;
+    uint32 sample_count = 18;
+    int64 measured_at = 19;
+    bool in_mesh = 20;
+}
+
+message GetLatencyMeshResponse {
+    repeated LatencyHub hubs = 1;
+    repeated LatencyLink links = 2;
+    int64 updated_at = 3;
+    string source = 4;
 }

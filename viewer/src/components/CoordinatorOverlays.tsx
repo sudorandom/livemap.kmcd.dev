@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import type {
   CoordinatorOverlayState,
+  CoordinatorPollState,
   CoordinatorTrackState,
 } from '../grpc/coordinatorClient';
+import { StreamPollOverlay } from './StreamPollOverlay';
 
 interface CoordinatorOverlaysProps {
   overlay: CoordinatorOverlayState | null;
   track: CoordinatorTrackState | null;
+  poll?: CoordinatorPollState | null;
+  verticalMode?: boolean;
   showTrackOverlay: boolean;
   cleanMode: boolean;
 }
@@ -14,6 +18,8 @@ interface CoordinatorOverlaysProps {
 export function CoordinatorOverlays({
   overlay,
   track,
+  poll = null,
+  verticalMode = false,
   showTrackOverlay,
   cleanMode,
 }: CoordinatorOverlaysProps) {
@@ -126,6 +132,8 @@ export function CoordinatorOverlays({
           )}
         </div>
       )}
+
+      <StreamPollOverlay poll={poll} verticalMode={verticalMode} cleanMode={cleanMode} />
     </>
   );
 }

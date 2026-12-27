@@ -32,6 +32,7 @@ pub mod city_ips;
 pub mod classifier;
 pub mod cloudflare;
 pub mod db;
+pub mod latency;
 pub mod map;
 mod mitigations;
 pub mod seizures;
@@ -49,9 +50,12 @@ use classifier::{
 use db::{ClassificationStats, Db};
 use map::Geolocation;
 
-connectrpc::include_generated!();
+#[allow(clippy::wrong_self_convention)]
+mod proto_gen {
+    connectrpc::include_generated!();
+}
 
-pub use livemap::v1 as livemap_proto;
+pub use proto_gen::livemap::v1 as livemap_proto;
 
 const FILE_DESCRIPTOR_SET: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/livemap_descriptor.bin"));
@@ -219,6 +223,7 @@ struct AppState {
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
     cisa_cache: Arc<RwLock<livemap_proto::GetRecentVulnerabilitiesResponse>>,
     seizure_cache: Arc<RwLock<Vec<seizures::SeizureRecord>>>,
+    latency_cache: Arc<RwLock<livemap_proto::GetLatencyMeshResponse>>,
     city_ips: city_ips::CityIpsCache,
     activity_ring: RwLock<RollingActivityRing>,
     metric_history: RwLock<Vec<livemap_proto::MetricHistoryPoint>>,
@@ -376,6 +381,14 @@ impl LiveMapTrait for LiveMapServiceImpl {
             seizures,
             ..Default::default()
         }))
+    }
+
+    async fn get_latency_mesh(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, livemap_proto::GetLatencyMeshRequest>,
+    ) -> ServiceResult<livemap_proto::GetLatencyMeshResponse> {
+        Ok(Response::new(self.state.latency_cache.read().clone()))
     }
 
     async fn get_cloudflare_outages(
@@ -2328,6 +2341,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             records
         })),
+        latency_cache: Arc::default(),
         city_ips: city_ips::CityIpsCache::new(),
         activity_ring: RwLock::new(RollingActivityRing::new()),
         metric_history: RwLock::new(initial_metric_history),
@@ -2336,6 +2350,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     cisa::spawn_poller(app_state.cisa_cache.clone());
+    latency::spawn_latency_poller(app_state.latency_cache.clone());
     let seizure_tx = seizures::spawn_seizure_tracker(
         db.clone(),
         classifier.clone(),
@@ -4016,6 +4031,7 @@ mod connect_rpc_tests {
             country_network_stats: RwLock::new(Vec::new()),
             cisa_cache: Arc::default(),
             seizure_cache: Arc::new(RwLock::new(Vec::new())),
+            latency_cache: Arc::default(),
             cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache {
                 outages: Vec::new(),
                 configured: true,

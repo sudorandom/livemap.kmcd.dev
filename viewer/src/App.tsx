@@ -5,6 +5,7 @@ import { SnowOverlay } from './components/SnowOverlay';
 import { activeAlertCountries, CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { CoordinatorOverlays } from './components/CoordinatorOverlays';
 import { FlappingMarkers } from './components/FlappingMarkers';
+import { LatencyMeshOverlay } from './components/LatencyMeshOverlay';
 import { SeizureMarkers } from './components/SeizureMarkers';
 import { Ipv6LabelsOverlay } from './components/Ipv6LabelsOverlay';
 import { MitigationMarkers } from './components/MitigationMarkers';
@@ -92,6 +93,7 @@ function readConfigFromUrl(): ViewerConfig {
     lensRaw === 'ipv6' ||
     lensRaw === 'volatility' ||
     lensRaw === 'seizures' ||
+    lensRaw === 'latency' ||
     lensRaw === 'backbone'
       ? lensRaw
       : 'auto';
@@ -284,6 +286,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     overlay: null,
     verticalOverlay: null,
     track: null,
+    activePoll: null,
   });
   const activeSlideRef = useRef<SlideId>(activeSlide);
   const measuredFpsRef = useRef<number>(initialConfig.targetFps);
@@ -565,6 +568,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           'ipv6',
           'volatility',
           'seizures',
+          'latency',
           'backbone',
           'live',
         ];
@@ -602,9 +606,10 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     if (activeSlide === 'ipv6') return 'ipv6';
     if (activeSlide === 'countries') return 'volatility';
     if (activeSlide === 'seizures' && telemetry.seizures.length > 0) return 'seizures';
+    if (activeSlide === 'latency' && telemetry.latencyLinks.length > 0) return 'latency';
     if (activeSlide === 'backbone') return 'backbone';
     return 'live';
-  }, [lensOverride, activeSlide, telemetry.seizures.length]);
+  }, [lensOverride, activeSlide, telemetry.seizures.length, telemetry.latencyLinks.length]);
 
   const activeChoroplethLut = useMemo(
     () =>
@@ -625,11 +630,14 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
   const showMitigationMap = !minimalUi && activeSlide === 'ddos';
   const showFlappingMap = !minimalUi && activeSlide === 'flappiest' && telemetry.flappingCountries.length > 0;
   const isBackboneLens = desiredMapLens === 'backbone';
+  const isLatencyLens = desiredMapLens === 'latency';
   const effectiveMapLens: MapLens = isBackboneLens
     ? 'backbone'
-    : activeChoroplethLut
-      ? desiredMapLens
-      : 'live';
+    : isLatencyLens
+      ? 'latency'
+      : activeChoroplethLut
+        ? desiredMapLens
+        : 'live';
 
   useEffect(() => {
     const renderer = rendererRef.current;
@@ -734,6 +742,16 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
               aspect={aspect}
             />
           </OverlayLayer>
+          <OverlayLayer active={effectiveMapLens === 'latency'}>
+            <LatencyMeshOverlay
+              visible
+              hubs={telemetry.latencyHubs}
+              links={telemetry.latencyLinks}
+              camera={GLOBAL_CAMERA}
+              mapScale={rendererRef.current?.getMapScale() ?? 0.80}
+              aspect={aspect}
+            />
+          </OverlayLayer>
           <OverlayLayer active={effectiveMapLens === 'ipv6'}>
             <Ipv6LabelsOverlay
               visible
@@ -786,6 +804,8 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         <CoordinatorOverlays
           overlay={remoteState.verticalOverlay}
           track={null}
+          poll={remoteState.activePoll}
+          verticalMode
           showTrackOverlay={false}
           cleanMode={false}
         />
@@ -806,10 +826,11 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     >
       {mapStage}
 
-      {/* Coordinator Overlays: Soundtrack Title + Custom Producer Banner */}
+      {/* Coordinator Overlays: Soundtrack Title + Custom Producer Banner + Stream Poll */}
       <CoordinatorOverlays
         overlay={remoteState.overlay}
         track={remoteState.track}
+        poll={remoteState.activePoll}
         showTrackOverlay={remoteState.showTrackOverlay && !effectiveHideUi}
         cleanMode={effectiveHideUi}
       />

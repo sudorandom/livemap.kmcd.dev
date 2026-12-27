@@ -23,6 +23,8 @@ import {
   type OutputStatus,
   type OverlayMessageConfig,
   type PipConfig,
+  type PollConfig,
+  type ActivePollState,
   type PreviewMeta,
   type QueueMetric,
   type ResourceSlice,
@@ -436,6 +438,37 @@ function mapDailySchedule(s?: DailyScheduleConfig) {
   };
 }
 
+function mapPollConfig(c?: PollConfig) {
+  return {
+    enabled: c ? !!c.enabled : true,
+    interval_minutes: c?.intervalMinutes || 30,
+    duration_seconds: c?.durationSeconds || 300,
+    reveal_seconds: c?.revealSeconds || 30,
+    post_youtube: c ? !!c.postYoutube : true,
+    post_twitch: c ? !!c.postTwitch : true,
+  };
+}
+
+function mapActivePoll(p?: ActivePollState) {
+  return {
+    id: p?.id ?? '',
+    category: p?.category ?? '',
+    phase: p?.phase || 'idle',
+    question: p?.question ?? '',
+    options: (p?.options ?? []).map((o) => ({ text: o.text, votes: o.votes })),
+    correct_index: p?.correctIndex ?? 0,
+    answer_headline: p?.answerHeadline ?? '',
+    answer_detail: p?.answerDetail ?? '',
+    total_votes: p?.totalVotes ?? 0,
+    opened_at: Number(p?.openedAt ?? 0n),
+    closes_at: Number(p?.closesAt ?? 0n),
+    reveal_until: Number(p?.revealUntil ?? 0n),
+    next_poll_at: Number(p?.nextPollAt ?? 0n),
+    youtube_active: !!p?.youtubeActive,
+    twitch_active: !!p?.twitchActive,
+  };
+}
+
 function mapTimelapseSchedule(s?: TimelapseScheduleConfig) {
   return {
     enabled: !!s?.enabled,
@@ -536,6 +569,8 @@ function mapStatus(st: CoordinatorStatus) {
     public_hostname: st.publicHostname,
     public_origin: st.publicOrigin,
     queues: (st.queues ?? []).map(mapQueue),
+    poll_config: mapPollConfig(st.pollConfig),
+    active_poll: mapActivePoll(st.activePoll),
   };
 }
 
@@ -1079,5 +1114,29 @@ export const rpc = {
   async triggerDailyUpload(dryRun: boolean, hours = 24, durationSec = 45, privacy = '') {
     const res = await coordinatorClient.triggerDailyUpload({ dryRun, hours, durationSec, privacy });
     return { ok: res.ok, message: res.message };
+  },
+
+  async updatePollConfig(cfg: {
+    enabled: boolean;
+    interval_minutes: number;
+    duration_seconds: number;
+    reveal_seconds?: number;
+    post_youtube: boolean;
+    post_twitch: boolean;
+  }) {
+    const res = await coordinatorClient.updatePollConfig({
+      enabled: cfg.enabled,
+      intervalMinutes: cfg.interval_minutes,
+      durationSeconds: cfg.duration_seconds,
+      revealSeconds: cfg.reveal_seconds ?? 30,
+      postYoutube: cfg.post_youtube,
+      postTwitch: cfg.post_twitch,
+    });
+    return mapPollConfig(res);
+  },
+
+  async controlPoll(action: 'start_now' | 'reveal_now' | 'cancel') {
+    const res = await coordinatorClient.controlPoll({ action });
+    return mapActivePoll(res);
   },
 };

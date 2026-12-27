@@ -31,6 +31,29 @@ export interface CoordinatorTrackState {
   playing: boolean;
 }
 
+export interface CoordinatorPollOption {
+  text: string;
+  votes: number;
+}
+
+export interface CoordinatorPollState {
+  id: string;
+  category: string;
+  phase: 'idle' | 'open' | 'reveal';
+  question: string;
+  options: CoordinatorPollOption[];
+  correctIndex: number;
+  answerHeadline: string;
+  answerDetail: string;
+  totalVotes: number;
+  openedAt: number;
+  closesAt: number;
+  revealUntil: number;
+  nextPollAt: number;
+  youtubeActive: boolean;
+  twitchActive: boolean;
+}
+
 export interface CoordinatorRemoteState {
   connected: boolean;
   controlledSlide: SlideId | null;
@@ -42,6 +65,7 @@ export interface CoordinatorRemoteState {
   overlay: CoordinatorOverlayState | null;
   verticalOverlay: CoordinatorOverlayState | null;
   track: CoordinatorTrackState | null;
+  activePoll: CoordinatorPollState | null;
 }
 
 const VALID_SLIDES = new Set<string>([
@@ -51,6 +75,7 @@ const VALID_SLIDES = new Set<string>([
   'flappiest',
   'ddos',
   'seizures',
+  'latency',
   'vulnerabilities',
   'countries',
   'rpki',
@@ -86,6 +111,7 @@ function parseCommand(cmd: ViewerCommand): Omit<CoordinatorRemoteState, 'connect
     rawLens === 'ipv6' ||
     rawLens === 'volatility' ||
     rawLens === 'seizures' ||
+    rawLens === 'latency' ||
     rawLens === 'backbone' ||
     rawLens === 'auto'
       ? rawLens
@@ -128,6 +154,28 @@ function parseCommand(cmd: ViewerCommand): Omit<CoordinatorRemoteState, 'connect
       }
     : null;
 
+  const rawPoll = cmd.activePoll;
+  const activePoll: CoordinatorPollState | null =
+    rawPoll && (rawPoll.phase === 'open' || rawPoll.phase === 'reveal')
+      ? {
+          id: rawPoll.id,
+          category: rawPoll.category,
+          phase: rawPoll.phase,
+          question: rawPoll.question,
+          options: rawPoll.options.map((o) => ({ text: o.text, votes: o.votes })),
+          correctIndex: rawPoll.correctIndex,
+          answerHeadline: rawPoll.answerHeadline,
+          answerDetail: rawPoll.answerDetail,
+          totalVotes: rawPoll.totalVotes,
+          openedAt: Number(rawPoll.openedAt),
+          closesAt: Number(rawPoll.closesAt),
+          revealUntil: Number(rawPoll.revealUntil),
+          nextPollAt: Number(rawPoll.nextPollAt),
+          youtubeActive: rawPoll.youtubeActive,
+          twitchActive: rawPoll.twitchActive,
+        }
+      : null;
+
   return {
     controlledSlide,
     autoCyclePaused: view ? !view.autoCycle : false,
@@ -138,6 +186,7 @@ function parseCommand(cmd: ViewerCommand): Omit<CoordinatorRemoteState, 'connect
     overlay,
     verticalOverlay,
     track,
+    activePoll,
   };
 }
 

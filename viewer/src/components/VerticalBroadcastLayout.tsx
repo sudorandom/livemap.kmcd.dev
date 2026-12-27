@@ -28,6 +28,7 @@ const SLIDE_META: Record<SlideId, { title: string; dot: string }> = {
   flappiest: { title: 'Flappiest ASNs', dot: '#ffa033' },
   ddos: { title: 'DDoS Mitigation', dot: '#d296ff' },
   seizures: { title: 'Seizures', dot: '#f6c453' },
+  latency: { title: 'Ping Looking Glass', dot: '#38bdf8' },
   rpki: { title: 'RPKI Security', dot: '#00f5a0' },
   ipv6: { title: 'IPv6 Adoption', dot: '#7b9dff' },
   countries: { title: 'Volatility', dot: '#ff6b4a' },
@@ -40,6 +41,7 @@ const LENS_LABEL: Partial<Record<MapLens, string>> = {
   ipv6: 'IPv6 Map',
   volatility: 'Volatility Map',
   seizures: 'Seizures Map',
+  latency: 'Ping Looking Glass',
   backbone: 'Subsea Backbone',
 };
 
@@ -50,6 +52,7 @@ const ROTATION_ORDER: SlideId[] = [
   'flappiest',
   'ddos',
   'seizures',
+  'latency',
   'rpki',
   'ipv6',
   'countries',
@@ -191,6 +194,7 @@ export function VerticalBroadcastLayout({
     if (telemetry.flappiestNetworks.length > 0) list.push('flappiest');
     if (telemetry.mitigations.length > 0) list.push('ddos');
     if (telemetry.seizures.length > 0) list.push('seizures');
+    if (telemetry.latencyLinks.length > 0) list.push('latency');
     if (
       telemetry.rpki.validIpv4 + telemetry.rpki.invalidIpv4 + telemetry.rpki.notFoundIpv4 > 0n
     ) {
@@ -577,7 +581,11 @@ export function VerticalBroadcastLayout({
           {activeSlide === 'states' && (
             <div className="flex-1 flex flex-col justify-between" style={{ gap: u(1.6) }}>
               {topStateRows.map((row) => {
-                const active = row.rate > 0 || row.ipv4PrefixCount > 0;
+                const active =
+                  row.rate >= 0.05 ||
+                  row.asnCount > 0 ||
+                  row.ipv4PrefixCount > 0 ||
+                  row.ipv6PrefixCount > 0;
                 const pct = active
                   ? Math.max(10, Math.min(100, (Math.log10(row.rate + 1) / Math.log10(maxStateRate + 1)) * 100))
                   : 0;
@@ -804,6 +812,41 @@ export function VerticalBroadcastLayout({
                       </div>
                       <div className="text-[#9eb6cf] uppercase font-semibold" style={{ fontSize: u(1.9), marginTop: u(0.35) }}>
                         {row.metricLabel}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {/* LATENCY: Ping Looking Glass */}
+          {activeSlide === 'latency' && (
+            <div className="flex-1 flex flex-col justify-around" style={{ gap: u(1.4) }}>
+              {(telemetry.latencyLinks.filter((l) => l.inMesh).length > 0
+                ? telemetry.latencyLinks.filter((l) => l.inMesh)
+                : telemetry.latencyLinks
+              )
+                .slice(0, 4)
+                .map((link) => (
+                  <div
+                    key={`${link.fromId}-${link.toId}`}
+                    className="flex-1 bg-[rgba(12,24,42,0.86)] border border-[#38bdf8]/40 flex items-center justify-between"
+                    style={{ borderRadius: u(1.4), padding: `${u(1.4)} ${u(2.1)}`, gap: u(1.5) }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#f4f8fd] truncate leading-tight" style={{ fontSize: u(3.1) }}>
+                        {link.fromCity} ↔ {link.toCity}
+                      </div>
+                      <div className="font-mono-num text-[#9ab4cf] truncate" style={{ fontSize: u(2.0), marginTop: u(0.35) }}>
+                        {Math.round(link.distanceKm).toLocaleString()} km · ⅔c floor {Math.round(link.fiberFloorMs)} ms
+                      </div>
+                    </div>
+                    <div className="font-mono-num text-right shrink-0">
+                      <div className="font-bold text-[#7dd3fc] leading-none" style={{ fontSize: u(3.5) }}>
+                        {Math.round(link.rttMs)} ms
+                      </div>
+                      <div className="text-[#9eb6cf] uppercase font-semibold" style={{ fontSize: u(1.75), marginTop: u(0.3) }}>
+                        {link.fiberRatio.toFixed(1)}× floor
                       </div>
                     </div>
                   </div>
