@@ -193,6 +193,7 @@ export interface SeizedAsnItem {
   totalIpv4Ips?: number;
   totalPrefixes?: number;
   seizedPct?: number;
+  seizedAtTs?: number;
 }
 
 export interface SeizureLocationItem {
@@ -222,6 +223,7 @@ export interface SeizureItem {
   firstSeenTs: number;
   lastSeenTs: number;
   rdapCheckedTs: number;
+  seizedAtTs?: number;
 }
 
 export interface TelemetrySnapshot {
@@ -1024,6 +1026,7 @@ export class ConnectLiveMapClient {
             totalIpv4Ips: Number(a.totalIpv4Ips),
             totalPrefixes: a.totalPrefixes,
             seizedPct: a.seizedPct,
+            seizedAtTs: Number(a.seizedAtTs),
           })),
           prefixCount: s.prefixCount,
           ipv4Ips: Number(s.ipv4Ips),
@@ -1043,6 +1046,7 @@ export class ConnectLiveMapClient {
           firstSeenTs: Number(s.firstSeenTs),
           lastSeenTs: Number(s.lastSeenTs),
           rdapCheckedTs: Number(s.rdapCheckedTs),
+          seizedAtTs: Number(s.seizedAtTs),
         }));
         this.callbacks.onTelemetryUpdate((prev) => ({
           ...prev,

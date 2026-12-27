@@ -13,7 +13,20 @@ interface AffectedNetworkRow {
   agencyAsn: number;
   seizedPct: number | null;
   fallbackBlocks: number;
+  seizedAtTs: number;
   sortWeight: number;
+}
+
+function formatSeizureDate(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 
 interface SeizingAgencyRow {
@@ -62,6 +75,7 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
             agencyAsn: s.agencyAsn,
             seizedPct: pct,
             fallbackBlocks: victim.prefixCount,
+            seizedAtTs: victim.seizedAtTs || s.seizedAtTs || 0,
             sortWeight: victim.prefixCount,
           });
         }
@@ -74,6 +88,7 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
           agencyAsn: s.agencyAsn,
           seizedPct: null,
           fallbackBlocks: s.prefixCount,
+          seizedAtTs: s.seizedAtTs || 0,
           sortWeight: s.prefixCount,
         });
       }
@@ -133,9 +148,14 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
             const asnTag = `AS${row.asn}`;
             const hasDistinctName = row.name && row.name !== asnTag;
             const isAgencyFallback = row.agencyLabel === 'Law enforcement sinkhole';
+            const dateStr = formatSeizureDate(row.seizedAtTs);
             const subtitle = isAgencyFallback
-              ? 'Active law enforcement sinkhole'
-              : `Seized by ${row.agencyLabel} · AS${row.agencyAsn}`;
+              ? dateStr
+                ? `Law enforcement sinkhole · ${dateStr}`
+                : 'Active law enforcement sinkhole'
+              : dateStr
+                ? `Seized by ${row.agencyLabel} · ${dateStr}`
+                : `Seized by ${row.agencyLabel} · AS${row.agencyAsn}`;
             const barWidth = row.seizedPct !== null ? Math.max(6, Math.min(100, row.seizedPct)) : 100;
 
             return (

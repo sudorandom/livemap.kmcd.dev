@@ -560,6 +560,19 @@ function buildChevronIcon() {
   return svg;
 }
 
+function formatSeizureDate(ts) {
+  const n = Number(ts || 0);
+  if (!Number.isFinite(n) || n <= 0) return '--';
+  const d = new Date(n * 1000);
+  if (Number.isNaN(d.getTime())) return '--';
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 function renderSeizures(data, tab) {
   const seizures = Array.isArray(data.seizures) ? data.seizures : [];
   if (!seizures.length) {
@@ -596,6 +609,7 @@ function renderSeizures(data, tab) {
             country: String(p.country || '').trim().toUpperCase(),
             city: String(p.city || '').trim(),
             formerAsn: Number(p.formerAsn || 0),
+            seizedAtTs: Number(p.seizedAtTs || s.seizedAtTs || 0),
           }))
         : Array.isArray(s.samplePrefixes)
           ? s.samplePrefixes.map((cidr) => ({
@@ -603,6 +617,7 @@ function renderSeizures(data, tab) {
               country: '',
               city: '',
               formerAsn: 0,
+              seizedAtTs: Number(s.seizedAtTs || 0),
             }))
           : [];
 
@@ -642,6 +657,7 @@ function renderSeizures(data, tab) {
         totalBlocks,
         ipv4Ips: vIps,
         seizedPct: pct,
+        seizedAtTs: Number(v.seizedAtTs || s.seizedAtTs || 0),
         agencyAsn: s.agencyAsn,
         agencyShort,
         agencyFull,
@@ -662,6 +678,7 @@ function renderSeizures(data, tab) {
         totalBlocks: 0,
         ipv4Ips: Number(s.ipv4Ips || 0),
         seizedPct: null,
+        seizedAtTs: Number(s.seizedAtTs || 0),
         agencyAsn: s.agencyAsn,
         agencyShort,
         agencyFull,
@@ -683,6 +700,7 @@ function renderSeizures(data, tab) {
           totalBlocks: 0,
           ipv4Ips: Math.max(0, Number(s.ipv4Ips || 0) - attributedIpv4Ips),
           seizedPct: null,
+          seizedAtTs: Number(s.seizedAtTs || 0),
           agencyAsn: s.agencyAsn,
           agencyShort,
           agencyFull,
@@ -749,7 +767,7 @@ function renderSeizures(data, tab) {
     const detailTr = el('tr', 'snap-detail-row');
     detailTr.id = `seizure-blocks-${n.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
     const td = el('td', 'snap-detail-cell');
-    td.colSpan = 5;
+    td.colSpan = 6;
 
     const panel = el('div', 'snap-detail-panel');
     const bar = el('div', 'snap-detail-bar');
@@ -785,6 +803,7 @@ function renderSeizures(data, tab) {
         ['IP Block', ''],
         ['Origin Country', ''],
         ['City', ''],
+        ['Seized', 'is-num'],
       ]) {
         innerHr.append(el('th', cls, label));
       }
@@ -799,6 +818,7 @@ function renderSeizures(data, tab) {
           el('td', 'snap-cell-primary mono', p.cidr),
           el('td', '', countryLabel),
           el('td', 'snap-muted', p.city || '--'),
+          el('td', 'is-num mono snap-muted', formatSeizureDate(p.seizedAtTs)),
         );
         innerTbody.append(ptr);
       }
@@ -861,6 +881,7 @@ function renderSeizures(data, tab) {
           ['Network', ''],
           ['Blocks Seized', 'is-num'],
           ['IPv4 IPs', 'is-num'],
+          ['Seized', 'is-num'],
           ['Seizing Agency', ''],
           ['', 'is-action'],
         ]) {
@@ -934,6 +955,7 @@ function renderSeizures(data, tab) {
             tdNet,
             el('td', 'is-num mono snap-accent-amber', blocksText),
             el('td', 'is-num mono', n.ipv4Ips > 0 ? fmtShort(n.ipv4Ips) : '--'),
+            el('td', 'is-num mono snap-muted', formatSeizureDate(n.seizedAtTs)),
             tdAgency,
             tdAction,
           );

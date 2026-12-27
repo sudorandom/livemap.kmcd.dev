@@ -479,6 +479,7 @@ message SeizedAsnInfo {
     uint64 total_ipv4_ips = 5;
     uint32 total_prefixes = 6;
     float seized_pct = 7;
+    int64 seized_at_ts = 8;
 }
 
 message SeizedLocation {
@@ -494,6 +495,7 @@ message SeizedPrefix {
     string country = 2;
     string city = 3;
     uint32 former_asn = 4;
+    int64 seized_at_ts = 5;
 }
 
 message SeizureRecord {
@@ -516,6 +518,7 @@ message SeizureRecord {
     int64 last_seen_ts = 17;
     int64 rdap_checked_ts = 18;
     repeated SeizedPrefix prefixes = 19;
+    int64 seized_at_ts = 20;
 }
 
 message GetSeizuresResponse {

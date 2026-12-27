@@ -68,6 +68,8 @@ pub struct SeizedAsnInfo {
     pub total_prefixes: u32,
     #[serde(default)]
     pub seized_pct: f32,
+    #[serde(default)]
+    pub seized_at_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -87,6 +89,8 @@ pub struct SeizedPrefix {
     pub country: String,
     pub city: String,
     pub former_asn: u32,
+    #[serde(default)]
+    pub seized_at_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -114,6 +118,8 @@ pub struct SeizureRecord {
     pub first_seen_ts: i64,
     pub last_seen_ts: i64,
     pub rdap_checked_ts: i64,
+    #[serde(default)]
+    pub seized_at_ts: i64,
 }
 
 impl SeizureRecord {
@@ -135,6 +141,7 @@ impl SeizureRecord {
                     total_ipv4_ips: a.total_ipv4_ips,
                     total_prefixes: a.total_prefixes,
                     seized_pct: a.seized_pct,
+                    seized_at_ts: a.seized_at_ts,
                     ..Default::default()
                 })
                 .collect(),
@@ -163,6 +170,7 @@ impl SeizureRecord {
                     country: p.country.clone(),
                     city: p.city.clone(),
                     former_asn: p.former_asn,
+                    seized_at_ts: p.seized_at_ts,
                     ..Default::default()
                 })
                 .collect(),
@@ -172,6 +180,7 @@ impl SeizureRecord {
             first_seen_ts: self.first_seen_ts,
             last_seen_ts: self.last_seen_ts,
             rdap_checked_ts: self.rdap_checked_ts,
+            seized_at_ts: self.seized_at_ts,
             ..Default::default()
         }
     }
@@ -313,6 +322,7 @@ impl TakeoverCandidate {
                     total_ipv4_ips: ips,
                     total_prefixes: *count,
                     seized_pct: 100.0,
+                    seized_at_ts: self.first_seen_ts,
                 }
             })
             .collect();
@@ -337,6 +347,7 @@ impl TakeoverCandidate {
                 country: country.clone(),
                 city: city.clone(),
                 former_asn: *old_asn,
+                seized_at_ts: self.first_seen_ts,
             })
             .collect();
         prefixes.sort_by(|a, b| a.country.cmp(&b.country).then_with(|| a.cidr.cmp(&b.cidr)));
@@ -370,6 +381,7 @@ impl TakeoverCandidate {
             first_seen_ts: self.first_seen_ts,
             last_seen_ts: self.last_seen_ts,
             rdap_checked_ts: self.rdap_checked_ts,
+            seized_at_ts: self.first_seen_ts,
         }
     }
 
@@ -1011,6 +1023,185 @@ fn extract_asn_prefixes_from_ripestat(doc: &Value) -> Vec<String> {
     prefixes.into_iter().collect()
 }
 
+/// Parses a RIPEstat UTC timestamp string (`"2026-12-14T16:00:00"` or RFC3339) into Unix seconds.
+fn parse_ripestat_utc_ts(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.timestamp());
+    }
+    chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S")
+        .ok()
+        .map(|ndt| ndt.and_utc().timestamp())
+}
+
+/// Extracts `prefix -> earliest_agency_announced_unix_ts` from a RIPEstat `routing-history`
+/// response for `agency_asn`.
+fn extract_agency_prefix_start_timestamps(doc: &Value, agency_asn: u32) -> HashMap<String, i64> {
+    let mut out = HashMap::new();
+    let Some(by_origin) = doc.pointer("/data/by_origin").and_then(Value::as_array) else {
+        return out;
+    };
+    for entry in by_origin {
+        let origin = entry
+            .get("origin")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0);
+        if origin != agency_asn {
+            continue;
+        }
+        let Some(prefixes) = entry.get("prefixes").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in prefixes {
+            let Some(pfx) = item.get("prefix").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if pfx.is_empty() {
+                continue;
+            }
+            let Some(timelines) = item.get("timelines").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut earliest: Option<i64> = None;
+            for tl in timelines {
+                if let Some(ts) = tl
+                    .get("starttime")
+                    .and_then(Value::as_str)
+                    .and_then(parse_ripestat_utc_ts)
+                {
+                    earliest = Some(earliest.map_or(ts, |prev| prev.min(ts)));
+                }
+            }
+            if let Some(ts) = earliest {
+                out.entry(pfx.to_string())
+                    .and_modify(|prev: &mut i64| *prev = (*prev).min(ts))
+                    .or_insert(ts);
+            }
+        }
+    }
+    out
+}
+
+/// Returns the representative seizure timestamp for a set of prefix takeover timestamps:
+/// the earliest timestamp on the most common UTC takeover day (so 1-2 older agency management
+/// prefixes never skew a coordinated bulk takeover date).
+fn modal_seizure_timestamp(timestamps: &[i64]) -> i64 {
+    let mut by_day: HashMap<i64, (usize, i64)> = HashMap::new();
+    for &ts in timestamps {
+        if ts <= 0 {
+            continue;
+        }
+        let day = ts.div_euclid(86_400);
+        let entry = by_day.entry(day).or_insert((0, ts));
+        entry.0 += 1;
+        entry.1 = entry.1.min(ts);
+    }
+    by_day
+        .into_iter()
+        .max_by(|(day_a, (cnt_a, _)), (day_b, (cnt_b, _))| {
+            cnt_a.cmp(cnt_b).then_with(|| day_a.cmp(day_b))
+        })
+        .map(|(_, (_, earliest_ts))| earliest_ts)
+        .unwrap_or(0)
+}
+
+/// Fetches accurate BGP takeover timestamps (`prefix -> unix_ts`) for prefixes announced by
+/// `agency_asn` using a two-step RIPEstat `routing-history` query:
+/// 1. Broad 3-year lookup to identify takeover wave dates for all prefixes.
+/// 2. Zoomed 28-day window around the top 3 wave dates so RIPEstat drops from multi-day
+///    buckets down to 8-hour precision.
+async fn fetch_agency_seizure_timestamps(
+    client: &reqwest::Client,
+    agency_asn: u32,
+    now: i64,
+) -> HashMap<String, i64> {
+    let start_ts = now.saturating_sub(3 * 365 * 86_400);
+    let starttime = chrono::DateTime::from_timestamp(start_ts, 0)
+        .map(|dt| dt.format("%Y-%m-%dT00:00:00Z").to_string())
+        .unwrap_or_else(|| "2023-01-01T00:00:00Z".to_string());
+    let broad_url = format!(
+        "https://stat.ripe.net/data/routing-history/data.json?resource=AS{agency_asn}&starttime={starttime}"
+    );
+    let Ok(resp) = client
+        .get(&broad_url)
+        .header("User-Agent", "livemap.kmcd.dev/1.0 (BGP seizure timing)")
+        .send()
+        .await
+    else {
+        return HashMap::new();
+    };
+    if !resp.status().is_success() {
+        return HashMap::new();
+    }
+    let Ok(broad_doc) = resp.json::<Value>().await else {
+        return HashMap::new();
+    };
+
+    let mut result = extract_agency_prefix_start_timestamps(&broad_doc, agency_asn);
+    if result.is_empty() {
+        return result;
+    }
+
+    // Group coarse start dates into waves and zoom into the top 3 waves for 8-hour precision.
+    let mut wave_counts: HashMap<i64, usize> = HashMap::new();
+    for &ts in result.values() {
+        let day = ts.div_euclid(86_400);
+        *wave_counts.entry(day).or_insert(0) += 1;
+    }
+    let mut top_waves: Vec<(i64, usize)> = wave_counts.into_iter().collect();
+    top_waves.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    top_waves.truncate(3);
+
+    for (wave_day, _) in top_waves {
+        let wave_ts = wave_day * 86_400;
+        let win_start = wave_ts.saturating_sub(14 * 86_400);
+        let win_end = (wave_ts + 14 * 86_400).min(now);
+        if win_end <= win_start {
+            continue;
+        }
+        let Some(ws_str) = chrono::DateTime::from_timestamp(win_start, 0)
+            .map(|dt| dt.format("%Y-%m-%dT00:00:00Z").to_string())
+        else {
+            continue;
+        };
+        let Some(we_str) = chrono::DateTime::from_timestamp(win_end, 0)
+            .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        else {
+            continue;
+        };
+        let zoom_url = format!(
+            "https://stat.ripe.net/data/routing-history/data.json?resource=AS{agency_asn}&starttime={ws_str}&endtime={we_str}"
+        );
+        if let Ok(zresp) = client
+            .get(&zoom_url)
+            .header("User-Agent", "livemap.kmcd.dev/1.0 (BGP seizure timing)")
+            .send()
+            .await
+            && zresp.status().is_success()
+            && let Ok(zdoc) = zresp.json::<Value>().await
+        {
+            let zoomed = extract_agency_prefix_start_timestamps(&zdoc, agency_asn);
+            for (pfx, zts) in zoomed {
+                // Only refine prefixes that actually began inside this zoomed window
+                // (strictly after `win_start`, not already active before the window).
+                if zts > win_start {
+                    result.insert(pfx, zts);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    result
+}
+
 /// Recovers former (pre-seizure) origin ASNs via RIPEstat `routing-history` when local
 /// `prefix_state` only saw the agency ASN (for example, seizures that began before collector start).
 ///
@@ -1360,6 +1551,7 @@ async fn startup_scan_active_agency_asns(
                     country: row_cc,
                     city: row_city,
                     former_asn: prev_asn.unwrap_or(0),
+                    seized_at_ts: 0,
                 });
             }
         }
@@ -1370,8 +1562,9 @@ async fn startup_scan_active_agency_asns(
             last_ts = now;
         }
 
-        // Seed prefix -> former_asn map from local observations + cached seizure record
+        // Seed prefix -> former_asn and prefix -> seized_at_ts from local observations + cached record
         let mut prefix_to_asn: HashMap<String, u32> = HashMap::new();
+        let mut prefix_to_seized_ts: HashMap<String, i64> = HashMap::new();
         for p in &seized_prefixes {
             if p.former_asn != 0 && p.former_asn != *asn {
                 prefix_to_asn.insert(p.cidr.clone(), p.former_asn);
@@ -1381,6 +1574,32 @@ async fn startup_scan_active_agency_asns(
             for p in &prev.prefixes {
                 if p.former_asn != 0 && p.former_asn != *asn {
                     prefix_to_asn.entry(p.cidr.clone()).or_insert(p.former_asn);
+                }
+                if p.seized_at_ts > 0 {
+                    prefix_to_seized_ts
+                        .entry(p.cidr.clone())
+                        .or_insert(p.seized_at_ts);
+                }
+            }
+        }
+
+        let has_undated = seized_prefixes
+            .iter()
+            .any(|p| !prefix_to_seized_ts.contains_key(&p.cidr));
+        if has_undated {
+            let fetched_ts = fetch_agency_seizure_timestamps(client, *asn, now).await;
+            if !fetched_ts.is_empty() {
+                info!(
+                    "[Seizure] RIPEstat resolved BGP takeover timestamps for {}/{} prefixes of AS{} ({})",
+                    fetched_ts.len(),
+                    rows.len(),
+                    asn,
+                    name
+                );
+                for (cidr, ts) in fetched_ts {
+                    if ts > 0 {
+                        prefix_to_seized_ts.insert(cidr, ts);
+                    }
                 }
             }
         }
@@ -1405,11 +1624,33 @@ async fn startup_scan_active_agency_asns(
             }
         }
 
+        let all_dated_ts: Vec<i64> = seized_prefixes
+            .iter()
+            .filter_map(|p| prefix_to_seized_ts.get(&p.cidr).copied())
+            .filter(|&ts| ts > 0)
+            .collect();
+        let record_seized_ts = {
+            let modal = modal_seizure_timestamp(&all_dated_ts);
+            if modal > 0 { modal } else { first_ts }
+        };
+
+        let mut asn_seized_ts_lists: HashMap<u32, Vec<i64>> = HashMap::new();
         for p in &mut seized_prefixes {
             if p.former_asn == 0
                 && let Some(&old) = prefix_to_asn.get(p.cidr.as_str())
             {
                 p.former_asn = old;
+            }
+            if let Some(&ts) = prefix_to_seized_ts.get(p.cidr.as_str())
+                && ts > 0
+            {
+                p.seized_at_ts = ts;
+            }
+            if p.former_asn != 0 && p.seized_at_ts > 0 {
+                asn_seized_ts_lists
+                    .entry(p.former_asn)
+                    .or_default()
+                    .push(p.seized_at_ts);
             }
         }
 
@@ -1437,14 +1678,22 @@ async fn startup_scan_active_agency_asns(
         }
         let mut seized_asns: Vec<SeizedAsnInfo> = final_old_asns
             .into_iter()
-            .map(|(old_asn, (count, ips))| SeizedAsnInfo {
-                asn: old_asn,
-                name: classifier.get_as_name(old_asn).unwrap_or_default(),
-                prefix_count: count,
-                ipv4_ips: ips,
-                total_ipv4_ips: ips,
-                total_prefixes: count,
-                seized_pct: 100.0,
+            .map(|(old_asn, (count, ips))| {
+                let asn_ts = asn_seized_ts_lists
+                    .get(&old_asn)
+                    .map(|list| modal_seizure_timestamp(list))
+                    .filter(|&ts| ts > 0)
+                    .unwrap_or(record_seized_ts);
+                SeizedAsnInfo {
+                    asn: old_asn,
+                    name: classifier.get_as_name(old_asn).unwrap_or_default(),
+                    prefix_count: count,
+                    ipv4_ips: ips,
+                    total_ipv4_ips: ips,
+                    total_prefixes: count,
+                    seized_pct: 100.0,
+                    seized_at_ts: asn_ts,
+                }
             })
             .collect();
         if seized_asns.is_empty()
@@ -1500,6 +1749,7 @@ async fn startup_scan_active_agency_asns(
             first_seen_ts: first_ts,
             last_seen_ts: last_ts,
             rdap_checked_ts: now,
+            seized_at_ts: record_seized_ts,
         };
 
         info!(
@@ -1993,5 +2243,47 @@ mod tests {
                 "185.69.16.0/24".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn extracts_and_aggregates_ripestat_seizure_timestamps() {
+        let doc = json!({
+            "data": {
+                "by_origin": [
+                    {
+                        "origin": "218916",
+                        "prefixes": [
+                            {
+                                "prefix": "185.236.235.0/24",
+                                "timelines": [
+                                    { "starttime": "2026-12-14T16:00:00", "endtime": "2026-12-27T16:00:00" }
+                                ]
+                            },
+                            {
+                                "prefix": "94.131.103.0/24",
+                                "timelines": [
+                                    { "starttime": "2026-12-14T16:00:00", "endtime": "2026-12-27T16:00:00" }
+                                ]
+                            },
+                            {
+                                "prefix": "198.51.100.0/24",
+                                "timelines": [
+                                    { "starttime": "2026-08-11T00:00:00", "endtime": "2026-12-27T16:00:00" }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        });
+        let map = extract_agency_prefix_start_timestamps(&doc, 218916);
+        let dec14 = parse_ripestat_utc_ts("2026-12-14T16:00:00").unwrap();
+        let aug11 = parse_ripestat_utc_ts("2026-08-11T00:00:00").unwrap();
+        assert_eq!(map.get("185.236.235.0/24"), Some(&dec14));
+        assert_eq!(map.get("198.51.100.0/24"), Some(&aug11));
+
+        // Modal timestamp picks Dec 14 (2 prefixes) over Aug 11 (1 older management prefix)
+        let values: Vec<i64> = map.values().copied().collect();
+        assert_eq!(modal_seizure_timestamp(&values), dec14);
     }
 }
