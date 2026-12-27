@@ -1366,6 +1366,13 @@ enum AlertScope<'a> {
     Organization(&'a str),
 }
 
+fn is_rare_critical_alert_class(class: ClassificationType) -> bool {
+    matches!(
+        class,
+        ClassificationType::Outage | ClassificationType::RouteLeak | ClassificationType::Hijack
+    )
+}
+
 // Use five adjacent, half-open minutes relative to the evaluation instant.
 // A peer echo or repeated notification for a prefix gets one vote per minute.
 fn alert_candidate(
@@ -1374,7 +1381,13 @@ fn alert_candidate(
     entries: &[Arc<WindowEntry>],
     now: i64,
 ) -> Option<AlertCandidate> {
-    if entries.len() < 2 {
+    let min_prefixes = if matches!(scope, AlertScope::Asn(_)) && is_rare_critical_alert_class(class)
+    {
+        1
+    } else {
+        2
+    };
+    if entries.len() < min_prefixes {
         return None;
     }
     let mut minutes: [HashMap<&str, &Arc<WindowEntry>>; 5] = Default::default();
@@ -1394,7 +1407,7 @@ fn alert_candidate(
 
     let current = &minutes[0];
     let count = current.len();
-    if count < 2 {
+    if count < min_prefixes {
         return None;
     }
     let baseline = &minutes[1..];
@@ -1528,6 +1541,9 @@ fn meets_alert_volume_threshold(
     ipv6_prefixes: u32,
 ) -> bool {
     match alert_type {
+        AlertType::ByAsn if is_rare_critical_alert_class(class) => {
+            ipv4_count > 0 || ipv6_prefixes > 0
+        }
         AlertType::ByLocation | AlertType::ByAsn => {
             if class == ClassificationType::Hijack {
                 ipv4_count >= 2_048 || ipv6_prefixes >= 16
@@ -3832,10 +3848,14 @@ mod alert_helper_tests {
         add(&mut rw, "10.0.0.0/8", 0);
         add(&mut rw, "10.0.0.0/16", 61);
         add(&mut rw, "10.1.0.0/20", 60);
+        // Baseline has 2 prefixes in prior minutes (mean = 0.5, ceil = 1), so 1 current prefix does not spike
         add(&mut rw, "10.1.0.0/20", 10);
         assert!(candidate(&rw).is_none());
+        // A 2nd current-minute prefix exceeds the baseline and triggers a ByAsn outage alert
         add(&mut rw, "10.2.0.0/24", 41);
-        assert!(candidate(&rw).is_none(), "old volume must not count");
+        let alert_small = candidate(&rw).unwrap().alert;
+        assert_eq!(alert_small.events_count, 2);
+        assert_eq!(alert_small.impacted_ipv4_ips, 4352);
         add(&mut rw, "10.3.0.0/20", 7);
         let alert = candidate(&rw).unwrap().alert;
         assert_eq!(alert.events_count, 3);
@@ -4421,18 +4441,38 @@ mod connect_rpc_tests {
 
     #[test]
     fn test_meets_alert_volume_threshold() {
-        // Hijacks require at least a /21 (2048 IPs) or 16 IPv6 prefixes at ASN/Location scope
+        // Every confirmed Outage, Route Leak, and Hijack at ASN scope surfaces on the map
         assert!(!meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Hijack,
-            1024,
-            15
+            0,
+            0
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Hijack,
-            2_048,
+            256,
             0
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Outage,
+            256,
+            0
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::RouteLeak,
+            0,
+            1
+        ));
+
+        // Location-scoped alerts keep the higher volume thresholds so single-ASN noise stays ASN-scoped
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByLocation,
+            ClassificationType::Hijack,
+            1024,
+            15
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByLocation,
@@ -4440,19 +4480,11 @@ mod connect_rpc_tests {
             0,
             16
         ));
-
-        // Outages & Route Leaks require >= 8192 IPv4 IPs (/19) or >= 64 IPv6 prefixes at ASN/Location
         assert!(!meets_alert_volume_threshold(
-            AlertType::ByAsn,
+            AlertType::ByLocation,
             ClassificationType::Outage,
             4_096,
             63
-        ));
-        assert!(meets_alert_volume_threshold(
-            AlertType::ByAsn,
-            ClassificationType::Outage,
-            8_192,
-            0
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByLocation,
