@@ -168,6 +168,7 @@ struct StreamerState {
     audio_broadcast_capacity: u64,
     coord_audio_fifo_path: PathBuf,
     audio: Arc<audio::AudioEngine>,
+    guest_audio: Arc<parking_lot::Mutex<GuestAudioMixer>>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     preview_h: Arc<RwLock<Option<Vec<u8>>>>,
     preview_h_meta: Arc<RwLock<StreamerPreviewMeta>>,
@@ -333,10 +334,7 @@ fn detected_vaapi_device() -> Option<&'static str> {
 
 impl StreamerState {
     fn new(
-        audio_tx: broadcast::Sender<Arc<Vec<u8>>>,
-        audio_ring: Arc<parking_lot::Mutex<VecDeque<u8>>>,
-        audio_ring_capacity: u64,
-        audio_broadcast_capacity: u64,
+        audio_hub: AudioHubHandles,
         coord_audio_fifo_path: PathBuf,
         audio: Arc<audio::AudioEngine>,
         shutdown_tx: tokio::sync::watch::Sender<bool>,
@@ -347,12 +345,13 @@ impl StreamerState {
             outputs: Arc::new(RwLock::new(HashMap::new())),
             running: Arc::new(AsyncMutex::new(HashMap::new())),
             shared_sources: Arc::new(AsyncMutex::new(HashMap::new())),
-            audio_tx,
-            audio_ring,
-            audio_ring_capacity,
-            audio_broadcast_capacity,
+            audio_tx: audio_hub.tx,
+            audio_ring: audio_hub.ring,
+            audio_ring_capacity: audio_hub.ring_capacity,
+            audio_broadcast_capacity: audio_hub.broadcast_capacity,
             coord_audio_fifo_path,
             audio,
+            guest_audio: audio_hub.guest_audio,
             shutdown_tx,
             preview_h: Arc::new(RwLock::new(None)),
             preview_h_meta: Arc::new(RwLock::new(StreamerPreviewMeta::default())),
@@ -2031,6 +2030,170 @@ struct AudioHubHandles {
     ring: Arc<parking_lot::Mutex<VecDeque<u8>>>,
     ring_capacity: u64,
     broadcast_capacity: u64,
+    guest_audio: Arc<parking_lot::Mutex<GuestAudioMixer>>,
+}
+
+const GUEST_CHUNK_SAMPLES: usize = 1920; // 960 stereo frames = 20ms at 48kHz
+
+fn soft_limit_sample(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.88 {
+        x
+    } else {
+        let excess = (a - 0.88) / 0.12;
+        (0.88 + 0.12 * excess.tanh()).copysign(x)
+    }
+}
+
+struct GuestAudioMixer {
+    buf: VecDeque<i16>,
+    primed: bool,
+    session_active: bool,
+    active_until: Option<std::time::Instant>,
+    target_duck_gain: f32,
+    current_duck_gain: f32,
+    mic_gain: f32,
+    target_delay_samples: usize,
+    muted: bool,
+}
+
+impl GuestAudioMixer {
+    fn new() -> Self {
+        Self {
+            buf: VecDeque::with_capacity(48_000 * 2),
+            primed: false,
+            session_active: false,
+            active_until: None,
+            target_duck_gain: 10.0f32.powf(-14.0 / 20.0),
+            current_duck_gain: 1.0,
+            mic_gain: 1.0,
+            target_delay_samples: 150 * 48 * 2,
+            muted: false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_pcm(
+        &mut self,
+        bytes: &[u8],
+        channels: u32,
+        duck_db: f32,
+        mic_gain: f32,
+        delay_ms: u32,
+        muted: bool,
+        now: std::time::Instant,
+    ) {
+        self.session_active = true;
+        self.active_until = Some(now + std::time::Duration::from_millis(750));
+        self.target_duck_gain = 10.0f32.powf(duck_db.clamp(-36.0, 0.0) / 20.0);
+        self.mic_gain = mic_gain.clamp(0.0, 2.5);
+        self.target_delay_samples = (delay_ms.min(800) as usize) * 48 * 2;
+        self.muted = muted;
+
+        if muted {
+            self.buf.clear();
+            self.primed = false;
+            return;
+        }
+
+        if channels <= 1 {
+            for pair in bytes.chunks_exact(2) {
+                let s = i16::from_le_bytes([pair[0], pair[1]]);
+                self.buf.push_back(s);
+                self.buf.push_back(s);
+            }
+        } else {
+            for frame in bytes.chunks_exact(4) {
+                let l = i16::from_le_bytes([frame[0], frame[1]]);
+                let r = i16::from_le_bytes([frame[2], frame[3]]);
+                self.buf.push_back(l);
+                self.buf.push_back(r);
+            }
+        }
+
+        // Cap buffer to target delay + ~250ms headroom so latency never drifts
+        let max_samples = (self.target_delay_samples + 24_000).max(28_800);
+        while self.buf.len() > max_samples {
+            self.buf.pop_front();
+            self.buf.pop_front();
+        }
+    }
+
+    fn stop(&mut self) {
+        self.session_active = false;
+        self.active_until = None;
+        self.buf.clear();
+        self.primed = false;
+        self.muted = false;
+    }
+
+    /// Mixes guest PCM over a 20ms 48kHz stereo s16le music frame with smooth music ducking
+    /// and soft-limiting. Returns `None` when completely idle for zero off-air overhead.
+    fn mix_frame_if_active(
+        &mut self,
+        music_bytes: &[u8],
+        now: std::time::Instant,
+    ) -> Option<Vec<u8>> {
+        let is_active = self.session_active && self.active_until.is_some_and(|t| now < t);
+        if !is_active {
+            self.session_active = false;
+            self.active_until = None;
+            self.buf.clear();
+            self.primed = false;
+        }
+
+        let goal_duck = if is_active && !self.muted {
+            self.target_duck_gain
+        } else {
+            1.0
+        };
+
+        if !is_active && (self.current_duck_gain - 1.0).abs() < 0.001 && self.buf.is_empty() {
+            self.current_duck_gain = 1.0;
+            return None;
+        }
+
+        let start_duck = self.current_duck_gain;
+        let alpha = if goal_duck < start_duck { 0.18 } else { 0.035 };
+        let mut end_duck = start_duck + (goal_duck - start_duck) * alpha;
+        if (end_duck - goal_duck).abs() < 0.0015 {
+            end_duck = goal_duck;
+        }
+        self.current_duck_gain = end_duck;
+
+        if is_active && !self.muted && !self.primed {
+            let needed = self.target_delay_samples + GUEST_CHUNK_SAMPLES;
+            if self.buf.len() >= needed {
+                self.primed = true;
+            }
+        }
+
+        let frames = music_bytes.len() / 4;
+        let mut out = Vec::with_capacity(music_bytes.len());
+        let denom = frames.max(1) as f32;
+        for f in 0..frames {
+            let b = f * 4;
+            let ml = i16::from_le_bytes([music_bytes[b], music_bytes[b + 1]]) as f32 / 32768.0;
+            let mr = i16::from_le_bytes([music_bytes[b + 2], music_bytes[b + 3]]) as f32 / 32768.0;
+            let duck = start_duck + (end_duck - start_duck) * (f as f32 / denom);
+            let (gl, gr) = if self.primed && !self.muted && self.buf.len() >= 2 {
+                let l = self.buf.pop_front().unwrap_or(0) as f32 / 32768.0;
+                let r = self.buf.pop_front().unwrap_or(0) as f32 / 32768.0;
+                (l * self.mic_gain, r * self.mic_gain)
+            } else {
+                (0.0, 0.0)
+            };
+            let ol = (soft_limit_sample(ml * duck + gl).clamp(-1.0, 1.0) * 32767.0) as i16;
+            let or = (soft_limit_sample(mr * duck + gr).clamp(-1.0, 1.0) * 32767.0) as i16;
+            out.extend_from_slice(&ol.to_le_bytes());
+            out.extend_from_slice(&or.to_le_bytes());
+        }
+
+        if self.primed && self.buf.len() < 2 {
+            self.primed = false;
+        }
+        Some(out)
+    }
 }
 
 fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> AudioHubHandles {
@@ -2043,6 +2206,8 @@ fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> AudioHubHandles {
         VecDeque::with_capacity(MAX_RING_BYTES),
     ));
     let ring_out = ring.clone();
+    let guest_audio = Arc::new(parking_lot::Mutex::new(GuestAudioMixer::new()));
+    let guest_audio_hub = guest_audio.clone();
 
     // Task 1: Dedicated FIFO reader feeding the in-memory ring buffer
     let ring_writer = ring.clone();
@@ -2118,7 +2283,15 @@ fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> AudioHubHandles {
                     silence.clone()
                 }
             };
-            let _ = tx_hub.send(frame);
+            let out_frame = {
+                let mut gm = guest_audio_hub.lock();
+                if let Some(mixed) = gm.mix_frame_if_active(&frame, std::time::Instant::now()) {
+                    Arc::new(mixed)
+                } else {
+                    frame
+                }
+            };
+            let _ = tx_hub.send(out_frame);
         }
     });
 
@@ -2127,6 +2300,7 @@ fn spawn_continuous_audio_hub(coord_fifo: PathBuf) -> AudioHubHandles {
         ring: ring_out,
         ring_capacity: MAX_RING_BYTES as u64,
         broadcast_capacity: AUDIO_HUB_BROADCAST_CAPACITY as u64,
+        guest_audio,
     }
 }
 
@@ -2626,6 +2800,55 @@ async fn api_control_audio(
     Json(st.audio.snapshot())
 }
 
+#[derive(Deserialize)]
+struct GuestPcmQuery {
+    #[serde(default = "default_guest_channels")]
+    channels: u32,
+    #[serde(default = "default_guest_duck_db")]
+    duck_db: f32,
+    #[serde(default = "default_guest_mic_gain")]
+    mic_gain: f32,
+    #[serde(default = "default_guest_delay_ms")]
+    delay_ms: u32,
+    #[serde(default)]
+    muted: bool,
+}
+
+fn default_guest_channels() -> u32 {
+    1
+}
+fn default_guest_duck_db() -> f32 {
+    -14.0
+}
+fn default_guest_mic_gain() -> f32 {
+    1.0
+}
+fn default_guest_delay_ms() -> u32 {
+    150
+}
+
+async fn api_guest_audio_pcm(
+    State(st): State<Arc<StreamerState>>,
+    Query(q): Query<GuestPcmQuery>,
+    body: axum::body::Bytes,
+) -> StatusCode {
+    st.guest_audio.lock().push_pcm(
+        &body,
+        q.channels,
+        q.duck_db,
+        q.mic_gain,
+        q.delay_ms,
+        q.muted,
+        std::time::Instant::now(),
+    );
+    StatusCode::NO_CONTENT
+}
+
+async fn api_guest_audio_stop(State(st): State<Arc<StreamerState>>) -> StatusCode {
+    st.guest_audio.lock().stop();
+    StatusCode::NO_CONTENT
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -2638,10 +2861,7 @@ async fn main() -> anyhow::Result<()> {
     let audio_hub = spawn_continuous_audio_hub(cli.coordinator_audio_fifo.clone());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let state = StreamerState::new(
-        audio_hub.tx,
-        audio_hub.ring,
-        audio_hub.ring_capacity,
-        audio_hub.broadcast_capacity,
+        audio_hub,
         cli.coordinator_audio_fifo.clone(),
         audio,
         shutdown_tx,
@@ -2656,6 +2876,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/outputs/{id}/stop", post(api_stop_output))
         .route("/audio", get(api_get_audio))
         .route("/audio/control", post(api_control_audio))
+        .route("/audio/guest/pcm", post(api_guest_audio_pcm))
+        .route("/audio/guest/stop", post(api_guest_audio_stop))
         .route("/preview/meta", get(api_preview_meta))
         .route("/preview.jpg", get(api_preview_jpg))
         .with_state(state.clone());
@@ -2726,6 +2948,80 @@ mod tests {
         assert_eq!(
             parse_proc_net_tcp_queues(sample, &inodes, false),
             Some((0x00048677, 0x00000010))
+        );
+    }
+
+    #[test]
+    fn guest_audio_mixer_ducks_delays_and_restores() {
+        let mut mixer = super::GuestAudioMixer::new();
+        let t0 = std::time::Instant::now();
+        // Constant 0.5 amplitude music frame (3840 bytes = 960 stereo frames)
+        let mut music = Vec::with_capacity(3840);
+        for _ in 0..1920 {
+            music.extend_from_slice(&16_000i16.to_le_bytes());
+        }
+
+        // Completely idle -> returns None (zero-alloc pass-through)
+        assert!(mixer.mix_frame_if_active(&music, t0).is_none());
+
+        // Push 20ms of mono 0.25 amplitude voice with 40ms delay and -14dB ducking
+        let mut voice = Vec::with_capacity(1920);
+        for _ in 0..960 {
+            voice.extend_from_slice(&8_000i16.to_le_bytes());
+        }
+        mixer.push_pcm(&voice, 1, -14.0, 1.0, 40, false, t0);
+        // Music immediately begins ducking even while delay buffer primes
+        let out1 = mixer
+            .mix_frame_if_active(&music, t0 + std::time::Duration::from_millis(20))
+            .expect("active mix");
+        let last_sample = i16::from_le_bytes([out1[3838], out1[3839]]);
+        assert!(
+            last_sample < 15_000,
+            "music should duck smoothly below 16000, got {last_sample}"
+        );
+
+        // Push two more 20ms chunks so 40ms delay + 20ms frame is primed
+        mixer.push_pcm(
+            &voice,
+            1,
+            -14.0,
+            1.0,
+            40,
+            false,
+            t0 + std::time::Duration::from_millis(20),
+        );
+        mixer.push_pcm(
+            &voice,
+            1,
+            -14.0,
+            1.0,
+            40,
+            false,
+            t0 + std::time::Duration::from_millis(40),
+        );
+        let out2 = mixer
+            .mix_frame_if_active(&music, t0 + std::time::Duration::from_millis(60))
+            .expect("primed mix");
+        assert!(mixer.primed || mixer.buf.len() >= 1920);
+        let mixed_sample = i16::from_le_bytes([out2[0], out2[1]]);
+        assert!(
+            mixed_sample > 8_000,
+            "mixed sample should include ducked music + voice, got {mixed_sample}"
+        );
+
+        // Stop guest audio -> duck gain smoothly restores back to 1.0
+        mixer.stop();
+        let mut restored = false;
+        for step in 0..160 {
+            let t = t0 + std::time::Duration::from_millis(80 + step * 20);
+            if mixer.mix_frame_if_active(&music, t).is_none() {
+                restored = true;
+                break;
+            }
+        }
+        assert!(
+            restored,
+            "music gain should smoothly restore to 1.0 after stop"
         );
     }
 }

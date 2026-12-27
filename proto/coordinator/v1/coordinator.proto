@@ -370,6 +370,52 @@ message CoordinatorStatus {
     PollConfig poll_config = 22;
     ActivePollState active_poll = 23;
     ChatNotifyConfig chat_notify = 24;
+    GuestFeedConfig guest_feed = 25;
+}
+
+message GuestFeedConfig {
+    bool active = 1;
+    string layout = 2;             // "map_only" | "camera_pip" | "map_pip" | "camera_full"
+    string pip_corner = 3;         // "top_left" | "top_right" | "bottom_left" | "bottom_right"
+    uint32 pip_scale_pct = 4;      // 18..45 (% of viewport width for PiP card)
+    string label = 5;              // optional caption badge (e.g. "Kevin · Live")
+    bool mirror = 6;               // mirror camera horizontally
+    float duck_db = 7;             // music ducking in dB while live (-36..0)
+    float mic_gain = 8;            // mic gain multiplier (0..2.5)
+    uint32 audio_delay_ms = 9;     // lip-sync PCM delay buffer (0..800)
+    bool audio_muted = 10;         // mute mic while keeping video live
+    bool video_active = 11;        // publisher video track active
+    bool audio_active = 12;        // publisher mic PCM active
+    string publisher_id = 13;      // active publisher session UUID
+    uint32 connected_viewers = 14; // live viewer peers currently subscribed
+    bool show_hud_on_full = 15;    // keep title/header badge visible in camera_full mode
+}
+
+message GuestSignal {
+    string publisher_id = 1;
+    string viewer_session_id = 2;
+    string kind = 3;         // "offer" | "answer" | "ice" | "viewer_joined" | "viewer_left" | "publisher_ended"
+    string payload_json = 4; // JSON-encoded SDP or ICE candidate
+}
+
+message GuestAudioChunk {
+    bytes pcm_s16le = 1;
+    uint32 sample_rate = 2;
+    uint32 channels = 3;
+}
+
+message GuestPublishHello {
+    string publisher_id = 1;
+    bool video_active = 2;
+    bool audio_active = 3;
+}
+
+message GuestPublishMessage {
+    oneof payload {
+        GuestPublishHello hello = 1;
+        GuestSignal signal = 2;
+        GuestAudioChunk audio = 3;
+    }
 }
 
 message ChatNotifyConfig {
@@ -555,6 +601,8 @@ message ViewerCommand {
     bool reload = 6;
     OverlayMessageConfig vertical_overlay = 7;
     ActivePollState active_poll = 8;
+    GuestFeedConfig guest_feed = 9;
+    GuestSignal guest_signal = 10;
 }
 
 message ViewerTelemetry {
@@ -572,6 +620,7 @@ message ViewerClientMessage {
     oneof payload {
         ViewerHello hello = 1;
         ViewerTelemetry telemetry = 2;
+        GuestSignal guest_signal = 3;
     }
 }
 
@@ -695,4 +744,6 @@ service CoordinatorService {
     rpc ControlPoll(PollActionRequest) returns (ActivePollState);
     rpc UpdateChatNotifyConfig(ChatNotifyConfig) returns (ChatNotifyConfig);
     rpc TestChatNotify(Empty) returns (Ack);
+    rpc SetGuestFeedConfig(GuestFeedConfig) returns (GuestFeedConfig);
+    rpc GuestPublishChannel(stream GuestPublishMessage) returns (stream GuestSignal);
 }

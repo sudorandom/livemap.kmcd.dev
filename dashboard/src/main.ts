@@ -1,4 +1,5 @@
 import { DashboardStream, rpc } from './rpcClient';
+import { GuestStudioPublisher, type GuestStudioRuntimeState } from './guestStudio';
 
 const SLIDES = [
   { id: '', label: 'Auto Rotation', dot: '#5fd4ff' },
@@ -2488,6 +2489,9 @@ function renderStatus(st) {
     if ($('ntfy-skip-cmds')) $('ntfy-skip-cmds').checked = ncfg.ignore_commands !== false;
     if ($('ntfy-cooldown')) $('ntfy-cooldown').value = String(ncfg.cooldown_seconds ?? 10);
 
+    const gcfg = st.guest_feed || {};
+    applyGuestConfigToForm(gcfg);
+
     const meta = st.metadata || {};
     $('meta-yt-title').value = meta.youtube_title || '';
     if ($('net-hostname')) $('net-hostname').value = st.public_hostname || '';
@@ -4349,6 +4353,296 @@ $('btn-ntfy-test')?.addEventListener('click', async () => {
   } catch (e: any) {
     showToast(`Test notification failed: ${e?.message || e}`, 'error');
   }
+});
+
+// --- On-Air Studio (WebRTC camera/OBS/screen + PCM mic with music ducking) ---
+let activeGuestLayout = 'camera_pip';
+let guestConfigPushTimer: number | null = null;
+
+function applyGuestConfigToForm(gcfg: any) {
+  if (!gcfg) return;
+  activeGuestLayout = gcfg.layout || 'camera_pip';
+  document.querySelectorAll('#onair-layout-group [data-guest-layout]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-guest-layout') === activeGuestLayout);
+  });
+  if ($('onair-corner')) $('onair-corner').value = gcfg.pip_corner || 'bottom_right';
+  if ($('onair-label')) $('onair-label').value = gcfg.label ?? 'Kevin';
+  if ($('onair-scale')) {
+    const pct = Math.max(16, Math.min(48, Number(gcfg.pip_scale_pct ?? 28)));
+    $('onair-scale').value = String(pct);
+    if ($('onair-scale-lbl')) $('onair-scale-lbl').textContent = `${pct}%`;
+  }
+  if ($('onair-duck')) {
+    const db = Math.max(-36, Math.min(0, Math.round(Number(gcfg.duck_db ?? -14))));
+    $('onair-duck').value = String(db);
+    if ($('onair-duck-lbl')) $('onair-duck-lbl').textContent = `${db} dB`;
+  }
+  if ($('onair-gain')) {
+    const gainPct = Math.max(0, Math.min(200, Math.round(Number(gcfg.mic_gain ?? 1.0) * 100)));
+    $('onair-gain').value = String(gainPct);
+    if ($('onair-gain-lbl')) $('onair-gain-lbl').textContent = `${gainPct}%`;
+  }
+  if ($('onair-delay')) {
+    const ms = Math.max(0, Math.min(600, Number(gcfg.audio_delay_ms ?? 150)));
+    $('onair-delay').value = String(ms);
+    if ($('onair-delay-lbl')) $('onair-delay-lbl').textContent = `${ms} ms`;
+  }
+  if ($('onair-mirror')) $('onair-mirror').checked = !!gcfg.mirror;
+  if ($('onair-hud-full')) $('onair-hud-full').checked = gcfg.show_hud_on_full !== false;
+  const pv = $('onair-preview-video') as HTMLVideoElement | null;
+  if (pv) pv.style.transform = $('onair-mirror')?.checked ? 'scaleX(-1)' : '';
+}
+
+function readGuestConfigFromForm() {
+  return {
+    layout: activeGuestLayout,
+    pip_corner: $('onair-corner')?.value || 'bottom_right',
+    pip_scale_pct: Number($('onair-scale')?.value ?? 28),
+    label: ($('onair-label')?.value || '').trim(),
+    mirror: !!$('onair-mirror')?.checked,
+    duck_db: Number($('onair-duck')?.value ?? -14),
+    mic_gain: Number($('onair-gain')?.value ?? 100) / 100,
+    audio_delay_ms: Number($('onair-delay')?.value ?? 150),
+    audio_muted: guestStudio.getState().muted,
+    show_hud_on_full: $('onair-hud-full')?.checked !== false,
+  };
+}
+
+function scheduleGuestConfigPush(immediate = false) {
+  if (guestConfigPushTimer !== null) {
+    window.clearTimeout(guestConfigPushTimer);
+    guestConfigPushTimer = null;
+  }
+  const push = () => {
+    void rpc.setGuestFeedConfig(readGuestConfigFromForm()).catch((e) => {
+      showToast(`Failed to update On-Air layout: ${e?.message || e}`, 'error');
+    });
+  };
+  if (immediate) {
+    push();
+  } else {
+    guestConfigPushTimer = window.setTimeout(push, 120);
+  }
+}
+
+function renderGuestStudioState(st: GuestStudioRuntimeState) {
+  const badge = $('onair-badge');
+  if (badge) {
+    if (st.onAir) {
+      badge.textContent = 'ON AIR';
+      badge.className = 'badge is-danger';
+    } else if (st.previewing) {
+      badge.textContent = 'Preview';
+      badge.className = 'badge is-live';
+    } else {
+      badge.textContent = 'Off Air';
+      badge.className = 'badge is-neutral';
+    }
+  }
+  if ($('onair-preview-placeholder')) $('onair-preview-placeholder').hidden = st.videoActive;
+  if ($('onair-live-tag')) $('onair-live-tag').hidden = !st.onAir;
+  if ($('onair-status-text')) $('onair-status-text').textContent = st.statusText;
+  if ($('btn-onair-go')) $('btn-onair-go').hidden = st.onAir;
+  if ($('btn-onair-stop')) $('btn-onair-stop').hidden = !st.onAir;
+  if ($('btn-onair-preview')) {
+    $('btn-onair-preview').textContent = st.previewing ? 'Stop Preview' : 'Start Preview';
+  }
+  if ($('btn-onair-screen')) {
+    $('btn-onair-screen').textContent = st.screenSharing ? 'Switch to Camera' : 'Share Screen';
+  }
+  const muteBtn = $('btn-onair-mute') as HTMLButtonElement | null;
+  if (muteBtn) {
+    muteBtn.disabled = !st.previewing && !st.onAir;
+    muteBtn.textContent = st.muted ? 'Unmute Mic' : 'Mute Mic';
+  }
+  const topPill = $('topbar-onair-pill');
+  if (topPill) topPill.hidden = !st.onAir;
+  if ($('btn-topbar-mute')) $('btn-topbar-mute').textContent = st.muted ? 'Unmute' : 'Mute';
+}
+
+const guestStudio = new GuestStudioPublisher({
+  onStateChange: renderGuestStudioState,
+  onLevelChange: (pct) => {
+    const fill = $('onair-vu-fill');
+    if (fill) fill.style.width = `${pct}%`;
+  },
+  onError: (msg) => showToast(msg, 'error'),
+});
+
+guestStudio.attachPreviewElement($('onair-preview-video') as HTMLVideoElement | null);
+
+async function populateGuestDevices() {
+  try {
+    const { cameras, mics } = await guestStudio.listDevices();
+    const camSel = $('onair-cam-select') as HTMLSelectElement | null;
+    const micSel = $('onair-mic-select') as HTMLSelectElement | null;
+    if (camSel) {
+      const prev = camSel.value;
+      camSel.replaceChildren();
+      const def = document.createElement('option');
+      def.value = '';
+      def.textContent = cameras.length ? 'Default camera' : 'Grant camera access to list devices';
+      camSel.appendChild(def);
+      cameras.forEach((d, idx) => {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Camera ${idx + 1}`;
+        camSel.appendChild(opt);
+      });
+      if (prev) camSel.value = prev;
+    }
+    if (micSel) {
+      const prev = micSel.value;
+      micSel.replaceChildren();
+      const def = document.createElement('option');
+      def.value = '';
+      def.textContent = mics.length ? 'Default microphone' : 'Grant mic access to list devices';
+      micSel.appendChild(def);
+      mics.forEach((d, idx) => {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Microphone ${idx + 1}`;
+        micSel.appendChild(opt);
+      });
+      if (prev) micSel.value = prev;
+    }
+  } catch {
+    // ignore before permission grant
+  }
+}
+
+void populateGuestDevices();
+
+$('btn-onair-refresh-devs')?.addEventListener('click', () => {
+  void populateGuestDevices();
+});
+
+$('btn-onair-preview')?.addEventListener('click', async () => {
+  if (guestStudio.getState().previewing) {
+    guestStudio.stopPreview();
+    return;
+  }
+  try {
+    await guestStudio.startPreview({
+      videoDeviceId: $('onair-cam-select')?.value || undefined,
+      audioDeviceId: $('onair-mic-select')?.value || undefined,
+      screenShare: false,
+    });
+    await populateGuestDevices();
+  } catch (e: any) {
+    showToast(`Preview failed: ${e?.message || e}`, 'error');
+  }
+});
+
+$('btn-onair-screen')?.addEventListener('click', async () => {
+  const currentlySharing = guestStudio.getState().screenSharing;
+  try {
+    await guestStudio.startPreview({
+      videoDeviceId: $('onair-cam-select')?.value || undefined,
+      audioDeviceId: $('onair-mic-select')?.value || undefined,
+      screenShare: !currentlySharing,
+    });
+    await populateGuestDevices();
+  } catch (e: any) {
+    showToast(`Screen share failed: ${e?.message || e}`, 'error');
+  }
+});
+
+$('onair-cam-select')?.addEventListener('change', async () => {
+  if (!guestStudio.getState().previewing) return;
+  try {
+    await guestStudio.startPreview({
+      videoDeviceId: $('onair-cam-select')?.value || undefined,
+      audioDeviceId: $('onair-mic-select')?.value || undefined,
+      screenShare: false,
+    });
+  } catch (e: any) {
+    showToast(`Camera switch failed: ${e?.message || e}`, 'error');
+  }
+});
+
+$('onair-mic-select')?.addEventListener('change', async () => {
+  if (!guestStudio.getState().previewing) return;
+  try {
+    await guestStudio.startPreview({
+      videoDeviceId: $('onair-cam-select')?.value || undefined,
+      audioDeviceId: $('onair-mic-select')?.value || undefined,
+      screenShare: guestStudio.getState().screenSharing,
+    });
+  } catch (e: any) {
+    showToast(`Microphone switch failed: ${e?.message || e}`, 'error');
+  }
+});
+
+$('btn-onair-go')?.addEventListener('click', async () => {
+  try {
+    if (activeGuestLayout === 'map_only') {
+      activeGuestLayout = 'camera_pip';
+      document.querySelectorAll('#onair-layout-group [data-guest-layout]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-guest-layout') === activeGuestLayout);
+      });
+    }
+    await rpc.setGuestFeedConfig(readGuestConfigFromForm());
+    await guestStudio.goOnAir({
+      videoDeviceId: $('onair-cam-select')?.value || undefined,
+      audioDeviceId: $('onair-mic-select')?.value || undefined,
+      screenShare: guestStudio.getState().screenSharing,
+    });
+    await populateGuestDevices();
+    showToast('You are now ON AIR', 'success');
+  } catch (e: any) {
+    showToast(`Could not go On Air: ${e?.message || e}`, 'error');
+  }
+});
+
+const handleEndOnAir = () => {
+  guestStudio.stopOnAir();
+  showToast('On-Air broadcast ended', 'info');
+};
+$('btn-onair-stop')?.addEventListener('click', handleEndOnAir);
+$('btn-topbar-stop')?.addEventListener('click', handleEndOnAir);
+
+const handleToggleMute = () => {
+  const next = !guestStudio.getState().muted;
+  guestStudio.setMuted(next);
+  scheduleGuestConfigPush(true);
+};
+$('btn-onair-mute')?.addEventListener('click', handleToggleMute);
+$('btn-topbar-mute')?.addEventListener('click', handleToggleMute);
+
+document.querySelectorAll('#onair-layout-group [data-guest-layout]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activeGuestLayout = btn.getAttribute('data-guest-layout') || 'camera_pip';
+    document.querySelectorAll('#onair-layout-group [data-guest-layout]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-guest-layout') === activeGuestLayout);
+    });
+    scheduleGuestConfigPush(true);
+  });
+});
+
+$('onair-corner')?.addEventListener('change', () => scheduleGuestConfigPush(true));
+$('onair-label')?.addEventListener('input', () => scheduleGuestConfigPush(false));
+$('onair-mirror')?.addEventListener('change', () => {
+  const pv = $('onair-preview-video') as HTMLVideoElement | null;
+  if (pv) pv.style.transform = $('onair-mirror')?.checked ? 'scaleX(-1)' : '';
+  scheduleGuestConfigPush(true);
+});
+$('onair-hud-full')?.addEventListener('change', () => scheduleGuestConfigPush(true));
+$('onair-scale')?.addEventListener('input', () => {
+  if ($('onair-scale-lbl')) $('onair-scale-lbl').textContent = `${$('onair-scale').value}%`;
+  scheduleGuestConfigPush(false);
+});
+$('onair-duck')?.addEventListener('input', () => {
+  if ($('onair-duck-lbl')) $('onair-duck-lbl').textContent = `${$('onair-duck').value} dB`;
+  scheduleGuestConfigPush(false);
+});
+$('onair-gain')?.addEventListener('input', () => {
+  if ($('onair-gain-lbl')) $('onair-gain-lbl').textContent = `${$('onair-gain').value}%`;
+  scheduleGuestConfigPush(false);
+});
+$('onair-delay')?.addEventListener('input', () => {
+  if ($('onair-delay-lbl')) $('onair-delay-lbl').textContent = `${$('onair-delay').value} ms`;
+  scheduleGuestConfigPush(false);
 });
 
 $('btn-upload-dry').addEventListener('click', async () => {

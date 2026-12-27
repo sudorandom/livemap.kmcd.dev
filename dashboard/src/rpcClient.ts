@@ -21,6 +21,7 @@ import {
   type DashboardClientMessage,
   type DualPreviewMeta,
   type EventLogEntry,
+  type GuestFeedConfig,
   type OutputStatus,
   type OverlayMessageConfig,
   type PipConfig,
@@ -463,6 +464,26 @@ function mapChatNotify(c?: ChatNotifyConfig) {
   };
 }
 
+function mapGuestFeed(g?: GuestFeedConfig) {
+  return {
+    active: !!g?.active,
+    layout: g?.layout || 'camera_pip',
+    pip_corner: g?.pipCorner || 'bottom_right',
+    pip_scale_pct: g?.pipScalePct || 28,
+    label: g?.label ?? 'Kevin',
+    mirror: !!g?.mirror,
+    duck_db: typeof g?.duckDb === 'number' ? g.duckDb : -14,
+    mic_gain: typeof g?.micGain === 'number' && g.micGain > 0 ? g.micGain : 1.0,
+    audio_delay_ms: g?.audioDelayMs ?? 150,
+    audio_muted: !!g?.audioMuted,
+    video_active: !!g?.videoActive,
+    audio_active: !!g?.audioActive,
+    publisher_id: g?.publisherId ?? '',
+    connected_viewers: g?.connectedViewers ?? 0,
+    show_hud_on_full: g ? !!g.showHudOnFull : true,
+  };
+}
+
 function mapActivePoll(p?: ActivePollState) {
   return {
     id: p?.id ?? '',
@@ -586,6 +607,7 @@ function mapStatus(st: CoordinatorStatus) {
     poll_config: mapPollConfig(st.pollConfig),
     active_poll: mapActivePoll(st.activePoll),
     chat_notify: mapChatNotify(st.chatNotify),
+    guest_feed: mapGuestFeed(st.guestFeed),
   };
 }
 
@@ -1181,5 +1203,32 @@ export const rpc = {
   async testChatNotify() {
     const res = await coordinatorClient.testChatNotify({});
     return { ok: res.ok, message: res.message };
+  },
+
+  async setGuestFeedConfig(cfg: {
+    layout: string;
+    pip_corner: string;
+    pip_scale_pct: number;
+    label: string;
+    mirror: boolean;
+    duck_db: number;
+    mic_gain: number;
+    audio_delay_ms: number;
+    audio_muted: boolean;
+    show_hud_on_full: boolean;
+  }) {
+    const res = await coordinatorClient.setGuestFeedConfig({
+      layout: cfg.layout,
+      pipCorner: cfg.pip_corner,
+      pipScalePct: cfg.pip_scale_pct,
+      label: cfg.label,
+      mirror: cfg.mirror,
+      duckDb: cfg.duck_db,
+      micGain: cfg.mic_gain,
+      audioDelayMs: cfg.audio_delay_ms,
+      audioMuted: cfg.audio_muted,
+      showHudOnFull: cfg.show_hud_on_full,
+    });
+    return mapGuestFeed(res);
   },
 };

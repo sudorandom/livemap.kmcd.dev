@@ -57,8 +57,9 @@ use crate::proto::coordinator::v1::{
     DailyScheduleConfig as ProtoDailyScheduleConfig, DashboardClientMessage, DashboardEvent,
     DashboardSnapshot, DiscoverChannelResponse, DualPreviewMeta as ProtoDualPreviewMeta, Empty,
     EventLogEntry, GenerateDailyPostRequest, GetChatHistoryRequest, GetChatHistoryResponse,
-    GetEventLogRequest, GetEventLogResponse, GetRecentDailyPostsResponse, NetworkConfig,
-    OutputActionRequest, OutputIdRequest, OutputPlatform, OutputState, OutputStatus,
+    GetEventLogRequest, GetEventLogResponse, GetRecentDailyPostsResponse,
+    GuestFeedConfig as ProtoGuestFeedConfig, GuestPublishMessage, GuestSignal as ProtoGuestSignal,
+    NetworkConfig, OutputActionRequest, OutputIdRequest, OutputPlatform, OutputState, OutputStatus,
     OverlayMessageConfig, OverlayPosition, PipConfig, PipPosition, PlatformAccountRequest,
     PollActionRequest, PollConfig as ProtoPollConfig, PollOptionState as ProtoPollOptionState,
     PreviewMeta as ProtoPreviewMeta, QueueMetric as ProtoQueueMetric,
@@ -69,7 +70,8 @@ use crate::proto::coordinator::v1::{
     UpdateOutputKeyRequest, UpdateOutputResponse, UpdateOutputVisibilityRequest,
     UpdateOutputVisibilityResponse, UpdateStreamKeysRequest, ViewCommand, ViewState,
     ViewerClientMessage, ViewerCommand, ViewerHello, ViewerSessionInfo as ProtoViewerSessionInfo,
-    ViewerTelemetry, dashboard_client_message, dashboard_event, viewer_client_message,
+    ViewerTelemetry, dashboard_client_message, dashboard_event, guest_publish_message,
+    viewer_client_message,
 };
 
 const FILE_DESCRIPTOR_SET: &[u8] =
@@ -245,6 +247,7 @@ struct CoordinatorState {
     oauth: Arc<oauth::OAuthManager>,
     collector_url: String,
     collector_proxy: reqwest::Client,
+    streamer_url: String,
     public_url: String,
     public_hostname: RwLock<String>,
     collector_health: Arc<RwLock<CollectorHealth>>,
@@ -255,6 +258,7 @@ struct CoordinatorState {
     daily_schedule: RwLock<digest::DailyScheduleConfig>,
     timelapse: Arc<timelapse::TimelapseManager>,
     polls: Arc<polls::PollManager>,
+    guest: Arc<GuestHub>,
     viewer_cmd_tx: broadcast::Sender<ViewerCommand>,
 }
 
@@ -276,6 +280,7 @@ impl CoordinatorState {
             audio_playing: audio.playing,
             reload,
             active_poll: MessageField::some(active_poll_to_proto(&active_poll)),
+            guest_feed: MessageField::some(self.guest.snapshot_proto()),
             ..Default::default()
         }
     }
@@ -439,6 +444,7 @@ impl CoordinatorState {
                 let (cfg, token_set) = self.chat.notify_settings();
                 MessageField::some(chat_notify_to_proto(&cfg, token_set))
             },
+            guest_feed: MessageField::some(self.guest.snapshot_proto()),
             ..Default::default()
         }
     }
@@ -767,7 +773,9 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
         let initial = self.state.build_viewer_command(false);
         let mut rx_bcast = self.state.viewer_cmd_tx.subscribe();
         let (tx, rx) = tokio::sync::mpsc::channel(32);
+        let (sig_tx, mut sig_rx) = tokio::sync::mpsc::channel::<ProtoGuestSignal>(64);
         let streams_ref = self.state.streams.clone();
+        let guest_ref = self.state.guest.clone();
         tokio::spawn(async move {
             if tx.send(Ok(initial)).await.is_err() {
                 return;
@@ -792,6 +800,10 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                                                 &hello.session_id,
                                                 &hello.mode,
                                                 &hello.build_id,
+                                            );
+                                            guest_ref.register_viewer(
+                                                hello.session_id.clone(),
+                                                sig_tx.clone(),
                                             );
                                             log::info!(
                                                 "[ViewerC2] Connected viewer (ConnectRPC WS) session={} mode={}",
@@ -819,10 +831,30 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                                             );
                                         }
                                     }
+                                    Some(viewer_client_message::Payload::GuestSignal(mut sig))
+                                        if !is_preview =>
+                                    {
+                                        if sig.viewer_session_id.is_empty()
+                                            && let Some(ref sid) = registered_sid
+                                        {
+                                            sig.viewer_session_id = sid.clone();
+                                        }
+                                        guest_ref.route_signal_to_publisher(*sig);
+                                    }
                                     _ => {}
                                 }
                             }
                             Some(Err(_)) | None => break,
+                        }
+                    }
+                    Some(sig) = sig_rx.recv() => {
+                        let cmd = ViewerCommand {
+                            timestamp: Utc::now().timestamp(),
+                            guest_signal: MessageField::some(sig),
+                            ..Default::default()
+                        };
+                        if tx.send(Ok(cmd)).await.is_err() {
+                            break;
                         }
                     }
                     msg = rx_bcast.recv() => {
@@ -839,6 +871,7 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                 }
             }
             if let Some(sid) = registered_sid {
+                guest_ref.unregister_viewer(&sid);
                 streams_ref.unregister_viewer_session(&sid);
                 log::info!(
                     "[ViewerC2] Disconnected viewer (ConnectRPC WS) session={}",
@@ -2020,6 +2053,177 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                 ..Default::default()
             })),
         }
+    }
+
+    async fn set_guest_feed_config(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ProtoGuestFeedConfig>,
+    ) -> ServiceResult<ProtoGuestFeedConfig> {
+        let r = req.to_owned_message();
+        let next = self.state.guest.update_settings(
+            GuestFeedSettings {
+                layout: r.layout,
+                pip_corner: r.pip_corner,
+                pip_scale_pct: r.pip_scale_pct,
+                label: r.label,
+                mirror: r.mirror,
+                duck_db: r.duck_db,
+                mic_gain: r.mic_gain,
+                audio_delay_ms: r.audio_delay_ms,
+                show_hud_on_full: r.show_hud_on_full,
+            },
+            r.audio_muted,
+            &self.state.db,
+        );
+        self.state.broadcast_viewer_update(false);
+        Ok(ServiceResponse::new(next))
+    }
+
+    async fn guest_publish_channel(
+        &self,
+        _ctx: RequestContext,
+        mut requests: InboundStream<GuestPublishMessage>,
+    ) -> ServiceResult<ServiceStream<ProtoGuestSignal>> {
+        let (out_tx, out_rx) =
+            tokio::sync::mpsc::channel::<Result<ProtoGuestSignal, ConnectError>>(64);
+        let (sig_tx, mut sig_rx) = tokio::sync::mpsc::channel::<ProtoGuestSignal>(64);
+        let state_ref = self.state.clone();
+        let streamer_base = self.state.streamer_url.trim_end_matches('/').to_string();
+
+        // Bounded audio forwarder to livemap-streamer so slow HTTP never stalls WebRTC signaling.
+        let (aud_tx, mut aud_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, u32)>(16);
+        let guest_for_aud = self.state.guest.clone();
+        let streamer_for_aud = streamer_base.clone();
+        let aud_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(500))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let aud_task = tokio::spawn(async move {
+            while let Some((pcm, channels)) = aud_rx.recv().await {
+                if streamer_for_aud.is_empty() {
+                    continue;
+                }
+                let (duck_db, mic_gain, delay_ms, muted) = guest_for_aud.audio_mix_params();
+                let url = format!(
+                    "{streamer_for_aud}/audio/guest/pcm?channels={channels}&duck_db={duck_db:.2}&mic_gain={mic_gain:.2}&delay_ms={delay_ms}&muted={muted}"
+                );
+                let _ = aud_client.post(&url).body(pcm).send().await;
+            }
+            if !streamer_for_aud.is_empty() {
+                let _ = aud_client
+                    .post(format!("{streamer_for_aud}/audio/guest/stop"))
+                    .send()
+                    .await;
+            }
+        });
+
+        tokio::spawn(async move {
+            let mut registered_pub_id: Option<String> = None;
+            loop {
+                tokio::select! {
+                    _ = out_tx.closed() => break,
+                    Some(sig) = sig_rx.recv() => {
+                        if out_tx.send(Ok(sig)).await.is_err() {
+                            break;
+                        }
+                    }
+                    inbound = requests.next() => {
+                        match inbound {
+                            Some(Ok(msg_ref)) => {
+                                let msg = msg_ref.to_owned_message();
+                                match msg.payload {
+                                    Some(guest_publish_message::Payload::Hello(hello)) => {
+                                        let pub_id = if hello.publisher_id.trim().is_empty() {
+                                            uuid::Uuid::new_v4().to_string()
+                                        } else {
+                                            hello.publisher_id.trim().to_string()
+                                        };
+                                        let existing_viewers = state_ref.guest.register_publisher(
+                                            pub_id.clone(),
+                                            hello.video_active,
+                                            hello.audio_active,
+                                            sig_tx.clone(),
+                                        );
+                                        registered_pub_id = Some(pub_id.clone());
+                                        log::info!(
+                                            "[GuestStudio] Publisher online id={} video={} audio={} viewers={}",
+                                            pub_id,
+                                            hello.video_active,
+                                            hello.audio_active,
+                                            existing_viewers.len()
+                                        );
+                                        state_ref.db.log_event(
+                                            "stream",
+                                            "info",
+                                            "on-air",
+                                            &format!(
+                                                "On-Air Studio went live (video={}, audio={}, viewers={})",
+                                                hello.video_active,
+                                                hello.audio_active,
+                                                existing_viewers.len()
+                                            ),
+                                            &serde_json::json!({
+                                                "publisher_id": pub_id,
+                                                "video_active": hello.video_active,
+                                                "audio_active": hello.audio_active,
+                                            }),
+                                        );
+                                        state_ref.broadcast_viewer_update(false);
+                                        for sid in existing_viewers {
+                                            let joined = ProtoGuestSignal {
+                                                publisher_id: pub_id.clone(),
+                                                viewer_session_id: sid,
+                                                kind: "viewer_joined".to_string(),
+                                                payload_json: String::new(),
+                                                ..Default::default()
+                                            };
+                                            if out_tx.send(Ok(joined)).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Some(guest_publish_message::Payload::Signal(mut sig)) => {
+                                        if sig.publisher_id.is_empty()
+                                            && let Some(ref pid) = registered_pub_id
+                                        {
+                                            sig.publisher_id = pid.clone();
+                                        }
+                                        state_ref.guest.route_signal_to_viewer(*sig);
+                                    }
+                                    Some(guest_publish_message::Payload::Audio(chunk)) => {
+                                        if !chunk.pcm_s16le.is_empty() {
+                                            let channels = chunk.channels.clamp(1, 2);
+                                            let _ = aud_tx.try_send((chunk.pcm_s16le, channels));
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            Some(Err(_)) | None => break,
+                        }
+                    }
+                }
+            }
+
+            drop(aud_tx);
+            let _ = aud_task.await;
+            if let Some(pid) = registered_pub_id
+                && state_ref.guest.unregister_publisher(&pid)
+            {
+                log::info!("[GuestStudio] Publisher offline id={pid}");
+                state_ref.db.log_event(
+                    "stream",
+                    "info",
+                    "on-air",
+                    "On-Air Studio ended",
+                    &serde_json::json!({ "publisher_id": pid }),
+                );
+                state_ref.broadcast_viewer_update(false);
+            }
+        });
+
+        Ok(ServiceResponse::new(Box::pin(ReceiverStream::new(out_rx))))
     }
 }
 
@@ -3275,6 +3479,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let polls = polls::PollManager::new(db.clone(), chat.clone(), cli.collector_url.clone());
+    let guest = Arc::new(GuestHub::new(&db));
 
     let state = Arc::new(CoordinatorState {
         db: db.clone(),
@@ -3286,6 +3491,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         oauth,
         collector_url: cli.collector_url.clone(),
         collector_proxy,
+        streamer_url: cli.streamer_url.clone(),
         public_url: cli.public_url.clone(),
         public_hostname: RwLock::new(initial_public_hostname),
         collector_health: collector_health.clone(),
@@ -3296,6 +3502,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         daily_schedule: RwLock::new(initial_schedule),
         timelapse,
         polls: polls.clone(),
+        guest,
         viewer_cmd_tx,
     });
 
@@ -3660,6 +3867,273 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     connectrpc::axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GuestFeedSettings {
+    #[serde(default = "default_guest_layout")]
+    layout: String,
+    #[serde(default = "default_guest_corner")]
+    pip_corner: String,
+    #[serde(default = "default_guest_scale")]
+    pip_scale_pct: u32,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    mirror: bool,
+    #[serde(default = "default_guest_duck_db")]
+    duck_db: f32,
+    #[serde(default = "default_guest_mic_gain")]
+    mic_gain: f32,
+    #[serde(default = "default_guest_delay_ms")]
+    audio_delay_ms: u32,
+    #[serde(default = "default_guest_show_hud")]
+    show_hud_on_full: bool,
+}
+
+fn default_guest_layout() -> String {
+    "camera_pip".to_string()
+}
+fn default_guest_corner() -> String {
+    "bottom_right".to_string()
+}
+fn default_guest_scale() -> u32 {
+    28
+}
+fn default_guest_duck_db() -> f32 {
+    -14.0
+}
+fn default_guest_mic_gain() -> f32 {
+    1.0
+}
+fn default_guest_delay_ms() -> u32 {
+    150
+}
+fn default_guest_show_hud() -> bool {
+    true
+}
+
+impl Default for GuestFeedSettings {
+    fn default() -> Self {
+        Self {
+            layout: default_guest_layout(),
+            pip_corner: default_guest_corner(),
+            pip_scale_pct: default_guest_scale(),
+            label: "Kevin".to_string(),
+            mirror: false,
+            duck_db: default_guest_duck_db(),
+            mic_gain: default_guest_mic_gain(),
+            audio_delay_ms: default_guest_delay_ms(),
+            show_hud_on_full: default_guest_show_hud(),
+        }
+    }
+}
+
+impl GuestFeedSettings {
+    fn sanitized(mut self) -> Self {
+        self.layout = match self.layout.trim() {
+            "map_only" | "camera_pip" | "map_pip" | "camera_full" => self.layout.trim().to_string(),
+            _ => default_guest_layout(),
+        };
+        self.pip_corner = match self.pip_corner.trim() {
+            "top_left" | "top_right" | "bottom_left" | "bottom_right" => {
+                self.pip_corner.trim().to_string()
+            }
+            _ => default_guest_corner(),
+        };
+        self.pip_scale_pct = self.pip_scale_pct.clamp(16, 48);
+        self.label = self.label.trim().chars().take(48).collect();
+        self.duck_db = self.duck_db.clamp(-36.0, 0.0);
+        self.mic_gain = self.mic_gain.clamp(0.0, 2.5);
+        self.audio_delay_ms = self.audio_delay_ms.min(800);
+        self
+    }
+}
+
+#[derive(Default)]
+struct GuestLiveState {
+    active: bool,
+    publisher_id: String,
+    video_active: bool,
+    audio_active: bool,
+    audio_muted: bool,
+    publisher_tx: Option<tokio::sync::mpsc::Sender<ProtoGuestSignal>>,
+}
+
+struct GuestHub {
+    settings: RwLock<GuestFeedSettings>,
+    live: RwLock<GuestLiveState>,
+    viewers: RwLock<std::collections::HashMap<String, tokio::sync::mpsc::Sender<ProtoGuestSignal>>>,
+}
+
+impl GuestHub {
+    fn new(db: &db::CoordinatorDb) -> Self {
+        let initial = db
+            .get_setting_json::<GuestFeedSettings>("guest_feed_config")
+            .unwrap_or_default()
+            .sanitized();
+        Self {
+            settings: RwLock::new(initial),
+            live: RwLock::new(GuestLiveState::default()),
+            viewers: RwLock::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn snapshot_proto(&self) -> ProtoGuestFeedConfig {
+        let s = self.settings.read().clone();
+        let l = self.live.read();
+        let viewer_count = self.viewers.read().len() as u32;
+        ProtoGuestFeedConfig {
+            active: l.active,
+            layout: s.layout,
+            pip_corner: s.pip_corner,
+            pip_scale_pct: s.pip_scale_pct,
+            label: s.label,
+            mirror: s.mirror,
+            duck_db: s.duck_db,
+            mic_gain: s.mic_gain,
+            audio_delay_ms: s.audio_delay_ms,
+            audio_muted: l.audio_muted,
+            video_active: l.video_active,
+            audio_active: l.audio_active,
+            publisher_id: l.publisher_id.clone(),
+            connected_viewers: viewer_count,
+            show_hud_on_full: s.show_hud_on_full,
+            ..Default::default()
+        }
+    }
+
+    fn audio_mix_params(&self) -> (f32, f32, u32, bool) {
+        let s = self.settings.read();
+        let l = self.live.read();
+        (s.duck_db, s.mic_gain, s.audio_delay_ms, l.audio_muted)
+    }
+
+    fn update_settings(
+        &self,
+        next: GuestFeedSettings,
+        audio_muted: bool,
+        db: &db::CoordinatorDb,
+    ) -> ProtoGuestFeedConfig {
+        let clean = next.sanitized();
+        *self.settings.write() = clean.clone();
+        self.live.write().audio_muted = audio_muted;
+        let _ = db.set_setting_json("guest_feed_config", &clean);
+        self.snapshot_proto()
+    }
+
+    fn register_viewer(&self, sid: String, tx: tokio::sync::mpsc::Sender<ProtoGuestSignal>) {
+        self.viewers.write().insert(sid.clone(), tx);
+        let pub_info = {
+            let l = self.live.read();
+            if l.active {
+                l.publisher_tx
+                    .clone()
+                    .map(|ptx| (l.publisher_id.clone(), ptx))
+            } else {
+                None
+            }
+        };
+        if let Some((pub_id, ptx)) = pub_info {
+            let _ = ptx.try_send(ProtoGuestSignal {
+                publisher_id: pub_id,
+                viewer_session_id: sid,
+                kind: "viewer_joined".to_string(),
+                payload_json: String::new(),
+                ..Default::default()
+            });
+        }
+    }
+
+    fn unregister_viewer(&self, sid: &str) {
+        self.viewers.write().remove(sid);
+        let pub_info = {
+            let l = self.live.read();
+            if l.active {
+                l.publisher_tx
+                    .clone()
+                    .map(|ptx| (l.publisher_id.clone(), ptx))
+            } else {
+                None
+            }
+        };
+        if let Some((pub_id, ptx)) = pub_info {
+            let _ = ptx.try_send(ProtoGuestSignal {
+                publisher_id: pub_id,
+                viewer_session_id: sid.to_string(),
+                kind: "viewer_left".to_string(),
+                payload_json: String::new(),
+                ..Default::default()
+            });
+        }
+    }
+
+    fn register_publisher(
+        &self,
+        publisher_id: String,
+        video_active: bool,
+        audio_active: bool,
+        tx: tokio::sync::mpsc::Sender<ProtoGuestSignal>,
+    ) -> Vec<String> {
+        {
+            let mut l = self.live.write();
+            l.active = true;
+            l.publisher_id = publisher_id;
+            l.video_active = video_active;
+            l.audio_active = audio_active;
+            l.publisher_tx = Some(tx);
+        }
+        self.viewers.read().keys().cloned().collect()
+    }
+
+    fn unregister_publisher(&self, publisher_id: &str) -> bool {
+        let cleared = {
+            let mut l = self.live.write();
+            if l.publisher_id == publisher_id {
+                l.active = false;
+                l.publisher_id.clear();
+                l.video_active = false;
+                l.audio_active = false;
+                l.audio_muted = false;
+                l.publisher_tx = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            let vtxs: Vec<(String, tokio::sync::mpsc::Sender<ProtoGuestSignal>)> = self
+                .viewers
+                .read()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (sid, vtx) in vtxs {
+                let _ = vtx.try_send(ProtoGuestSignal {
+                    publisher_id: publisher_id.to_string(),
+                    viewer_session_id: sid,
+                    kind: "publisher_ended".to_string(),
+                    payload_json: String::new(),
+                    ..Default::default()
+                });
+            }
+        }
+        cleared
+    }
+
+    fn route_signal_to_viewer(&self, sig: ProtoGuestSignal) {
+        let tx = self.viewers.read().get(&sig.viewer_session_id).cloned();
+        if let Some(vtx) = tx {
+            let _ = vtx.try_send(sig);
+        }
+    }
+
+    fn route_signal_to_publisher(&self, sig: ProtoGuestSignal) {
+        let tx = self.live.read().publisher_tx.clone();
+        if let Some(ptx) = tx {
+            let _ = ptx.try_send(sig);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

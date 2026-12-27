@@ -54,6 +54,31 @@ export interface CoordinatorPollState {
   twitchActive: boolean;
 }
 
+export type GuestLayoutMode = 'map_only' | 'camera_pip' | 'map_pip' | 'camera_full';
+export type GuestPipCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+
+export interface CoordinatorGuestFeedState {
+  active: boolean;
+  layout: GuestLayoutMode;
+  pipCorner: GuestPipCorner;
+  pipScalePct: number;
+  label: string;
+  mirror: boolean;
+  audioMuted: boolean;
+  videoActive: boolean;
+  audioActive: boolean;
+  publisherId: string;
+  connectedViewers: number;
+  showHudOnFull: boolean;
+}
+
+export interface CoordinatorGuestSignal {
+  publisherId: string;
+  viewerSessionId: string;
+  kind: string;
+  payloadJson: string;
+}
+
 export interface CoordinatorRemoteState {
   connected: boolean;
   controlledSlide: SlideId | null;
@@ -66,6 +91,7 @@ export interface CoordinatorRemoteState {
   verticalOverlay: CoordinatorOverlayState | null;
   track: CoordinatorTrackState | null;
   activePoll: CoordinatorPollState | null;
+  guestFeed: CoordinatorGuestFeedState | null;
 }
 
 const VALID_SLIDES = new Set<string>([
@@ -176,6 +202,38 @@ function parseCommand(cmd: ViewerCommand): Omit<CoordinatorRemoteState, 'connect
         }
       : null;
 
+  const rawGuest = cmd.guestFeed;
+  const guestLayout: GuestLayoutMode =
+    rawGuest?.layout === 'map_only' ||
+    rawGuest?.layout === 'camera_pip' ||
+    rawGuest?.layout === 'map_pip' ||
+    rawGuest?.layout === 'camera_full'
+      ? rawGuest.layout
+      : 'camera_pip';
+  const guestCorner: GuestPipCorner =
+    rawGuest?.pipCorner === 'top_left' ||
+    rawGuest?.pipCorner === 'top_right' ||
+    rawGuest?.pipCorner === 'bottom_left' ||
+    rawGuest?.pipCorner === 'bottom_right'
+      ? rawGuest.pipCorner
+      : 'bottom_right';
+  const guestFeed: CoordinatorGuestFeedState | null = rawGuest
+    ? {
+        active: rawGuest.active,
+        layout: guestLayout,
+        pipCorner: guestCorner,
+        pipScalePct: rawGuest.pipScalePct || 28,
+        label: rawGuest.label || '',
+        mirror: rawGuest.mirror,
+        audioMuted: rawGuest.audioMuted,
+        videoActive: rawGuest.videoActive,
+        audioActive: rawGuest.audioActive,
+        publisherId: rawGuest.publisherId || '',
+        connectedViewers: rawGuest.connectedViewers ?? 0,
+        showHudOnFull: rawGuest.showHudOnFull,
+      }
+    : null;
+
   return {
     controlledSlide,
     autoCyclePaused: view ? !view.autoCycle : false,
@@ -187,6 +245,7 @@ function parseCommand(cmd: ViewerCommand): Omit<CoordinatorRemoteState, 'connect
     verticalOverlay,
     track,
     activePoll,
+    guestFeed,
   };
 }
 
@@ -218,10 +277,12 @@ export class CoordinatorClient {
   private readonly mode: string;
   private readonly onState: (updater: (prev: CoordinatorRemoteState) => CoordinatorRemoteState) => void;
   private readonly telemetryProvider: TelemetryProvider;
+  private readonly onGuestSignal?: (signal: CoordinatorGuestSignal) => void;
   private abortController: AbortController | null = null;
   private initialTelemetryTimer: number | null = null;
   private telemetryTimer: number | null = null;
   private closeRequestStream: (() => void) | null = null;
+  private pushRequest: ((init: MessageInitShape<typeof ViewerClientMessageSchema>) => void) | null = null;
   private stopped = false;
 
   constructor(
@@ -230,12 +291,29 @@ export class CoordinatorClient {
     mode: string,
     onState: (updater: (prev: CoordinatorRemoteState) => CoordinatorRemoteState) => void,
     telemetryProvider: TelemetryProvider,
+    onGuestSignal?: (signal: CoordinatorGuestSignal) => void,
   ) {
     this.endpoint = endpoint;
     this.sessionId = sessionId;
     this.mode = mode;
     this.onState = onState;
     this.telemetryProvider = telemetryProvider;
+    this.onGuestSignal = onGuestSignal;
+  }
+
+  sendGuestSignal(signal: CoordinatorGuestSignal): void {
+    if (this.stopped || !this.pushRequest) return;
+    this.pushRequest({
+      payload: {
+        case: 'guestSignal',
+        value: {
+          publisherId: signal.publisherId,
+          viewerSessionId: signal.viewerSessionId || this.sessionId,
+          kind: signal.kind,
+          payloadJson: signal.payloadJson,
+        },
+      },
+    });
   }
 
   start(): void {
@@ -252,6 +330,7 @@ export class CoordinatorClient {
   stop(): void {
     this.stopped = true;
     this.clearTelemetryTimers();
+    this.pushRequest = null;
     this.closeRequestStream?.();
     this.closeRequestStream = null;
     this.abortController?.abort();
@@ -349,6 +428,7 @@ export class CoordinatorClient {
       this.abortController = new AbortController();
       const queue = this.createRequestQueue();
       this.closeRequestStream = queue.close;
+      this.pushRequest = queue.push;
 
       // First message identifies this viewer session, mode, and bundle build ID over the bidi WebSocket.
       queue.push({
@@ -384,6 +464,18 @@ export class CoordinatorClient {
             window.location.reload();
             return;
           }
+          if (cmd.guestSignal && cmd.guestSignal.kind) {
+            this.onGuestSignal?.({
+              publisherId: cmd.guestSignal.publisherId || '',
+              viewerSessionId: cmd.guestSignal.viewerSessionId || this.sessionId,
+              kind: cmd.guestSignal.kind,
+              payloadJson: cmd.guestSignal.payloadJson || '',
+            });
+            // Direct signaling-only packets omit `view` so we do not clobber HUD state.
+            if (!cmd.view && !cmd.guestFeed) {
+              continue;
+            }
+          }
           const parsed = parseCommand(cmd);
           this.onState(() => ({
             connected: true,
@@ -397,6 +489,7 @@ export class CoordinatorClient {
         queue.close();
         if (this.closeRequestStream === queue.close) {
           this.closeRequestStream = null;
+          this.pushRequest = null;
         }
       }
 

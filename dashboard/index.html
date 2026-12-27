@@ -50,6 +50,13 @@
             <span id="nav-chat-badge" class="nav-badge" hidden aria-label="Unread chat messages"></span>
           </a>
         </nav>
+
+        <div id="topbar-onair-pill" class="topbar-onair" hidden>
+          <span class="onair-dot" aria-hidden="true"></span>
+          <span class="onair-lbl">ON AIR</span>
+          <button id="btn-topbar-mute" type="button" class="btn btn-ghost btn-xs">Mute</button>
+          <button id="btn-topbar-stop" type="button" class="btn btn-danger btn-xs">End</button>
+        </div>
       </div>
     </header>
 
@@ -451,6 +458,121 @@
                       <option value="backbone">Internet Backbone</option>
                     </select>
                   </label>
+                </div>
+              </section>
+
+              <!-- On-Air Studio: Live Camera / OBS Virtual Cam / Screen + Mic -->
+              <section class="panel" aria-labelledby="onair-h">
+                <div class="panel-head">
+                  <div>
+                    <h2 id="onair-h">On-Air Studio</h2>
+                    <span class="panel-hint">Broadcast your webcam, OBS Virtual Camera, or screen + mic directly onto the live stream</span>
+                  </div>
+                  <span id="onair-badge" class="badge is-neutral">Off Air</span>
+                </div>
+
+                <div class="onair-grid">
+                  <div class="onair-preview-col">
+                    <div class="onair-video-frame">
+                      <video id="onair-preview-video" autoplay playsinline muted></video>
+                      <div id="onair-preview-placeholder" class="onair-placeholder">
+                        <span>Camera / OBS Preview</span>
+                        <small>Click Start Preview or Go On Air</small>
+                      </div>
+                      <span id="onair-live-tag" class="onair-live-tag" hidden>ON AIR</span>
+                    </div>
+                    <div class="onair-vu-row">
+                      <span class="field-note mono">MIC</span>
+                      <div class="onair-vu-track">
+                        <div id="onair-vu-fill" class="onair-vu-fill" style="width: 0%;"></div>
+                      </div>
+                      <span id="onair-status-text" class="field-note mono">Preview off</span>
+                    </div>
+                    <div class="form-btns" style="margin-top: 0.45rem;">
+                      <button id="btn-onair-go" type="button" class="btn btn-primary btn-sm">Go On Air</button>
+                      <button id="btn-onair-stop" type="button" class="btn btn-danger btn-sm" hidden>End On Air</button>
+                      <button id="btn-onair-preview" type="button" class="btn btn-secondary btn-sm">Start Preview</button>
+                      <button id="btn-onair-screen" type="button" class="btn btn-secondary btn-sm">Share Screen</button>
+                      <button id="btn-onair-mute" type="button" class="btn btn-ghost btn-sm" disabled>Mute Mic</button>
+                    </div>
+                  </div>
+
+                  <div class="onair-controls-col settings-form">
+                    <div>
+                      <span class="field-label">Broadcast Layout</span>
+                      <div class="onair-layout-grid" id="onair-layout-group" role="group" aria-label="Broadcast layout mode">
+                        <button type="button" class="chip-btn" data-guest-layout="map_only">Map Only</button>
+                        <button type="button" class="chip-btn is-active" data-guest-layout="camera_pip">Camera PiP</button>
+                        <button type="button" class="chip-btn" data-guest-layout="map_pip">Map in PiP</button>
+                        <button type="button" class="chip-btn" data-guest-layout="camera_full">Full Camera</button>
+                      </div>
+                    </div>
+
+                    <div class="form-grid cols-2">
+                      <label class="field">
+                        <span class="field-label">Camera / OBS Virtual Cam</span>
+                        <select id="onair-cam-select">
+                          <option value="">Default camera</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Microphone</span>
+                        <select id="onair-mic-select">
+                          <option value="">Default microphone</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div class="form-grid cols-2">
+                      <label class="field">
+                        <span class="field-label">PiP Corner</span>
+                        <select id="onair-corner">
+                          <option value="bottom_right">Bottom Right</option>
+                          <option value="bottom_left">Bottom Left</option>
+                          <option value="top_right">Top Right</option>
+                          <option value="top_left">Top Left</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span class="field-label">On-Air Label</span>
+                        <input id="onair-label" type="text" placeholder="Kevin" value="Kevin" />
+                      </label>
+                    </div>
+
+                    <div class="form-grid cols-2">
+                      <label class="slider-field">
+                        <span class="field-label">PiP Size <strong id="onair-scale-lbl" class="mono">28%</strong></span>
+                        <input id="onair-scale" type="range" min="16" max="48" value="28" />
+                      </label>
+                      <label class="slider-field">
+                        <span class="field-label">Music Ducking <strong id="onair-duck-lbl" class="mono">-14 dB</strong></span>
+                        <input id="onair-duck" type="range" min="-36" max="0" step="1" value="-14" />
+                      </label>
+                    </div>
+
+                    <div class="form-grid cols-2">
+                      <label class="slider-field">
+                        <span class="field-label">Mic Gain <strong id="onair-gain-lbl" class="mono">100%</strong></span>
+                        <input id="onair-gain" type="range" min="0" max="200" step="5" value="100" />
+                      </label>
+                      <label class="slider-field">
+                        <span class="field-label">Lip-Sync Delay <strong id="onair-delay-lbl" class="mono">150 ms</strong></span>
+                        <input id="onair-delay" type="range" min="0" max="600" step="10" value="150" />
+                      </label>
+                    </div>
+
+                    <div class="inline-actions" style="flex-wrap: wrap; gap: 0.9rem;">
+                      <label class="check-label">
+                        <input id="onair-mirror" type="checkbox" />
+                        <span>Mirror camera</span>
+                      </label>
+                      <label class="check-label">
+                        <input id="onair-hud-full" type="checkbox" checked />
+                        <span>Keep title bug on Full Camera</span>
+                      </label>
+                      <button id="btn-onair-refresh-devs" type="button" class="btn btn-ghost btn-sm">Refresh Devices</button>
+                    </div>
+                  </div>
                 </div>
               </section>
             </div>

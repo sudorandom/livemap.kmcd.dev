@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BroadcastDeck, type SlideId } from './components/BroadcastDeck';
 import { BroadcastTitleBadge } from './components/BroadcastHeader';
+import { GuestVideoLayer } from './components/GuestVideoLayer';
 import { SnowOverlay } from './components/SnowOverlay';
 import { activeAlertCountries, CloudflareOutageOverlay } from './components/CloudflareOutageOverlay';
 import { CoordinatorOverlays } from './components/CoordinatorOverlays';
@@ -287,7 +288,25 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     verticalOverlay: null,
     track: null,
     activePoll: null,
+    guestFeed: null,
   });
+  const [guestStreamReady, setGuestStreamReady] = useState(false);
+  const c2Ref = useRef<CoordinatorClient | null>(null);
+  const guestSignalHandlerRef = useRef<
+    ((sig: import('./grpc/coordinatorClient').CoordinatorGuestSignal) => void) | null
+  >(null);
+  const registerGuestSignalHandler = useCallback(
+    (handler: ((sig: import('./grpc/coordinatorClient').CoordinatorGuestSignal) => void) | null) => {
+      guestSignalHandlerRef.current = handler;
+    },
+    [],
+  );
+  const sendGuestSignal = useCallback(
+    (sig: import('./grpc/coordinatorClient').CoordinatorGuestSignal) => {
+      c2Ref.current?.sendGuestSignal(sig);
+    },
+    [],
+  );
   const activeSlideRef = useRef<SlideId>(activeSlide);
   const measuredFpsRef = useRef<number>(initialConfig.targetFps);
   const lastErrorRef = useRef<string>('');
@@ -314,9 +333,16 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         getActiveSlide: () => activeSlideRef.current,
         getLastError: () => lastErrorRef.current,
       },
+      (sig) => {
+        guestSignalHandlerRef.current?.(sig);
+      },
     );
+    c2Ref.current = c2;
     c2.start();
-    return () => c2.stop();
+    return () => {
+      c2Ref.current = null;
+      c2.stop();
+    };
   }, [initialConfig.coordinatorUrl, initialConfig.sessionId, initialConfig.sessionMode]);
 
   const [isPortraitWindow, setIsPortraitWindow] = useState(
@@ -814,9 +840,65 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           activeSlide={activeSlide}
           targetFps={initialConfig.targetFps}
         />
+        <GuestVideoLayer
+          guestFeed={remoteState.guestFeed}
+          verticalMode
+          sessionId={initialConfig.sessionId}
+          registerSignalHandler={registerGuestSignalHandler}
+          sendSignal={sendGuestSignal}
+          onStreamReadyChange={setGuestStreamReady}
+        />
       </div>
     );
   }
+
+  const guestActiveLayout =
+    remoteState.guestFeed?.active && remoteState.guestFeed?.videoActive && guestStreamReady
+      ? remoteState.guestFeed.layout
+      : 'map_only';
+  const isMapInPip = guestActiveLayout === 'map_pip';
+  const isCameraFull = guestActiveLayout === 'camera_full';
+  const showHudInGuestMode = !isCameraFull || Boolean(remoteState.guestFeed?.showHudOnFull);
+
+  const mapPipScale = Math.max(16, Math.min(48, remoteState.guestFeed?.pipScalePct ?? 28)) / 100;
+  const mapPipCorner = remoteState.guestFeed?.pipCorner ?? 'bottom_right';
+  const mapStageWrapStyle: React.CSSProperties = isMapInPip
+    ? (() => {
+        const mx = 1.6;
+        const my = 3.2;
+        const topClear = 7.4;
+        const wPct = mapPipScale * 100;
+        const hPct = mapPipScale * 100;
+        const tx =
+          mapPipCorner === 'top_left' || mapPipCorner === 'bottom_left' ? mx : 100 - wPct - mx;
+        const ty =
+          mapPipCorner === 'top_left' || mapPipCorner === 'top_right'
+            ? topClear
+            : 100 - hPct - my;
+        return {
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100vw',
+          height: '100vh',
+          transformOrigin: 'top left',
+          transform: `translate(${tx}vw, ${ty}vh) scale(${mapPipScale})`,
+          borderRadius: `${Math.round(14 / mapPipScale)}px`,
+          outline: `${Math.max(2, Math.round(2 / mapPipScale))}px solid rgba(95, 212, 255, 0.45)`,
+          boxShadow: '0 24px 64px rgba(0, 0, 0, 0.78)',
+          overflow: 'hidden',
+          zIndex: 25,
+          backgroundColor: '#03060c',
+          transition: 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease',
+        };
+      })()
+    : {
+        position: 'absolute',
+        inset: 0,
+        zIndex: 1,
+        opacity: isCameraFull ? 0 : 1,
+        transition: 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease',
+      };
 
   return (
     <div
@@ -824,20 +906,33 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         initialConfig.hudBlur ? ' hud-blur' : ''
       }${themeMeta.className ? ` ${themeMeta.className}` : ''}`}
     >
-      {mapStage}
+      {/* Live WebRTC On-Air Camera / OBS Feed Layer */}
+      <GuestVideoLayer
+        guestFeed={remoteState.guestFeed}
+        verticalMode={false}
+        sessionId={initialConfig.sessionId}
+        registerSignalHandler={registerGuestSignalHandler}
+        sendSignal={sendGuestSignal}
+        onStreamReadyChange={setGuestStreamReady}
+      />
+
+      {/* Full-bleed Map Stage (or smoothly scaled into corner PiP when Map-in-PiP mode is active) */}
+      <div style={mapStageWrapStyle}>
+        {mapStage}
+      </div>
 
       {/* Coordinator Overlays: Soundtrack Title + Custom Producer Banner + Stream Poll */}
       <CoordinatorOverlays
-        overlay={remoteState.overlay}
+        overlay={showHudInGuestMode ? remoteState.overlay : null}
         track={remoteState.track}
-        poll={remoteState.activePoll}
-        showTrackOverlay={remoteState.showTrackOverlay && !effectiveHideUi}
+        poll={showHudInGuestMode ? remoteState.activePoll : null}
+        showTrackOverlay={remoteState.showTrackOverlay && !effectiveHideUi && showHudInGuestMode}
         cleanMode={effectiveHideUi}
       />
 
       {/* Broadcast HUD Layer */}
-      {!effectiveHideUi && (
-        <div className="absolute inset-0 px-[1rem] py-[0.7rem] flex flex-col justify-between">
+      {!effectiveHideUi && showHudInGuestMode && (
+        <div className="absolute inset-0 z-20 px-[1rem] py-[0.7rem] flex flex-col justify-between">
           {/* Top Row: Compact Title + Alerts (top-left) + Transient Hotkey Toast (top-right) */}
           <div className="flex items-start justify-between gap-[1rem]">
             <div className="flex flex-col items-start gap-[0.75rem]">
@@ -857,7 +952,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           </div>
 
           {/* Stream-Safe Reconnecting Slate (endpoint logged to console only) */}
-          {telemetry.connectionState === 'reconnecting' && !minimalUi && (
+          {telemetry.connectionState === 'reconnecting' && !minimalUi && !isMapInPip && !isCameraFull && (
             <div className="self-center hud-panel rounded-[0.5rem] px-[1.6rem] py-[0.95rem] border-[#ff475c]/50 text-center">
               <div className="font-display font-bold text-[1.35rem] tracking-[0.1em] text-[#ff6678] uppercase">
                 Reconnecting Live Feed
@@ -869,7 +964,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           )}
 
           {/* Unified Low-Profile Broadcast Lower-Third Deck */}
-          {!minimalUi && (
+          {!minimalUi && !isMapInPip && !isCameraFull && (
             <BroadcastDeck
               telemetry={telemetry}
               advanceSignal={panelAdvanceSignal}
@@ -884,7 +979,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
       )}
 
       <SnowOverlay
-        active={themeMeta.hasSnow}
+        active={themeMeta.hasSnow && !isCameraFull}
         activeSlide={activeSlide}
         hideUi={effectiveHideUi}
         targetFps={initialConfig.targetFps}

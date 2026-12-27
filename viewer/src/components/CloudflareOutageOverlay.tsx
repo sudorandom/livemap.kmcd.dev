@@ -138,7 +138,7 @@ function buildBgpDetectionInfo(
       method = rpkiInvalid ? 'Origin mismatch · RPKI Invalid' : 'Unexpected origin ASN';
       break;
     case Classification.OUTAGE:
-      method = 'Mass withdrawal spike';
+      method = 'Withdrawal event';
       break;
     case Classification.BOGON:
       method = 'Unallocated / bogon prefix';
