@@ -126,6 +126,32 @@ struct GeneratedPoll {
     answer_detail: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PersistedPollHistory {
+    #[serde(default)]
+    recent_keys: Vec<String>,
+    #[serde(default)]
+    poll_seq: u64,
+    #[serde(default)]
+    last_poll_at: i64,
+}
+
+fn compute_initial_next_poll_at(now: i64, settings: &PollSettings, last_poll_at: i64) -> i64 {
+    if !settings.enabled {
+        return 0;
+    }
+    let interval_sec = settings.interval_minutes as i64 * 60;
+    if last_poll_at > 0 {
+        let scheduled = last_poll_at + interval_sec;
+        // If overdue across a longer downtime, wait at least 2 minutes after startup so
+        // collector/chat connections settle before firing the next poll.
+        scheduled.max(now + 120)
+    } else {
+        // Brand-new installation: wait up to 5 minutes after startup.
+        now + interval_sec.min(300)
+    }
+}
+
 struct LiveRuntime {
     snapshot: PollSnapshot,
     youtube_poll_id: Option<String>,
@@ -134,6 +160,7 @@ struct LiveRuntime {
     youtube_tallies: Vec<u32>,
     recent_keys: VecDeque<String>,
     poll_seq: u64,
+    last_poll_at: i64,
 }
 
 impl Default for LiveRuntime {
@@ -145,6 +172,7 @@ impl Default for LiveRuntime {
             youtube_tallies: Vec::new(),
             recent_keys: VecDeque::with_capacity(40),
             poll_seq: 0,
+            last_poll_at: 0,
         }
     }
 }
@@ -195,14 +223,19 @@ impl PollManager {
             .get_setting_json::<PollSettings>("poll_settings")
             .unwrap_or_default()
             .sanitized();
+        let persisted_history = db
+            .get_setting_json::<PersistedPollHistory>("poll_history_state")
+            .unwrap_or_default();
 
         let now = Utc::now().timestamp();
         let mut rt = LiveRuntime::default();
-        if initial_settings.enabled {
-            // Schedule first automatic poll ~5 minutes after startup (or interval if shorter)
-            let initial_delay = (initial_settings.interval_minutes as i64 * 60).min(300);
-            rt.snapshot.next_poll_at = now + initial_delay;
+        for key in persisted_history.recent_keys.into_iter().take(36) {
+            rt.recent_keys.push_back(key);
         }
+        rt.poll_seq = persisted_history.poll_seq;
+        rt.last_poll_at = persisted_history.last_poll_at;
+        rt.snapshot.next_poll_at =
+            compute_initial_next_poll_at(now, &initial_settings, rt.last_poll_at);
 
         let persisted_yt_poll = db
             .get_setting_json::<String>("active_youtube_poll_id")
@@ -475,9 +508,10 @@ impl PollManager {
             twitch_active = self.chat.send_twitch_chat(&twitch_msg);
         }
 
-        {
+        let persisted_history = {
             let mut rt = self.runtime.write();
             rt.record_recent_key(generated.key.clone());
+            rt.last_poll_at = now;
             rt.youtube_poll_id = yt_poll_id.clone();
             rt.chat_voters.clear();
             rt.youtube_tallies = vec![0; generated.options.len()];
@@ -505,7 +539,15 @@ impl PollManager {
                 youtube_active: yt_poll_id.is_some(),
                 twitch_active,
             };
-        }
+            PersistedPollHistory {
+                recent_keys: rt.recent_keys.iter().cloned().collect(),
+                poll_seq: rt.poll_seq,
+                last_poll_at: rt.last_poll_at,
+            }
+        };
+        let _ = self
+            .db
+            .set_setting_json("poll_history_state", &persisted_history);
 
         self.chat.push_message(StoredChatMessage {
             id: Uuid::new_v4().to_string(),
@@ -661,12 +703,21 @@ impl PollManager {
             }
         }
 
-        // Last-resort fallback (ignoring recent_keys if pool exhausted)
-        let empty = VecDeque::new();
+        // Last-resort fallback: relax the 36-question window, but NEVER repeat the immediately
+        // preceding question back-to-back.
+        let mut last_only = VecDeque::with_capacity(1);
+        if let Some(last_key) = recent_keys.back() {
+            last_only.push_back(last_key.clone());
+        }
         latency_doc
             .as_ref()
-            .and_then(|doc| build_city_ping_poll(doc, &empty, seq))
-            .or_else(|| build_physics_trivia_poll(&empty, seq))
+            .and_then(|doc| build_city_ping_poll(doc, &last_only, seq))
+            .or_else(|| {
+                summary_doc
+                    .as_ref()
+                    .and_then(|doc| build_live_bgp_poll(doc, &last_only, seq))
+            })
+            .or_else(|| build_physics_trivia_poll(&last_only, seq))
     }
 }
 
@@ -955,8 +1006,8 @@ fn build_live_bgp_poll(
     for offset in 0..variants.len() {
         let v = variants[((seq as usize) + offset) % variants.len()];
         let key = format!("live_bgp:{v}");
-        // Allow reusing a live BGP metric after at least 4 other polls have passed
-        if recent_keys.iter().rev().take(4).any(|r| r == &key) {
+        // Allow reusing a live BGP metric only after at least 10 other polls have passed
+        if recent_keys.iter().rev().take(10).any(|r| r == &key) {
             continue;
         }
         match v {
@@ -1325,5 +1376,38 @@ mod tests {
         let f1 = build_faster_route_poll(&latency_doc, &recent, 2).unwrap();
         assert_eq!(f1.options.len(), 4);
         assert!(f1.answer_headline.contains("New York ↔ London"));
+    }
+
+    #[test]
+    fn persisted_poll_history_respects_interval_and_never_repeats_immediately() {
+        let cfg = PollSettings {
+            enabled: true,
+            interval_minutes: 30,
+            ..Default::default()
+        };
+        // Recent poll 8 minutes ago: restart must keep remaining 22 minutes, not jump to 5 minutes.
+        let now = 1_800_000_000;
+        let last_poll_at = now - 8 * 60;
+        assert_eq!(
+            compute_initial_next_poll_at(now, &cfg, last_poll_at),
+            last_poll_at + 30 * 60
+        );
+        // Overdue poll from 2 hours ago: settle 120s after startup.
+        assert_eq!(
+            compute_initial_next_poll_at(now, &cfg, now - 7200),
+            now + 120
+        );
+        // Live BGP poll skips previously asked key persisted across restarts.
+        let summary_doc = serde_json::json!({
+            "rpkiValidIpv4": 520_000,
+            "rpkiInvalidIpv4": 4_000,
+            "rpkiNotFoundIpv4": 480_000,
+            "messagesPerSecond": 21_500.0
+        });
+        let mut recent = VecDeque::new();
+        let first = build_live_bgp_poll(&summary_doc, &recent, 1).unwrap();
+        recent.push_back(first.key.clone());
+        let second = build_live_bgp_poll(&summary_doc, &recent, 1).unwrap();
+        assert_ne!(first.key, second.key);
     }
 }
