@@ -385,19 +385,14 @@ a.meta-chip:hover {
 }
 
 .nav-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
   border-radius: 999px;
-  background: var(--accent);
-  color: #ffffff;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.75);
+  margin-left: 4px;
+  flex-shrink: 0;
 }
 
 /* Disconnect Banner */

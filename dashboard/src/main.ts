@@ -2417,6 +2417,25 @@ function renderStatus(st) {
     }
   }
 
+  const ncfgLive = st.chat_notify || {};
+  const ntfyBadge = $('ntfy-badge');
+  if (ntfyBadge) {
+    if (ncfgLive.enabled && ncfgLive.ntfy_url) {
+      ntfyBadge.textContent = 'On';
+      ntfyBadge.className = 'badge is-ok';
+    } else if (ncfgLive.ntfy_url) {
+      ntfyBadge.textContent = 'Paused';
+      ntfyBadge.className = 'badge is-neutral';
+    } else {
+      ntfyBadge.textContent = 'Off';
+      ntfyBadge.className = 'badge is-neutral';
+    }
+  }
+  const ntfyTokenNote = $('ntfy-token-note');
+  if (ntfyTokenNote) {
+    ntfyTokenNote.textContent = ncfgLive.token_set ? 'saved (leave blank to keep)' : 'optional, write-only';
+  }
+
   if (!formsHydrated) {
     formsHydrated = true;
     const ov = st.overlay || {};
@@ -2459,6 +2478,15 @@ function renderStatus(st) {
     if ($('poll-duration')) $('poll-duration').value = String(Math.max(1, Math.round((pcfg.duration_seconds || 300) / 60)));
     if ($('poll-yt')) $('poll-yt').checked = pcfg.post_youtube !== false;
     if ($('poll-tw')) $('poll-tw').checked = pcfg.post_twitch !== false;
+
+    const ncfg = st.chat_notify || {};
+    if ($('ntfy-enabled')) $('ntfy-enabled').checked = !!ncfg.enabled;
+    if ($('ntfy-url')) $('ntfy-url').value = ncfg.ntfy_url || '';
+    if ($('ntfy-yt')) $('ntfy-yt').checked = ncfg.notify_youtube !== false;
+    if ($('ntfy-tw')) $('ntfy-tw').checked = ncfg.notify_twitch !== false;
+    if ($('ntfy-errors')) $('ntfy-errors').checked = ncfg.notify_stream_errors !== false;
+    if ($('ntfy-skip-cmds')) $('ntfy-skip-cmds').checked = ncfg.ignore_commands !== false;
+    if ($('ntfy-cooldown')) $('ntfy-cooldown').value = String(ncfg.cooldown_seconds ?? 10);
 
     const meta = st.metadata || {};
     $('meta-yt-title').value = meta.youtube_title || '';
@@ -2863,16 +2891,45 @@ const KNOWN_BOT_AUTHORS = new Set([
   'wizebot',
 ]);
 
+function isOwnChannelAuthor(authorRaw: string, badgeRaw: string): boolean {
+  const badge = String(badgeRaw || '').trim().toUpperCase();
+  if (badge === 'OWNER' || badge === 'BOT' || badge === 'POLL') return true;
+  const author = String(authorRaw || '').trim().toLowerCase();
+  if (!author) return true;
+  const authorBare = author.replace(/^@/, '');
+  const tw = String(latestStatus?.keys?.twitch_channel || '')
+    .trim()
+    .replace(/^#/, '')
+    .toLowerCase();
+  if (tw && (author === tw || authorBare === tw)) return true;
+  const ytTitle = String(latestStatus?.keys?.youtube_channel_title || '')
+    .trim()
+    .toLowerCase();
+  if (ytTitle) {
+    const baseName = ytTitle.split('(')[0].trim();
+    if (baseName && (author === baseName || authorBare === baseName)) return true;
+    const handleMatch = ytTitle.match(/\((@?[^)]+)\)/);
+    if (handleMatch) {
+      const handleBare = handleMatch[1].trim().replace(/^@/, '');
+      if (handleBare && authorBare === handleBare) return true;
+    }
+  }
+  return false;
+}
+
 function isHumanChatMessage(m: any): boolean {
   if (!m) return false;
   const plat = String(m.platform || 'system').toLowerCase();
   if (plat === 'system' || plat === 'bot') return false;
   const badge = String(m.author_badge || '').trim().toUpperCase();
-  if (badge === 'BOT' || badge === 'CVE' || badge === 'OUTAGE' || badge === 'INFO') {
+  if (badge === 'BOT' || badge === 'CVE' || badge === 'OUTAGE' || badge === 'INFO' || badge === 'POLL' || badge === 'OWNER') {
     return false;
   }
   const author = String(m.author || '').trim().toLowerCase();
   if (!author || KNOWN_BOT_AUTHORS.has(author)) return false;
+  if (isOwnChannelAuthor(author, badge)) return false;
+  const text = String(m.text || '').trim();
+  if (text.startsWith('[POLL ANSWER]') || text.startsWith('[LIVE POLL')) return false;
   return true;
 }
 
@@ -2995,7 +3052,7 @@ function updateDynamicFavicon() {
 
   let key = isLive ? 'live' : 'idle';
   if (hasError) key = 'error';
-  else if (lastUnreadChatCount > 0) key = `chat:${Math.min(lastUnreadChatCount, 10)}`;
+  else if (lastUnreadChatCount > 0) key = 'chat';
 
   if (key === lastFaviconKey) return;
   lastFaviconKey = key;
@@ -3013,16 +3070,15 @@ function updateDynamicFavicon() {
       <circle cx="46" cy="24.5" r="2.4" fill="#ffffff" />
     </svg>`;
   } else if (lastUnreadChatCount > 0) {
-    const label = lastUnreadChatCount > 9 ? '9+' : String(lastUnreadChatCount);
-    const fontSize = lastUnreadChatCount > 9 ? '15' : '18';
     svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect x="2" y="2" width="60" height="60" rx="14" fill="#0b1220" stroke="#293b57" stroke-width="3" />
-      <circle cx="28" cy="36" r="18" fill="none" stroke="#38bdf8" stroke-width="3" />
-      <ellipse cx="28" cy="36" rx="8.5" ry="18" fill="none" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
-      <line x1="10.5" y1="36" x2="45.5" y2="36" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
-      <circle cx="46" cy="18" r="16" fill="#0b1220" />
-      <circle cx="46" cy="18" r="13.5" fill="#f59e0b" />
-      <text x="46" y="23.5" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${fontSize}" font-weight="800" fill="#0b1220">${label}</text>
+      <circle cx="30" cy="34" r="19" fill="none" stroke="#38bdf8" stroke-width="3" />
+      <ellipse cx="30" cy="34" rx="9" ry="19" fill="none" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
+      <line x1="11.5" y1="34" x2="48.5" y2="34" stroke="#38bdf8" stroke-width="2.4" opacity="0.85" />
+      <path d="M15 24.5 Q30 28.5 45 24.5" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.65" />
+      <path d="M15 43.5 Q30 39.5 45 43.5" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.65" />
+      <circle cx="48" cy="16" r="11.5" fill="#0b1220" />
+      <circle cx="48" cy="16" r="8.5" fill="#f59e0b" />
     </svg>`;
   } else {
     const dotColor = isLive ? '#22c55e' : '#64748b';
@@ -3047,7 +3103,7 @@ function updateChatNavBadge() {
     markChatSeen();
     lastUnreadChatCount = 0;
     badge.hidden = true;
-    badge.textContent = '0';
+    badge.textContent = '';
     updateDynamicFavicon();
     return;
   }
@@ -3063,7 +3119,7 @@ function updateChatNavBadge() {
   }
   lastUnreadChatCount = unread;
   badge.hidden = unread === 0;
-  badge.textContent = String(unread);
+  badge.textContent = '';
   updateDynamicFavicon();
 }
 
@@ -4265,6 +4321,34 @@ $('btn-poll-cancel')?.addEventListener('click', async () => {
   await rpc.controlPoll('cancel');
   showToast('Cancelled active poll');
   await refreshAll();
+});
+
+$('ntfy-form')?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const tok = ($('ntfy-token')?.value || '').trim();
+  const saved = await rpc.updateChatNotifyConfig({
+    enabled: !!$('ntfy-enabled')?.checked,
+    ntfy_url: ($('ntfy-url')?.value || '').trim(),
+    notify_youtube: !!$('ntfy-yt')?.checked,
+    notify_twitch: !!$('ntfy-tw')?.checked,
+    notify_stream_errors: !!$('ntfy-errors')?.checked,
+    ignore_commands: !!$('ntfy-skip-cmds')?.checked,
+    cooldown_seconds: Math.max(0, Number($('ntfy-cooldown')?.value ?? 10)),
+    access_token: tok || undefined,
+  });
+  if ($('ntfy-url')) $('ntfy-url').value = saved.ntfy_url || '';
+  if ($('ntfy-token')) $('ntfy-token').value = '';
+  showToast(saved.enabled ? 'Phone alerts saved and enabled' : 'Phone alert settings saved', 'success');
+  await refreshAll();
+});
+
+$('btn-ntfy-test')?.addEventListener('click', async () => {
+  try {
+    const res = await rpc.testChatNotify();
+    showToast(res.message || (res.ok ? 'Test notification sent' : 'Notification failed'), res.ok ? 'success' : 'error');
+  } catch (e: any) {
+    showToast(`Test notification failed: ${e?.message || e}`, 'error');
+  }
 });
 
 $('btn-upload-dry').addEventListener('click', async () => {

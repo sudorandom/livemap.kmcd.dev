@@ -12,6 +12,7 @@ import {
   type AudioState,
   type BrowserSessionStatus,
   type ChatMessage,
+  type ChatNotifyConfig,
   type CollectorHealth,
   type ConfiguredOutput,
   type CoordinatorStatus,
@@ -449,6 +450,19 @@ function mapPollConfig(c?: PollConfig) {
   };
 }
 
+function mapChatNotify(c?: ChatNotifyConfig) {
+  return {
+    enabled: !!c?.enabled,
+    ntfy_url: c?.ntfyUrl ?? '',
+    notify_youtube: c ? !!c.notifyYoutube : true,
+    notify_twitch: c ? !!c.notifyTwitch : true,
+    ignore_commands: c ? !!c.ignoreCommands : true,
+    cooldown_seconds: c?.cooldownSeconds ?? 10,
+    token_set: !!c?.tokenSet,
+    notify_stream_errors: c ? !!c.notifyStreamErrors : true,
+  };
+}
+
 function mapActivePoll(p?: ActivePollState) {
   return {
     id: p?.id ?? '',
@@ -571,6 +585,7 @@ function mapStatus(st: CoordinatorStatus) {
     queues: (st.queues ?? []).map(mapQueue),
     poll_config: mapPollConfig(st.pollConfig),
     active_poll: mapActivePoll(st.activePoll),
+    chat_notify: mapChatNotify(st.chatNotify),
   };
 }
 
@@ -1138,5 +1153,33 @@ export const rpc = {
   async controlPoll(action: 'start_now' | 'reveal_now' | 'cancel') {
     const res = await coordinatorClient.controlPoll({ action });
     return mapActivePoll(res);
+  },
+
+  async updateChatNotifyConfig(cfg: {
+    enabled: boolean;
+    ntfy_url: string;
+    notify_youtube: boolean;
+    notify_twitch: boolean;
+    ignore_commands: boolean;
+    cooldown_seconds: number;
+    notify_stream_errors: boolean;
+    access_token?: string;
+  }) {
+    const res = await coordinatorClient.updateChatNotifyConfig({
+      enabled: cfg.enabled,
+      ntfyUrl: cfg.ntfy_url,
+      notifyYoutube: cfg.notify_youtube,
+      notifyTwitch: cfg.notify_twitch,
+      ignoreCommands: cfg.ignore_commands,
+      cooldownSeconds: cfg.cooldown_seconds,
+      notifyStreamErrors: cfg.notify_stream_errors,
+      accessToken: cfg.access_token || undefined,
+    });
+    return mapChatNotify(res);
+  },
+
+  async testChatNotify() {
+    const res = await coordinatorClient.testChatNotify({});
+    return { ok: res.ok, message: res.message };
   },
 };

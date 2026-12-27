@@ -2,17 +2,74 @@ use crate::coordinator::audio::AudioEngine;
 use crate::coordinator::db::{CoordinatorDb, StoredChatMessage};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatNotifySettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub ntfy_url: String,
+    #[serde(default = "default_true")]
+    pub notify_youtube: bool,
+    #[serde(default = "default_true")]
+    pub notify_twitch: bool,
+    #[serde(default = "default_true")]
+    pub ignore_commands: bool,
+    #[serde(default = "default_cooldown_seconds")]
+    pub cooldown_seconds: u32,
+    #[serde(default = "default_true")]
+    pub notify_stream_errors: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_cooldown_seconds() -> u32 {
+    10
+}
+
+impl Default for ChatNotifySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ntfy_url: String::new(),
+            notify_youtube: true,
+            notify_twitch: true,
+            ignore_commands: true,
+            cooldown_seconds: 10,
+            notify_stream_errors: true,
+        }
+    }
+}
+
+impl ChatNotifySettings {
+    pub fn sanitized(mut self) -> Self {
+        self.ntfy_url = self.ntfy_url.trim().to_string();
+        if !self.ntfy_url.is_empty()
+            && !self.ntfy_url.starts_with("https://")
+            && !self.ntfy_url.starts_with("http://")
+        {
+            self.ntfy_url = format!("https://ntfy.sh/{}", self.ntfy_url.trim_start_matches('/'));
+        }
+        self.cooldown_seconds = self.cooldown_seconds.min(3600);
+        self
+    }
+}
 
 pub struct ChatHub {
     db: CoordinatorDb,
     audio: Arc<AudioEngine>,
     tx: broadcast::Sender<StoredChatMessage>,
     twitch_out_tx: broadcast::Sender<String>,
+    notify_settings: RwLock<ChatNotifySettings>,
     collector_url: String,
     http: reqwest::Client,
 }
@@ -21,11 +78,16 @@ impl ChatHub {
     pub fn new(db: CoordinatorDb, audio: Arc<AudioEngine>, collector_url: String) -> Arc<Self> {
         let (tx, _) = broadcast::channel(256);
         let (twitch_out_tx, _) = broadcast::channel(64);
+        let initial_notify = db
+            .get_setting_json::<ChatNotifySettings>("chat_notify_config")
+            .unwrap_or_default()
+            .sanitized();
         let hub = Arc::new(Self {
             db,
             audio,
             tx,
             twitch_out_tx,
+            notify_settings: RwLock::new(initial_notify),
             collector_url,
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(12))
@@ -45,7 +107,240 @@ impl ChatHub {
         let h_announce = hub.clone();
         tokio::spawn(async move { h_announce.run_event_announcer_loop().await });
 
+        let h_ntfy = hub.clone();
+        tokio::spawn(async move { h_ntfy.run_ntfy_notifier_loop().await });
+
         hub
+    }
+
+    pub fn notify_settings(&self) -> (ChatNotifySettings, bool) {
+        let cfg = self.notify_settings.read().clone();
+        let token_set = self
+            .db
+            .get_secret_internal("ntfy_access_token")
+            .is_some_and(|s| !s.trim().is_empty());
+        (cfg, token_set)
+    }
+
+    pub fn update_notify_settings(
+        &self,
+        next: ChatNotifySettings,
+        access_token: Option<String>,
+    ) -> (ChatNotifySettings, bool) {
+        let clean = next.sanitized();
+        *self.notify_settings.write() = clean.clone();
+        let _ = self.db.set_setting_json("chat_notify_config", &clean);
+        if let Some(tok) = access_token {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                let _ = self.db.set_secret("ntfy_access_token", trimmed);
+            }
+        }
+        let token_set = self
+            .db
+            .get_secret_internal("ntfy_access_token")
+            .is_some_and(|s| !s.trim().is_empty());
+        self.db.log_event(
+            "chat",
+            "info",
+            "dashboard",
+            &format!(
+                "Updated ntfy phone alerts (enabled={}, yt={}, tw={}, errors={})",
+                clean.enabled,
+                clean.notify_youtube,
+                clean.notify_twitch,
+                clean.notify_stream_errors
+            ),
+            &serde_json::json!({
+                "enabled": clean.enabled,
+                "notify_youtube": clean.notify_youtube,
+                "notify_twitch": clean.notify_twitch,
+                "notify_stream_errors": clean.notify_stream_errors,
+                "cooldown_seconds": clean.cooldown_seconds,
+            }),
+        );
+        (clean, token_set)
+    }
+
+    fn build_dashboard_click_url(&self, path_suffix: &str) -> Option<String> {
+        self.db
+            .get_setting_json::<String>("public_hostname")
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .map(|h| {
+                let base = if h.starts_with("http://") || h.starts_with("https://") {
+                    h.trim_end_matches('/').to_string()
+                } else {
+                    format!("https://{}", h.trim_end_matches('/'))
+                };
+                format!("{base}{path_suffix}")
+            })
+    }
+
+    pub async fn send_ntfy_push(
+        &self,
+        url: &str,
+        title: &str,
+        body: &str,
+        tags: &str,
+        priority: &str,
+        click_url: Option<&str>,
+    ) -> Result<(), String> {
+        let target = url.trim();
+        if target.is_empty() {
+            return Err("ntfy topic URL is not configured".to_string());
+        }
+        let mut req = self
+            .http
+            .post(target)
+            .header("Title", title)
+            .header("Tags", tags)
+            .header("Priority", priority)
+            .body(body.to_string());
+        if let Some(click) = click_url.filter(|s| !s.trim().is_empty()) {
+            req = req.header("Click", click);
+        }
+        if let Some(tok) = self
+            .db
+            .get_secret_internal("ntfy_access_token")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("ntfy request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("ntfy returned HTTP {}", resp.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    pub async fn send_stream_alert(
+        &self,
+        title: &str,
+        body: &str,
+        tags: &str,
+        priority: &str,
+        path_suffix: &str,
+    ) {
+        let cfg = self.notify_settings.read().clone();
+        if !cfg.enabled || !cfg.notify_stream_errors || cfg.ntfy_url.trim().is_empty() {
+            return;
+        }
+        let click_url = self.build_dashboard_click_url(path_suffix);
+        if let Err(err) = self
+            .send_ntfy_push(
+                &cfg.ntfy_url,
+                title,
+                body,
+                tags,
+                priority,
+                click_url.as_deref(),
+            )
+            .await
+        {
+            log::warn!("[Alerts] ntfy stream alert push failed: {err}");
+        }
+    }
+
+    pub async fn send_test_notification(&self, click_url: Option<&str>) -> Result<String, String> {
+        let cfg = self.notify_settings.read().clone();
+        if cfg.ntfy_url.trim().is_empty() {
+            return Err(
+                "Set an ntfy topic URL first (e.g. https://ntfy.sh/your-secret-topic)".to_string(),
+            );
+        }
+        self.send_ntfy_push(
+            &cfg.ntfy_url,
+            "Livemap Alerts",
+            "Test notification from livemap-coordinator. Viewer chat messages and stream error alerts will appear here.",
+            "satellite,speech_balloon",
+            "default",
+            click_url,
+        )
+        .await?;
+        Ok(format!("Sent test notification to {}", cfg.ntfy_url))
+    }
+
+    async fn run_ntfy_notifier_loop(self: Arc<Self>) {
+        let started_at = Utc::now().timestamp();
+        let mut rx = self.subscribe();
+        let mut last_sent_by_author: HashMap<(String, String), i64> = HashMap::new();
+
+        loop {
+            let msg = match rx.recv().await {
+                Ok(m) => m,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+
+            let now = Utc::now().timestamp();
+            // Skip initial startup bootstrap backfill so restarts never flood your phone
+            if now - started_at < 8 || now - msg.timestamp > 90 {
+                continue;
+            }
+
+            let cfg = self.notify_settings.read().clone();
+            if !cfg.enabled || cfg.ntfy_url.trim().is_empty() {
+                continue;
+            }
+
+            let plat = msg.platform.to_ascii_lowercase();
+            let allowed_platform = match plat.as_str() {
+                "youtube" => cfg.notify_youtube,
+                "twitch" => cfg.notify_twitch,
+                _ => false,
+            };
+            if !allowed_platform {
+                continue;
+            }
+
+            let keys = self.db.get_keys_summary();
+            if !should_notify_chat_message(
+                &msg,
+                &cfg,
+                &keys.twitch_channel,
+                &keys.youtube_channel_title,
+            ) {
+                continue;
+            }
+
+            let author_key = (plat.clone(), msg.author.trim().to_ascii_lowercase());
+            if cfg.cooldown_seconds > 0
+                && let Some(&prev_ts) = last_sent_by_author.get(&author_key)
+                && now - prev_ts < cfg.cooldown_seconds as i64
+            {
+                continue;
+            }
+            last_sent_by_author.insert(author_key, now);
+            if last_sent_by_author.len() > 500 {
+                last_sent_by_author.retain(|_, &mut ts| now - ts < 3600);
+            }
+
+            let (plat_label, tags) = if plat == "youtube" {
+                ("YouTube", "tv,speech_balloon")
+            } else {
+                ("Twitch", "purple_heart,speech_balloon")
+            };
+            let title = format!("{plat_label} · {}", msg.author);
+            let click_url = self.build_dashboard_click_url("/activity");
+            if let Err(err) = self
+                .send_ntfy_push(
+                    &cfg.ntfy_url,
+                    &title,
+                    &msg.text,
+                    tags,
+                    "default",
+                    click_url.as_deref(),
+                )
+                .await
+            {
+                log::warn!("[Chat] ntfy push failed: {err}");
+            }
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StoredChatMessage> {
@@ -150,6 +445,44 @@ impl ChatHub {
                 .pointer("/error/message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown error");
+            // Self-heal if an earlier poll was left open across a coordinator restart
+            if status.as_u16() == 400 && msg.contains("Precondition check failed") {
+                if let Ok(Some(stale_id)) = self
+                    .close_any_active_youtube_poll_in(&token, &chat_id)
+                    .await
+                {
+                    log::info!(
+                        "[Polls] Closed lingering YouTube poll {stale_id}; retrying poll creation"
+                    );
+                    let retry = self
+                        .http
+                        .post("https://youtube.googleapis.com/youtube/v3/liveChat/messages?part=snippet")
+                        .bearer_auth(&token)
+                        .json(&payload)
+                        .send()
+                        .await
+                        .map_err(|e| format!("YouTube poll retry request failed: {e}"))?;
+                    let r_status = retry.status();
+                    let r_body: Value =
+                        retry.json().await.unwrap_or_else(|_| serde_json::json!({}));
+                    if r_status.is_success()
+                        && let Some(pid) = r_body
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                    {
+                        return Ok(pid.to_string());
+                    }
+                    let r_msg = r_body
+                        .pointer("/error/message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown error");
+                    return Err(format!(
+                        "YouTube poll retry HTTP {}: {r_msg}",
+                        r_status.as_u16()
+                    ));
+                }
+            }
             return Err(format!("YouTube poll HTTP {}: {msg}", status.as_u16()));
         }
         let poll_id = body
@@ -158,6 +491,49 @@ impl ChatHub {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "YouTube poll response missing id".to_string())?;
         Ok(poll_id.to_string())
+    }
+
+    async fn close_any_active_youtube_poll_in(
+        &self,
+        token: &str,
+        chat_id: &str,
+    ) -> Result<Option<String>, String> {
+        let url = format!(
+            "https://youtube.googleapis.com/youtube/v3/liveChat/messages?liveChatId={chat_id}&part=snippet&maxResults=50"
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| format!("YouTube list messages failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let doc: Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+        let Some(items) = doc.get("items").and_then(|v| v.as_array()) else {
+            return Ok(None);
+        };
+        for item in items.iter().rev() {
+            let is_poll =
+                item.pointer("/snippet/type").and_then(|v| v.as_str()) == Some("pollEvent");
+            let status = item
+                .pointer("/snippet/pollDetails/status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if is_poll && status.eq_ignore_ascii_case("active") {
+                if let Some(pid) = item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = self.close_youtube_poll(pid).await;
+                    return Ok(Some(pid.to_string()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Closes an active YouTube Live Chat poll and returns the per-option vote tallies.
@@ -340,8 +716,31 @@ impl ChatHub {
                     );
 
                     let mut twitch_out_rx = self.twitch_out_tx.subscribe();
+                    let mut keepalive_tick =
+                        tokio::time::interval(std::time::Duration::from_secs(45));
+                    keepalive_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    keepalive_tick.tick().await;
+                    let mut last_rx = std::time::Instant::now();
+
                     'ws_loop: loop {
                         let frame = tokio::select! {
+                            _ = keepalive_tick.tick() => {
+                                if last_rx.elapsed() > std::time::Duration::from_secs(120) {
+                                    log::warn!(
+                                        "[Chat] Twitch IRC keepalive timeout (no server traffic for {}s); reconnecting",
+                                        last_rx.elapsed().as_secs()
+                                    );
+                                    break 'ws_loop;
+                                }
+                                if let Err(err) = ws
+                                    .send(Message::Text("PING :tmi.twitch.tv".into()))
+                                    .await
+                                {
+                                    log::warn!("[Chat] Twitch IRC keepalive PING failed: {err}");
+                                    break 'ws_loop;
+                                }
+                                continue;
+                            }
                             out = twitch_out_rx.recv() => {
                                 if let Ok(text) = out {
                                     if authed {
@@ -363,6 +762,7 @@ impl ChatHub {
                                 None => break 'ws_loop,
                             }
                         };
+                        last_rx = std::time::Instant::now();
                         let raw = match frame {
                             Ok(Message::Text(text)) => text,
                             Ok(Message::Ping(payload)) => {
@@ -1220,6 +1620,68 @@ impl ChatHub {
     }
 }
 
+fn should_notify_chat_message(
+    msg: &StoredChatMessage,
+    cfg: &ChatNotifySettings,
+    twitch_channel: &str,
+    youtube_channel_title: &str,
+) -> bool {
+    if !matches!(msg.platform.as_str(), "youtube" | "twitch") {
+        return false;
+    }
+    let text_trimmed = msg.text.trim();
+    if text_trimmed.is_empty() {
+        return false;
+    }
+    if text_trimmed.starts_with("[POLL ANSWER]") || text_trimmed.starts_with("[LIVE POLL") {
+        return false;
+    }
+    if matches!(
+        msg.author_badge.as_str(),
+        "OWNER" | "BOT" | "POLL" | "CVE" | "OUTAGE" | "INFO"
+    ) {
+        return false;
+    }
+    let author_lc = msg.author.trim().to_ascii_lowercase();
+    if matches!(
+        author_lc.as_str(),
+        "livemap-bot"
+            | "alert-feed"
+            | "poll-bot"
+            | "bot"
+            | "streamelements"
+            | "nightbot"
+            | "moobot"
+            | "fossabot"
+            | "streamlabs"
+    ) {
+        return false;
+    }
+    let tw_lc = twitch_channel
+        .trim()
+        .trim_start_matches('#')
+        .to_ascii_lowercase();
+    if !tw_lc.is_empty() && (author_lc == tw_lc || author_lc == format!("@{tw_lc}")) {
+        return false;
+    }
+    let yt_lc = youtube_channel_title.trim().to_ascii_lowercase();
+    let yt_base = yt_lc.split('(').next().unwrap_or("").trim();
+    if !yt_lc.is_empty()
+        && (author_lc == yt_lc
+            || yt_lc.contains(&format!("({author_lc})"))
+            || (!yt_base.is_empty()
+                && (author_lc == yt_base || author_lc == format!("@{yt_base}"))))
+    {
+        return false;
+    }
+    if cfg.ignore_commands
+        && (msg.is_command || crate::coordinator::polls::parse_chat_vote(text_trimmed).is_some())
+    {
+        return false;
+    }
+    true
+}
+
 fn parse_twitch_privmsg(line: &str) -> Option<StoredChatMessage> {
     if !line.contains(" PRIVMSG ") {
         return None;
@@ -1650,5 +2112,109 @@ mod tests {
         let (hold_msg, _) = format_automod_eventsub_notification(&hold).expect("hold parsed");
         assert!(hold_msg.contains("noxiii_13"));
         assert!(hold_msg.contains("VIEWERS ON THE Stream_Promotion_bot"));
+    }
+
+    #[test]
+    fn filters_self_commands_and_poll_votes_for_ntfy_alerts() {
+        let cfg = ChatNotifySettings {
+            enabled: true,
+            ntfy_url: "my-secret-topic".to_string(),
+            notify_youtube: true,
+            notify_twitch: true,
+            ignore_commands: true,
+            cooldown_seconds: 10,
+            notify_stream_errors: true,
+        }
+        .sanitized();
+        assert_eq!(cfg.ntfy_url, "https://ntfy.sh/my-secret-topic");
+
+        let viewer_msg = StoredChatMessage {
+            id: "1".to_string(),
+            platform: "twitch".to_string(),
+            author: "Herman_Sparrow".to_string(),
+            author_badge: String::new(),
+            text: "Интересная карта".to_string(),
+            timestamp: 100,
+            is_command: false,
+        };
+        assert!(should_notify_chat_message(
+            &viewer_msg,
+            &cfg,
+            "sudorandom",
+            "sudorandom (@sudorandom)"
+        ));
+
+        let self_msg = StoredChatMessage {
+            author: "sudorandom".to_string(),
+            ..viewer_msg.clone()
+        };
+        assert!(!should_notify_chat_message(
+            &self_msg,
+            &cfg,
+            "sudorandom",
+            "sudorandom (@sudorandom)"
+        ));
+
+        let yt_self_msg = StoredChatMessage {
+            platform: "youtube".to_string(),
+            author: "@sudorandom".to_string(),
+            text: "Hello from my own channel".to_string(),
+            ..viewer_msg.clone()
+        };
+        assert!(!should_notify_chat_message(
+            &yt_self_msg,
+            &cfg,
+            "",
+            "Kevin McDonald (@sudorandom)"
+        ));
+
+        let yt_base_self_msg = StoredChatMessage {
+            platform: "youtube".to_string(),
+            author: "Kevin McDonald".to_string(),
+            text: "Hello again".to_string(),
+            ..viewer_msg.clone()
+        };
+        assert!(!should_notify_chat_message(
+            &yt_base_self_msg,
+            &cfg,
+            "",
+            "Kevin McDonald (@sudorandom)"
+        ));
+
+        let poll_answer_echo = StoredChatMessage {
+            platform: "youtube".to_string(),
+            author: "Someone".to_string(),
+            text: "[POLL ANSWER] Frankfurt to Sydney is ~290 ms".to_string(),
+            ..viewer_msg.clone()
+        };
+        assert!(!should_notify_chat_message(
+            &poll_answer_echo,
+            &cfg,
+            "sudorandom",
+            "sudorandom (@sudorandom)"
+        ));
+
+        let vote_msg = StoredChatMessage {
+            text: "2".to_string(),
+            ..viewer_msg.clone()
+        };
+        assert!(!should_notify_chat_message(
+            &vote_msg,
+            &cfg,
+            "sudorandom",
+            "sudorandom (@sudorandom)"
+        ));
+
+        let cmd_msg = StoredChatMessage {
+            text: "!sources".to_string(),
+            is_command: true,
+            ..viewer_msg
+        };
+        assert!(!should_notify_chat_message(
+            &cmd_msg,
+            &cfg,
+            "sudorandom",
+            "sudorandom (@sudorandom)"
+        ));
     }
 }

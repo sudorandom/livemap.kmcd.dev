@@ -204,6 +204,10 @@ impl PollManager {
             rt.snapshot.next_poll_at = now + initial_delay;
         }
 
+        let persisted_yt_poll = db
+            .get_setting_json::<String>("active_youtube_poll_id")
+            .filter(|s| !s.trim().is_empty());
+
         let mgr = Arc::new(Self {
             db,
             chat,
@@ -216,6 +220,14 @@ impl PollManager {
             runtime: RwLock::new(rt),
             on_change: RwLock::new(None),
         });
+
+        if let Some(stale_id) = persisted_yt_poll {
+            let m_clean = mgr.clone();
+            tokio::spawn(async move {
+                let _ = m_clean.chat.close_youtube_poll(&stale_id).await;
+                let _ = m_clean.db.set_setting_json("active_youtube_poll_id", &"");
+            });
+        }
 
         let m_loop = mgr.clone();
         tokio::spawn(async move { m_loop.run_scheduler_loop().await });
@@ -391,6 +403,7 @@ impl PollManager {
         let yt_poll_id = { self.runtime.read().youtube_poll_id.clone() };
         if let Some(pid) = yt_poll_id {
             let _ = self.chat.close_youtube_poll(&pid).await;
+            let _ = self.db.set_setting_json("active_youtube_poll_id", &"");
         }
         self.finish_reveal_to_idle();
     }
@@ -433,6 +446,7 @@ impl PollManager {
                         "[Polls] Opened YouTube Live Chat poll {id}: {}",
                         generated.question
                     );
+                    let _ = self.db.set_setting_json("active_youtube_poll_id", &id);
                     yt_poll_id = Some(id);
                 }
                 Err(err) => {
@@ -544,6 +558,7 @@ impl PollManager {
                     log::warn!("[Polls] Failed closing YouTube poll {pid}: {err}");
                 }
             }
+            let _ = self.db.set_setting_json("active_youtube_poll_id", &"");
         }
 
         let cfg = self.settings();

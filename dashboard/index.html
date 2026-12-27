@@ -47,7 +47,7 @@
           <a href="/destinations" data-route="/destinations" class="nav-tab">Destinations</a>
           <a href="/activity" data-route="/activity" class="nav-tab">
             Activity
-            <span id="nav-chat-badge" class="nav-badge" hidden aria-label="Unread chat messages">0</span>
+            <span id="nav-chat-badge" class="nav-badge" hidden aria-label="Unread chat messages"></span>
           </a>
         </nav>
       </div>
@@ -1308,6 +1308,60 @@
               <ul id="chat-feed" class="chat-feed-full"></ul>
               <button id="btn-chat-jump" type="button" class="chat-jump-pill" hidden>Chat paused · Jump to latest</button>
             </div>
+          </section>
+
+          <section class="panel" aria-labelledby="ntfy-h" style="margin-top: 1rem;">
+            <div class="panel-head">
+              <div>
+                <h2 id="ntfy-h">Phone Alerts (ntfy)</h2>
+                <p class="settings-card-sub">Push new viewer chat messages and stream errors to your phone using the free ntfy iOS/Android app.</p>
+              </div>
+              <span id="ntfy-badge" class="badge is-neutral">Off</span>
+            </div>
+            <form id="ntfy-form" class="settings-form" autocomplete="off">
+              <label class="check-label">
+                <input id="ntfy-enabled" type="checkbox" />
+                <span>Enable ntfy phone alerts</span>
+              </label>
+              <div class="form-grid cols-2">
+                <label class="field">
+                  <span class="field-label">ntfy Topic URL <em class="field-note">or topic name on ntfy.sh</em></span>
+                  <input id="ntfy-url" type="text" placeholder="https://ntfy.sh/livemap-chat-secret" />
+                </label>
+                <label class="field">
+                  <span class="field-label">Access Token <em id="ntfy-token-note" class="field-note">optional, write-only</em></span>
+                  <input id="ntfy-token" type="password" placeholder="tk_... (only needed for private servers)" autocomplete="new-password" />
+                </label>
+              </div>
+              <div class="form-grid cols-2">
+                <div class="inline-actions" style="flex-wrap: wrap; gap: 0.9rem;">
+                  <label class="check-label">
+                    <input id="ntfy-yt" type="checkbox" checked />
+                    <span>YouTube chat</span>
+                  </label>
+                  <label class="check-label">
+                    <input id="ntfy-tw" type="checkbox" checked />
+                    <span>Twitch chat</span>
+                  </label>
+                  <label class="check-label">
+                    <input id="ntfy-errors" type="checkbox" checked />
+                    <span>Stream errors</span>
+                  </label>
+                  <label class="check-label">
+                    <input id="ntfy-skip-cmds" type="checkbox" checked />
+                    <span>Skip !commands &amp; poll votes</span>
+                  </label>
+                </div>
+                <label class="field">
+                  <span class="field-label">Per-viewer chat cooldown (sec)</span>
+                  <input id="ntfy-cooldown" type="number" min="0" max="3600" value="10" />
+                </label>
+              </div>
+              <div class="form-btns">
+                <button type="submit" class="btn btn-primary btn-sm">Save Alert Settings</button>
+                <button id="btn-ntfy-test" type="button" class="btn btn-secondary btn-sm">Send Test Notification</button>
+              </div>
+            </form>
           </section>
         </div>
 

@@ -51,9 +51,9 @@ include!(concat!(env!("OUT_DIR"), "/viewer_assets.rs"));
 
 use crate::proto::coordinator::v1::{
     Ack, ActivePollState as ProtoActivePollState, AudioCommand, AudioState, BrowserSessionStatus,
-    CaptureEngine, CaptureMode, ChatMessage, CollectorHealth as ProtoCollectorHealth,
-    ConfiguredOutput as ProtoConfiguredOutput, CoordinatorService as CoordinatorTrait,
-    CoordinatorServiceExt, CoordinatorStatus, DailyPost,
+    CaptureEngine, CaptureMode, ChatMessage, ChatNotifyConfig as ProtoChatNotifyConfig,
+    CollectorHealth as ProtoCollectorHealth, ConfiguredOutput as ProtoConfiguredOutput,
+    CoordinatorService as CoordinatorTrait, CoordinatorServiceExt, CoordinatorStatus, DailyPost,
     DailyScheduleConfig as ProtoDailyScheduleConfig, DashboardClientMessage, DashboardEvent,
     DashboardSnapshot, DiscoverChannelResponse, DualPreviewMeta as ProtoDualPreviewMeta, Empty,
     EventLogEntry, GenerateDailyPostRequest, GetChatHistoryRequest, GetChatHistoryResponse,
@@ -435,6 +435,10 @@ impl CoordinatorState {
             queues,
             poll_config: MessageField::some(poll_config_to_proto(&self.polls.settings())),
             active_poll: MessageField::some(active_poll_to_proto(&self.polls.snapshot())),
+            chat_notify: {
+                let (cfg, token_set) = self.chat.notify_settings();
+                MessageField::some(chat_notify_to_proto(&cfg, token_set))
+            },
             ..Default::default()
         }
     }
@@ -1970,6 +1974,53 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
         let snap = self.state.polls.control(&r.action).await;
         Ok(ServiceResponse::new(active_poll_to_proto(&snap)))
     }
+
+    async fn update_chat_notify_config(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, ProtoChatNotifyConfig>,
+    ) -> ServiceResult<ProtoChatNotifyConfig> {
+        let r = req.to_owned_message();
+        let (cfg, token_set) = self.state.chat.update_notify_settings(
+            chat::ChatNotifySettings {
+                enabled: r.enabled,
+                ntfy_url: r.ntfy_url,
+                notify_youtube: r.notify_youtube,
+                notify_twitch: r.notify_twitch,
+                ignore_commands: r.ignore_commands,
+                cooldown_seconds: r.cooldown_seconds,
+                notify_stream_errors: r.notify_stream_errors,
+            },
+            r.access_token,
+        );
+        Ok(ServiceResponse::new(chat_notify_to_proto(&cfg, token_set)))
+    }
+
+    async fn test_chat_notify(
+        &self,
+        _ctx: RequestContext,
+        _req: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<Ack> {
+        let origin = normalize_public_origin(&self.state.public_hostname.read())
+            .map(|o| format!("{o}/activity"));
+        match self
+            .state
+            .chat
+            .send_test_notification(origin.as_deref())
+            .await
+        {
+            Ok(msg) => Ok(ServiceResponse::new(Ack {
+                ok: true,
+                message: msg,
+                ..Default::default()
+            })),
+            Err(err) => Ok(ServiceResponse::new(Ack {
+                ok: false,
+                message: err,
+                ..Default::default()
+            })),
+        }
+    }
 }
 
 async fn apply_audio_action(
@@ -2614,6 +2665,21 @@ fn poll_config_to_proto(c: &polls::PollSettings) -> ProtoPollConfig {
         reveal_seconds: c.reveal_seconds,
         post_youtube: c.post_youtube,
         post_twitch: c.post_twitch,
+        ..Default::default()
+    }
+}
+
+fn chat_notify_to_proto(c: &chat::ChatNotifySettings, token_set: bool) -> ProtoChatNotifyConfig {
+    ProtoChatNotifyConfig {
+        enabled: c.enabled,
+        ntfy_url: c.ntfy_url.clone(),
+        notify_youtube: c.notify_youtube,
+        notify_twitch: c.notify_twitch,
+        ignore_commands: c.ignore_commands,
+        cooldown_seconds: c.cooldown_seconds,
+        token_set,
+        access_token: None,
+        notify_stream_errors: c.notify_stream_errors,
         ..Default::default()
     }
 }
@@ -3477,6 +3543,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Stream & infrastructure error push monitor (ntfy)
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            run_stream_error_notifier_loop(st).await;
+        });
+    }
+
     let rpc_impl = Arc::new(CoordinatorRpcImpl {
         state: state.clone(),
     });
@@ -3588,6 +3662,271 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct StreamAlertSpec {
+    key: String,
+    title: String,
+    body: String,
+    tags: &'static str,
+    dwell_secs: i64,
+    recovery_title: String,
+    recovery_body: String,
+    path_suffix: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamAlertEmission {
+    title: String,
+    body: String,
+    tags: &'static str,
+    priority: &'static str,
+    path_suffix: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedAlertState {
+    first_seen_at: i64,
+    last_sent_at: Option<i64>,
+    recovery_title: String,
+    recovery_body: String,
+    path_suffix: &'static str,
+}
+
+struct StreamAlertTracker {
+    repeat_cooldown_secs: i64,
+    active: std::collections::HashMap<String, TrackedAlertState>,
+}
+
+impl StreamAlertTracker {
+    fn new(repeat_cooldown_secs: i64) -> Self {
+        Self {
+            repeat_cooldown_secs,
+            active: std::collections::HashMap::new(),
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        now: i64,
+        specs: Vec<StreamAlertSpec>,
+        silent_clear_prefixes: &[String],
+    ) -> Vec<StreamAlertEmission> {
+        let mut emissions = Vec::new();
+        let mut current_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for spec in specs {
+            current_keys.insert(spec.key.clone());
+            let entry = self
+                .active
+                .entry(spec.key)
+                .or_insert_with(|| TrackedAlertState {
+                    first_seen_at: now,
+                    last_sent_at: None,
+                    recovery_title: spec.recovery_title.clone(),
+                    recovery_body: spec.recovery_body.clone(),
+                    path_suffix: spec.path_suffix,
+                });
+            entry.recovery_title = spec.recovery_title;
+            entry.recovery_body = spec.recovery_body;
+            entry.path_suffix = spec.path_suffix;
+
+            let dwelled = now - entry.first_seen_at >= spec.dwell_secs;
+            let due = match entry.last_sent_at {
+                None => dwelled,
+                Some(prev) => now - prev >= self.repeat_cooldown_secs,
+            };
+            if due {
+                entry.last_sent_at = Some(now);
+                emissions.push(StreamAlertEmission {
+                    title: spec.title,
+                    body: spec.body,
+                    tags: spec.tags,
+                    priority: "high",
+                    path_suffix: spec.path_suffix,
+                });
+            }
+        }
+
+        let cleared: Vec<String> = self
+            .active
+            .keys()
+            .filter(|k| !current_keys.contains(*k))
+            .cloned()
+            .collect();
+        for key in cleared {
+            if let Some(prev) = self.active.remove(&key)
+                && prev.last_sent_at.is_some()
+                && !silent_clear_prefixes
+                    .iter()
+                    .any(|p| key.starts_with(p.as_str()))
+            {
+                emissions.push(StreamAlertEmission {
+                    title: prev.recovery_title,
+                    body: prev.recovery_body,
+                    tags: "white_check_mark",
+                    priority: "default",
+                    path_suffix: prev.path_suffix,
+                });
+            }
+        }
+
+        emissions
+    }
+}
+
+async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
+    let started_at = Utc::now().timestamp();
+    let mut tracker = StreamAlertTracker::new(900);
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        ticker.tick().await;
+        let now = Utc::now().timestamp();
+        // Skip the first 30s after coordinator startup so daemons and health probes settle.
+        if now - started_at < 30 {
+            continue;
+        }
+
+        let outputs = state.streams.list_outputs();
+        let browser = state.streams.browser_status();
+        let collector = state.collector_health.read().clone();
+        let platform_health = state.platform_sync.get_platform_health();
+
+        let mut specs: Vec<StreamAlertSpec> = Vec::new();
+        let mut silent_clear_prefixes: Vec<String> = Vec::new();
+
+        for o in &outputs {
+            if o.kind == pipeline::OutputKind::Fake {
+                continue;
+            }
+            if o.state == pipeline::RunState::Stopped {
+                // If an output was intentionally stopped, clear any prior incident quietly.
+                silent_clear_prefixes.push(format!("output:{}:", o.id));
+                continue;
+            }
+            match o.state {
+                pipeline::RunState::Error => {
+                    let detail = if o.last_error.trim().is_empty() {
+                        "Output entered Error state.".to_string()
+                    } else {
+                        o.last_error.clone()
+                    };
+                    specs.push(StreamAlertSpec {
+                        key: format!("output:{}:error", o.id),
+                        title: format!("Stream Error · {}", o.name),
+                        body: detail,
+                        tags: "rotating_light,tv",
+                        dwell_secs: 0,
+                        recovery_title: format!("Stream Recovered · {}", o.name),
+                        recovery_body: format!("{} is running again.", o.name),
+                        path_suffix: "/streams",
+                    });
+                }
+                pipeline::RunState::Reconnecting => {
+                    let detail = if o.last_error.trim().is_empty() {
+                        "Output has been reconnecting for over 45s.".to_string()
+                    } else {
+                        o.last_error.clone()
+                    };
+                    specs.push(StreamAlertSpec {
+                        key: format!("output:{}:reconnecting", o.id),
+                        title: format!("Stream Reconnecting · {}", o.name),
+                        body: detail,
+                        tags: "warning,tv",
+                        dwell_secs: 45,
+                        recovery_title: format!("Stream Reconnected · {}", o.name),
+                        recovery_body: format!("{} finished reconnecting.", o.name),
+                        path_suffix: "/streams",
+                    });
+                }
+                pipeline::RunState::Running => {
+                    if o.in_standby_slate {
+                        specs.push(StreamAlertSpec {
+                            key: format!("output:{}:slate", o.id),
+                            title: format!("Standby Slate · {}", o.name),
+                            body: "Browser capture dropped to standby slate for over 30s."
+                                .to_string(),
+                            tags: "warning,tv",
+                            dwell_secs: 30,
+                            recovery_title: format!("Live Video Restored · {}", o.name),
+                            recovery_body: format!("{} exited standby slate.", o.name),
+                            path_suffix: "/streams",
+                        });
+                    }
+                    let uptime_sec = now.saturating_sub(o.started_at);
+                    if uptime_sec >= 90
+                        && let Some(h) = platform_health.get(&o.id)
+                        && matches!(h.status.as_str(), "bad" | "no_data")
+                    {
+                        let detail = if h.detail.trim().is_empty() {
+                            format!("Platform reports {} while encoder is running.", h.status)
+                        } else {
+                            h.detail.clone()
+                        };
+                        specs.push(StreamAlertSpec {
+                            key: format!("output:{}:platform_health", o.id),
+                            title: format!("Ingest Health ({}) · {}", h.status, o.name),
+                            body: detail,
+                            tags: "warning,tv",
+                            dwell_secs: 60,
+                            recovery_title: format!("Ingest Health OK · {}", o.name),
+                            recovery_body: format!("{} ingest health returned to normal.", o.name),
+                            path_suffix: "/streams",
+                        });
+                    }
+                }
+                pipeline::RunState::Starting | pipeline::RunState::Stopped => {}
+            }
+        }
+
+        if !browser.streamer_connected {
+            specs.push(StreamAlertSpec {
+                key: "infra:streamer_disconnected".to_string(),
+                title: "Streamer Disconnected".to_string(),
+                body: "livemap-streamer daemon is unreachable from coordinator.".to_string(),
+                tags: "rotating_light,warning",
+                dwell_secs: 20,
+                recovery_title: "Streamer Reconnected".to_string(),
+                recovery_body: "livemap-streamer daemon is reachable again.".to_string(),
+                path_suffix: "/streams",
+            });
+        }
+
+        if collector.last_checked_at > 0 && !collector.reachable {
+            let detail = if collector.last_error.trim().is_empty() {
+                "bgp-collector health check failed.".to_string()
+            } else {
+                collector.last_error.clone()
+            };
+            specs.push(StreamAlertSpec {
+                key: "infra:collector_unreachable".to_string(),
+                title: "Collector Unreachable".to_string(),
+                body: detail,
+                tags: "rotating_light,globe_with_meridians",
+                dwell_secs: 30,
+                recovery_title: "Collector Reconnected".to_string(),
+                recovery_body: "bgp-collector health check is passing again.".to_string(),
+                path_suffix: "/health",
+            });
+        }
+
+        let emissions = tracker.evaluate(now, specs, &silent_clear_prefixes);
+        for alert in emissions {
+            state
+                .chat
+                .send_stream_alert(
+                    &alert.title,
+                    &alert.body,
+                    alert.tags,
+                    alert.priority,
+                    alert.path_suffix,
+                )
+                .await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3678,5 +4017,57 @@ mod tests {
             Some("http://192.168.91.51:50052")
         );
         assert_eq!(normalize_public_origin("   "), None);
+    }
+
+    #[test]
+    fn stream_alert_tracker_handles_dwell_dedup_and_recovery() {
+        let mut tracker = StreamAlertTracker::new(900);
+        let slate_spec = || StreamAlertSpec {
+            key: "output:yt1:slate".to_string(),
+            title: "Standby Slate · YouTube".to_string(),
+            body: "Browser capture dropped to standby slate.".to_string(),
+            tags: "warning,tv",
+            dwell_secs: 30,
+            recovery_title: "Live Video Restored · YouTube".to_string(),
+            recovery_body: "YouTube exited standby slate.".to_string(),
+            path_suffix: "/streams",
+        };
+
+        // First seen at t=100: below 30s dwell, no alert yet.
+        assert!(tracker.evaluate(100, vec![slate_spec()], &[]).is_empty());
+        assert!(tracker.evaluate(120, vec![slate_spec()], &[]).is_empty());
+
+        // At t=130 (30s dwell reached): emits high-priority alert once.
+        let fired = tracker.evaluate(130, vec![slate_spec()], &[]);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].title, "Standby Slate · YouTube");
+        assert_eq!(fired[0].priority, "high");
+
+        // Still active before 900s repeat cooldown: no duplicate alert.
+        assert!(tracker.evaluate(500, vec![slate_spec()], &[]).is_empty());
+
+        // Cleared cleanly: emits a single recovery alert.
+        let recovered = tracker.evaluate(520, vec![], &[]);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].title, "Live Video Restored · YouTube");
+        assert_eq!(recovered[0].priority, "default");
+
+        // Immediate error (dwell=0), then manually stopped -> clears silently without recovery.
+        let err_spec = StreamAlertSpec {
+            key: "output:tw1:error".to_string(),
+            title: "Stream Error · Twitch".to_string(),
+            body: "RTMP pipe broken".to_string(),
+            tags: "rotating_light,tv",
+            dwell_secs: 0,
+            recovery_title: "Stream Recovered · Twitch".to_string(),
+            recovery_body: "Twitch is running again.".to_string(),
+            path_suffix: "/streams",
+        };
+        assert_eq!(tracker.evaluate(600, vec![err_spec], &[]).len(), 1);
+        assert!(
+            tracker
+                .evaluate(610, vec![], &["output:tw1:".to_string()])
+                .is_empty()
+        );
     }
 }

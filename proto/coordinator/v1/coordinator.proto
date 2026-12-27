@@ -369,6 +369,19 @@ message CoordinatorStatus {
     repeated QueueMetric queues = 21;
     PollConfig poll_config = 22;
     ActivePollState active_poll = 23;
+    ChatNotifyConfig chat_notify = 24;
+}
+
+message ChatNotifyConfig {
+    bool enabled = 1;
+    string ntfy_url = 2;
+    bool notify_youtube = 3;
+    bool notify_twitch = 4;
+    bool ignore_commands = 5;
+    uint32 cooldown_seconds = 6;
+    bool token_set = 7;
+    optional string access_token = 8; // write-only on update
+    bool notify_stream_errors = 9;
 }
 
 message PollConfig {
@@ -680,4 +693,6 @@ service CoordinatorService {
     rpc TriggerDailyUpload(TriggerDailyUploadRequest) returns (Ack);
     rpc UpdatePollConfig(PollConfig) returns (PollConfig);
     rpc ControlPoll(PollActionRequest) returns (ActivePollState);
+    rpc UpdateChatNotifyConfig(ChatNotifyConfig) returns (ChatNotifyConfig);
+    rpc TestChatNotify(Empty) returns (Ack);
 }
