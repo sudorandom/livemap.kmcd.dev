@@ -80,7 +80,7 @@ export function StreamPollOverlay({
       aria-live="polite"
     >
       {/* Header strip */}
-      <div className="flex items-center justify-between gap-[0.5rem] mb-[0.38rem]">
+      <div className="flex items-center justify-between gap-[0.5rem] mb-[0.35rem]">
         <div className="flex items-center gap-[0.42rem] min-w-0">
           <span
             className="inline-block w-[0.46rem] h-[0.46rem] rounded-full shrink-0"
@@ -90,37 +90,49 @@ export function StreamPollOverlay({
             }}
           />
           <span
-            className="font-display font-bold uppercase tracking-[0.07em] text-[0.78rem] leading-none"
+            className="font-display font-bold uppercase tracking-[0.07em] text-[0.76rem] leading-none"
             style={{ color: isReveal ? '#34d399' : '#7dd3fc' }}
           >
-            {isReveal ? 'Poll Answer' : 'Live Poll'}
+            {isReveal ? 'Answer' : 'Live Poll'}
           </span>
-          <span className="font-mono-num text-[0.68rem] uppercase tracking-[0.05em] text-[#8ea8c4] truncate">
-            · {categoryBadge}
-          </span>
+          {isOpen && (
+            <span className="font-mono-num text-[0.68rem] uppercase tracking-[0.05em] text-[#8ea8c4] truncate">
+              · {categoryBadge}
+            </span>
+          )}
         </div>
 
-        <span className="font-mono-num text-[0.74rem] font-semibold text-[#cde2f8] tabular-nums shrink-0">
-          {formatCountdown(remainingSec)}
-        </span>
+        <div className="flex items-center gap-[0.45rem] font-mono-num text-[0.74rem] shrink-0">
+          {isReveal && hasVotes && (
+            <span className="text-[#8ea8c4]">
+              {poll.totalVotes} {poll.totalVotes === 1 ? 'vote' : 'votes'}
+            </span>
+          )}
+          <span className="font-semibold text-[#cde2f8] tabular-nums">
+            {formatCountdown(remainingSec)}
+          </span>
+        </div>
       </div>
 
       {/* Question */}
-      <p className="text-[0.98rem] font-semibold text-[#f5f9ff] leading-[1.28] mb-[0.52rem]">
+      <p
+        className={
+          isReveal
+            ? 'text-[0.82rem] font-medium text-[#9eb7d1] leading-[1.28] mb-[0.32rem]'
+            : 'text-[0.98rem] font-semibold text-[#f5f9ff] leading-[1.28] mb-[0.52rem]'
+        }
+      >
         {poll.question}
       </p>
 
-      {/* Reveal answer callout */}
+      {/* Clean, direct answer reveal */}
       {isReveal && poll.answerHeadline && (
-        <div className="rounded-[0.38rem] bg-[rgba(16,185,129,0.14)] border border-[rgba(52,211,153,0.45)] px-[0.68rem] py-[0.48rem] mb-[0.48rem]">
-          <div className="font-mono-num text-[0.66rem] font-semibold uppercase tracking-[0.06em] text-[#6ee7b7]">
-            Measured Answer
-          </div>
-          <div className="text-[1.02rem] font-bold text-[#f2fff9] leading-snug mt-[0.08rem]">
+        <div className={hasVotes ? 'mb-[0.48rem]' : ''}>
+          <div className="font-mono-num text-[1.28rem] font-bold text-[#6ee7b7] leading-tight">
             {poll.answerHeadline}
           </div>
           {poll.answerDetail && (
-            <div className="font-mono-num text-[0.74rem] text-[#b9eed8] leading-snug mt-[0.16rem]">
+            <div className="font-mono-num text-[0.76rem] text-[#b4cce6] leading-snug mt-[0.14rem]">
               {poll.answerDetail}
             </div>
           )}
@@ -129,9 +141,9 @@ export function StreamPollOverlay({
 
       {/* Options list:
           - Always shown while poll is open
-          - Shown on reveal ONLY when votes > 0 (so zero-vote polls reveal ONLY the answer, no voting results) */}
+          - Shown on reveal ONLY when votes > 0 (so zero-vote polls reveal ONLY the answer) */}
       {(isOpen || hasVotes) && poll.options.length > 0 && (
-        <div className="flex flex-col gap-[0.32rem]">
+        <div className="flex flex-col gap-[0.3rem]">
           {poll.options.map((opt, idx) => {
             const isCorrect = isReveal && idx === poll.correctIndex;
             const pct =
@@ -141,7 +153,7 @@ export function StreamPollOverlay({
             return (
               <div
                 key={`${poll.id}-opt-${idx}`}
-                className="relative overflow-hidden rounded-[0.32rem] border px-[0.56rem] py-[0.32rem] flex items-center justify-between gap-[0.5rem]"
+                className="relative overflow-hidden rounded-[0.32rem] border px-[0.56rem] py-[0.3rem] flex items-center justify-between gap-[0.5rem]"
                 style={{
                   borderColor: isCorrect
                     ? 'rgba(52, 211, 153, 0.72)'
@@ -195,22 +207,15 @@ export function StreamPollOverlay({
         </div>
       )}
 
-      {/* Footer: vote prompt while open, or vote total ONLY when totalVotes > 0 */}
+      {/* Footer: vote prompt while open */}
       {isOpen && (
-        <div className="mt-[0.45rem] flex items-center justify-between font-mono-num text-[0.7rem] text-[#8ea8c4]">
+        <div className="mt-[0.42rem] flex items-center justify-between font-mono-num text-[0.7rem] text-[#8ea8c4]">
           <span>Vote in YouTube or Twitch chat</span>
           {hasVotes && (
             <span className="text-[#cde2f8] font-semibold">
               {poll.totalVotes} {poll.totalVotes === 1 ? 'vote' : 'votes'}
             </span>
           )}
-        </div>
-      )}
-      {isReveal && hasVotes && (
-        <div className="mt-[0.42rem] flex items-center justify-end font-mono-num text-[0.7rem] text-[#8ea8c4]">
-          <span>
-            {poll.totalVotes} {poll.totalVotes === 1 ? 'vote' : 'votes'} cast
-          </span>
         </div>
       )}
     </div>

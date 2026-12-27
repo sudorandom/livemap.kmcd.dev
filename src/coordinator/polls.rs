@@ -563,9 +563,9 @@ impl PollManager {
         };
 
         let chat_reveal = if detail.is_empty() {
-            format!("[POLL ANSWER] {headline}")
+            format!("[POLL ANSWER] {question} -> {headline}")
         } else {
-            format!("[POLL ANSWER] {headline} | {detail}")
+            format!("[POLL ANSWER] {question} -> {headline} ({detail})")
         };
         if cfg.post_youtube {
             let _ = self.chat.send_youtube_chat(&chat_reveal).await;
@@ -822,12 +822,9 @@ fn build_city_ping_poll(
     };
 
     let dist_str = format_km(link.distance_km);
-    let answer_headline = format!(
-        "{:.0} ms ({} <-> {})",
-        link.rtt_ms, link.from_city, link.to_city
-    );
+    let answer_headline = format!("{:.0} ms", link.rtt_ms);
     let answer_detail = format!(
-        "{dist_str} km · Fiber floor at 2/3 c is {:.0} ms ({:.1}x)",
+        "{dist_str} km · {:.0} ms fiber min ({:.1}x)",
         link.fiber_floor_ms, link.fiber_ratio
     );
 
@@ -915,11 +912,11 @@ fn build_faster_route_poll(
         "Which intercontinental route has the highest ping right now?".to_string()
     };
     let answer_headline = format!(
-        "{} <-> {} ({:.0} ms)",
+        "{} ↔ {} · {:.0} ms",
         winner.from_city, winner.to_city, winner.rtt_ms
     );
     let answer_detail = format!(
-        "Next closest: {} <-> {} ({:.0} ms)",
+        "2nd: {} ↔ {} ({:.0} ms)",
         runner_up.from_city, runner_up.to_city, runner_up.rtt_ms
     );
 
@@ -995,9 +992,8 @@ fn build_live_bgp_poll(
                     question: "How many BGP updates/sec are we processing right now?".to_string(),
                     options,
                     correct_index,
-                    answer_headline: format!("{:.0} BGP updates/sec", rate),
-                    answer_detail: "Live stream from RIPE RIS Live and RouteViews collectors"
-                        .to_string(),
+                    answer_headline: format!("{:.0} msg/s", rate),
+                    answer_detail: "RIPE RIS + RouteViews".to_string(),
                 });
             }
             "rpki" => {
@@ -1049,9 +1045,9 @@ fn build_live_bgp_poll(
                         .to_string(),
                     options,
                     correct_index,
-                    answer_headline: format!("{pct:.1}% RPKI Valid (IPv4)"),
+                    answer_headline: format!("{pct:.1}% valid"),
                     answer_detail: format!(
-                        "{} valid out of {} tracked IPv4 routes",
+                        "{} of {} IPv4 routes",
                         format_km(valid as f64),
                         format_km(total as f64)
                     ),
@@ -1094,13 +1090,8 @@ fn build_live_bgp_poll(
                     question: "Which country has the highest BGP volatility right now?".to_string(),
                     options,
                     correct_index,
-                    answer_headline: format!(
-                        "{} (volatility {:.0})",
-                        country_display_name(&winner.0),
-                        winner.1
-                    ),
-                    answer_detail: "Measured from live BGP updates relative to regional baselines"
-                        .to_string(),
+                    answer_headline: country_display_name(&winner.0),
+                    answer_detail: format!("Volatility score {:.0}", winner.1),
                 });
             }
             _ => {}
@@ -1130,24 +1121,24 @@ fn build_physics_trivia_poll(recent_keys: &VecDeque<String>, seq: u64) -> Option
                 "~25% speed of light",
             ],
             correct: 1,
-            headline: "~2/3 the speed of light (~200,000 km/s)",
-            detail: "Silica glass has a refractive index of ~1.47, slowing photons to ~68% of c",
+            headline: "2/3 c (~200,000 km/s)",
+            detail: "Glass refractive index ~1.47",
         },
         TriviaItem {
             key: "physics:rtt_per_1000km",
             question: "Minimum round-trip ping per 1,000 km in fiber optics?",
             options: ["~3 ms", "~10 ms", "~25 ms", "~50 ms"],
             correct: 1,
-            headline: "~10 ms round-trip per 1,000 km",
-            detail: "At ~200 km/ms, a 2,000 km round-trip takes ~10 ms before router or cable detours",
+            headline: "~10 ms per 1,000 km",
+            detail: "2,000 km round-trip at ~200 km/ms",
         },
         TriviaItem {
             key: "physics:subsea_share",
             question: "How much intercontinental internet traffic rides subsea cables?",
             options: ["~40%", "~65%", "~80%", "~98-99%"],
             correct: 3,
-            headline: "~98-99% travels via undersea fiber cables",
-            detail: "Satellites carry less than 2% of global intercontinental internet traffic",
+            headline: "~98-99% subsea fiber",
+            detail: "Under 2% rides satellites",
         },
         TriviaItem {
             key: "physics:rfc7999",
@@ -1159,16 +1150,16 @@ fn build_physics_trivia_poll(recent_keys: &VecDeque<String>, seq: u64) -> Option
                 "Pin routes to fiber",
             ],
             correct: 1,
-            headline: "Drop traffic at the upstream edge (RTBH)",
-            detail: "RFC 7999 lets networks discard volumetric DDoS traffic before links saturate",
+            headline: "Drop traffic (blackhole)",
+            detail: "RFC 7999 DDoS edge discard",
         },
         TriviaItem {
             key: "physics:active_asns",
             question: "Roughly how many active ASNs make up the global BGP internet?",
             options: ["~5,000", "~25,000", "~78,000", "~500,000"],
             correct: 2,
-            headline: "~75,000-80,000 active Autonomous Systems",
-            detail: "Each ASN represents an independently routed network exchanging BGP prefixes",
+            headline: "~78,000 ASNs",
+            detail: "Independently routed networks",
         },
         TriviaItem {
             key: "physics:rpki_roa",
@@ -1180,8 +1171,8 @@ fn build_physics_trivia_poll(recent_keys: &VecDeque<String>, seq: u64) -> Option
                 "TLS certificates",
             ],
             correct: 1,
-            headline: "Which origin ASN is authorized for an IP prefix",
-            detail: "RPKI helps routers reject accidental leaks and malicious BGP prefix hijacks",
+            headline: "Authorized origin ASN",
+            detail: "Blocks leaks and hijacks",
         },
     ];
 
@@ -1310,7 +1301,7 @@ mod tests {
         let mut recent = VecDeque::new();
         let p1 = build_city_ping_poll(&latency_doc, &recent, 1).unwrap();
         assert!(p1.question.len() <= 100);
-        assert!(p1.answer_detail.contains("2/3 c"));
+        assert!(p1.answer_detail.contains("fiber min"));
         recent.push_back(p1.key.clone());
 
         let p2 = build_city_ping_poll(&latency_doc, &recent, 2).unwrap();
@@ -1318,6 +1309,6 @@ mod tests {
 
         let f1 = build_faster_route_poll(&latency_doc, &recent, 2).unwrap();
         assert_eq!(f1.options.len(), 4);
-        assert!(f1.answer_headline.contains("New York <-> London"));
+        assert!(f1.answer_headline.contains("New York ↔ London"));
     }
 }
