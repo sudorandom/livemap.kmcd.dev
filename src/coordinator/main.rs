@@ -2191,13 +2191,13 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
                                         }
                                         state_ref.guest.route_signal_to_viewer(*sig);
                                     }
-                                    Some(guest_publish_message::Payload::Audio(chunk)) => {
-                                        if !chunk.pcm_s16le.is_empty() {
-                                            let channels = chunk.channels.clamp(1, 2);
-                                            let _ = aud_tx.try_send((chunk.pcm_s16le, channels));
-                                        }
+                                    Some(guest_publish_message::Payload::Audio(chunk))
+                                        if !chunk.pcm_s16le.is_empty() =>
+                                    {
+                                        let channels = chunk.channels.clamp(1, 2);
+                                        let _ = aud_tx.try_send((chunk.pcm_s16le, channels));
                                     }
-                                    None => {}
+                                    _ => {}
                                 }
                             }
                             Some(Err(_)) | None => break,

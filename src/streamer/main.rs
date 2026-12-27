@@ -2097,13 +2097,13 @@ impl GuestAudioMixer {
         }
 
         if channels <= 1 {
-            for pair in bytes.chunks_exact(2) {
-                let s = i16::from_le_bytes([pair[0], pair[1]]);
+            for pair in bytes.as_chunks::<2>().0 {
+                let s = i16::from_le_bytes(*pair);
                 self.buf.push_back(s);
                 self.buf.push_back(s);
             }
         } else {
-            for frame in bytes.chunks_exact(4) {
+            for frame in bytes.as_chunks::<4>().0 {
                 let l = i16::from_le_bytes([frame[0], frame[1]]);
                 let r = i16::from_le_bytes([frame[2], frame[3]]);
                 self.buf.push_back(l);
