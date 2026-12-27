@@ -598,13 +598,7 @@ impl PollManager {
             .send()
             .await
             .ok()
-            .and_then(|r| {
-                if r.status().is_success() {
-                    Some(r)
-                } else {
-                    None
-                }
-            });
+            .filter(|r| r.status().is_success());
         let latency_doc: Option<Value> = match latency_json {
             Some(r) => r.json().await.ok(),
             None => None,
@@ -617,13 +611,7 @@ impl PollManager {
             .send()
             .await
             .ok()
-            .and_then(|r| {
-                if r.status().is_success() {
-                    Some(r)
-                } else {
-                    None
-                }
-            });
+            .filter(|r| r.status().is_success());
         let summary_doc: Option<Value> = match summary_json {
             Some(r) => r.json().await.ok(),
             None => None,

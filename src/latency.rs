@@ -181,7 +181,6 @@ struct AnchorListResponse {
 
 #[derive(Deserialize)]
 struct RawAnchor {
-    id: u32,
     probe: Option<u32>,
     #[serde(default)]
     ip_v4: Option<String>,
@@ -197,21 +196,20 @@ struct RawGeometry {
 }
 
 #[derive(Deserialize)]
-struct AnchorMeasurementListResponse {
+struct MeasurementListResponse {
     #[serde(default)]
-    results: Vec<RawAnchorMeasurement>,
+    results: Vec<RawMeasurement>,
 }
 
 #[derive(Deserialize)]
-struct RawAnchorMeasurement {
+struct RawMeasurement {
+    id: u32,
     #[serde(default)]
-    is_active: bool,
+    af: u8,
     #[serde(default)]
-    is_mesh: bool,
+    target_ip: String,
     #[serde(default)]
-    measurement: String,
-    #[serde(rename = "type", default)]
-    msm_type: String,
+    description: String,
 }
 
 #[derive(Deserialize)]
@@ -243,10 +241,6 @@ struct DiscoveryState {
     discovered_at: i64,
 }
 
-fn parse_measurement_id(url: &str) -> Option<u32> {
-    url.trim_end_matches('/').rsplit('/').next()?.parse().ok()
-}
-
 async fn discover_hubs(client: &reqwest::Client) -> DiscoveryState {
     let mut state = DiscoveryState::default();
     let countries: Vec<&str> = {
@@ -260,8 +254,8 @@ async fn discover_hubs(client: &reqwest::Client) -> DiscoveryState {
         out
     };
 
-    // Candidate anchors per hub index: (distance_km, anchor_id, probe_id)
-    let mut hub_candidates: Vec<Vec<(f64, u32, u32)>> = vec![Vec::new(); HUB_SPECS.len()];
+    // Candidate anchors per hub index: (distance_km, probe_id, ip_v4)
+    let mut hub_candidates: Vec<Vec<(f64, u32, String)>> = vec![Vec::new(); HUB_SPECS.len()];
 
     for cc in countries {
         let url = format!(
@@ -277,7 +271,11 @@ async fn discover_hubs(client: &reqwest::Client) -> DiscoveryState {
             continue;
         };
         for anchor in list.results {
-            if anchor.is_disabled || anchor.ip_v4.as_deref().unwrap_or("").is_empty() {
+            if anchor.is_disabled {
+                continue;
+            }
+            let ip_v4 = anchor.ip_v4.unwrap_or_default().trim().to_string();
+            if ip_v4.is_empty() {
                 continue;
             }
             let Some(probe_id) = anchor.probe else {
@@ -307,17 +305,17 @@ async fn discover_hubs(client: &reqwest::Client) -> DiscoveryState {
             }
             if let Some((hub_idx, dist)) = best {
                 state.probe_to_hub.insert(probe_id, hub_idx);
-                hub_candidates[hub_idx].push((dist, anchor.id, probe_id));
+                hub_candidates[hub_idx].push((dist, probe_id, ip_v4));
             }
         }
     }
 
-    // For each hub, find an anchor with an active IPv4 mesh ping measurement
+    // For each hub, find an anchor with an active IPv4 Anchoring Mesh ping measurement
     for (spec_idx, candidates) in hub_candidates.iter_mut().enumerate() {
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for &(_dist, anchor_id, probe_id) in candidates.iter().take(4) {
+        for (_dist, probe_id, ip_v4) in candidates.iter().take(5) {
             let url = format!(
-                "https://atlas.ripe.net/api/v2/anchor-measurements/?target={anchor_id}&type=ping&page_size=10"
+                "https://atlas.ripe.net/api/v2/measurements/?target_ip={ip_v4}&type=ping&af=4&status=2&page_size=5"
             );
             let Ok(resp) = client.get(&url).send().await else {
                 continue;
@@ -325,35 +323,28 @@ async fn discover_hubs(client: &reqwest::Client) -> DiscoveryState {
             if !resp.status().is_success() {
                 continue;
             }
-            let Ok(ams) = resp.json::<AnchorMeasurementListResponse>().await else {
+            let Ok(msms) = resp.json::<MeasurementListResponse>().await else {
                 continue;
             };
-            let mut chosen_msm: Option<u32> = None;
-            for am in ams.results {
-                if !am.is_active || !am.is_mesh || am.msm_type != "ping" {
-                    continue;
-                }
-                let Some(msm_id) = parse_measurement_id(&am.measurement) else {
-                    continue;
-                };
-                // Quick check on the measurement's latest result to confirm IPv4 (`af == 4`)
-                let latest_url = format!(
-                    "https://atlas.ripe.net/api/v2/measurements/{msm_id}/latest/?freshness=3600"
-                );
-                if let Ok(lresp) = client.get(&latest_url).send().await
-                    && lresp.status().is_success()
-                    && let Ok(rows) = lresp.json::<Vec<RawPingResult>>().await
-                    && rows.iter().any(|r| r.af == 4 && r.min.unwrap_or(0.0) > 0.0)
-                {
-                    chosen_msm = Some(msm_id);
-                    break;
-                }
-            }
-            if let Some(measurement_id) = chosen_msm {
+            // Prefer the "Anchoring Mesh" measurement (all anchors ping this target every 4 min)
+            let chosen = msms
+                .results
+                .iter()
+                .find(|m| {
+                    m.af == 4
+                        && m.target_ip.trim() == ip_v4.as_str()
+                        && m.description.contains("Anchoring Mesh")
+                })
+                .or_else(|| {
+                    msms.results
+                        .iter()
+                        .find(|m| m.af == 4 && m.target_ip.trim() == ip_v4.as_str())
+                });
+            if let Some(m) = chosen {
                 state.hubs.push(ResolvedHub {
                     spec_idx,
-                    probe_id,
-                    measurement_id,
+                    probe_id: *probe_id,
+                    measurement_id: m.id,
                 });
                 break;
             }
@@ -414,9 +405,9 @@ async fn poll_latency_mesh(
             let a = HUB_SPECS[src_idx];
             let b = HUB_SPECS[dst_idx];
             let dist_km = haversine_km(a.lat, a.lon, b.lat, b.lon);
-            let vac_ms = vacuum_floor_ms(dist_km);
-            // Reject physically impossible (< speed of light in vacuum) or broken (>1.2s) samples
-            if rtt < vac_ms * 0.92 || rtt > 1_200.0 {
+            let fib_ms = fiber_floor_ms(dist_km);
+            // Reject physically impossible (< optical fiber speed floor) or broken (>1.2s) samples
+            if rtt < fib_ms * 0.96 || rtt > 1_200.0 {
                 continue;
             }
             let key = (src_idx.min(dst_idx), src_idx.max(dst_idx));
@@ -581,9 +572,5 @@ mod tests {
         assert!(is_curated_mesh_pair("nyc", "lon"));
         assert!(is_curated_mesh_pair("lon", "nyc"));
         assert!(!is_curated_mesh_pair("nyc", "syd"));
-        assert_eq!(
-            parse_measurement_id("https://atlas.ripe.net/api/v2/measurements/7714918/"),
-            Some(7_714_918)
-        );
     }
 }
