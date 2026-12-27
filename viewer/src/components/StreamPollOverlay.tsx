@@ -66,7 +66,7 @@ export function StreamPollOverlay({
 
   const posClass = verticalMode
     ? 'fixed top-[5.8rem] left-[1rem] right-[1rem] z-30'
-    : 'fixed top-[3.35rem] right-[1rem] z-30 w-[23.5rem] max-w-[calc(100vw-2rem)]';
+    : 'fixed bottom-[10.85rem] left-[1rem] z-30 w-[23.5rem] max-w-[calc(100vw-2rem)]';
 
   return (
     <div
