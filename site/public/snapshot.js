@@ -1,4 +1,15 @@
 import { updateNavTelemetryBadges } from './nav.js';
+import {
+  buildAlertsTimelineVisual,
+  buildBackboneVisual,
+  buildCvesWeeklyVisual,
+  buildDdosVisual,
+  buildFlappyVisual,
+  buildIpv6Visual,
+  buildRpkiVisual,
+  buildSeizuresVisual,
+  buildVolatilityVisual,
+} from './visuals.js';
 
 const DEFAULT_SNAPSHOT_URL = 'https://data.livemap.kmcd.dev/summary.json';
 
@@ -123,6 +134,11 @@ const PAGES = {
     placeholder: 'Filter alerts by network, ASN, city, or country...',
     explainer:
       'Verified internet outages from Cloudflare Radar alongside automated routing alerts detected in RIPE RIS and RouteViews feeds (route leaks, hijacks, and sudden prefix withdrawals).',
+    howItWorks: [
+      'Two independent feeds power this page. Cloudflare Radar publishes human-verified outages backed by traffic drops and official annotations, while the Rust collector scans live BGP updates from RIPE RIS and RouteViews to catch routing incidents in real time.',
+      'Automated alerts trigger on sudden mass prefix withdrawals, suspicious origin ASN changes, and unexpected valley-free route leaks. Transient single-peer blips are filtered out so only multi-collector anomalies surface here.',
+    ],
+    sources: ['Cloudflare Radar', 'RIPE RIS Live', 'RouteViews'],
     references: [
       { label: 'Cloudflare Radar Outage Center', href: 'https://radar.cloudflare.com/outage-center' },
       { label: 'RIPE NCC RIS Live', href: 'https://ris-live.ripe.net/' },
@@ -136,6 +152,11 @@ const PAGES = {
     placeholder: 'Filter by ASN, network name, or prefix...',
     explainer:
       'Networks ranked by confirmed route flaps over five minutes. Two collectors must each observe a prefix withdraw and return three times within three minutes.',
+    howItWorks: [
+      'A route flap happens when a prefix repeatedly disappears from the global routing table and comes back moments later. Unstable optics, failing power, or misconfigured BGP session timers can cause a single router to flood global peers with thousands of updates.',
+      'To avoid false alarms from noisy single-peer collectors, a network only qualifies here after at least two independent route collectors observe three full withdraw-and-announce cycles within a three-minute window.',
+    ],
+    sources: ['RIPE RIS Live', 'RouteViews'],
     references: [
       { label: 'RFC 2439: BGP Route Flap Damping', href: 'https://datatracker.ietf.org/doc/html/rfc2439' },
       { label: 'BGP Routing Guide (bgp.kmcd.dev)', href: 'https://bgp.kmcd.dev/' },
@@ -148,6 +169,11 @@ const PAGES = {
     placeholder: 'Filter by ASN, network name, country, or CIDR...',
     explainer:
       'Active BGP blackhole community tags (RFC 7999) asking upstream transit peers to drop attack traffic before it saturates a link. Each prefix is counted once.',
+    howItWorks: [
+      'During a volumetric flood, an operator can announce a targeted /32 IPv4 host or /128 IPv6 host tagged with the well-known 65535:666 BLACKHOLE community. Upstream transit providers drop packets bound for that address at the network edge, sacrificing one IP to keep the rest of the network online.',
+      'The collector inspects live BGP community attributes across all global peers and deduplicates announcements so each targeted host or prefix is counted once, regardless of how many collectors hear it.',
+    ],
+    sources: ['RIPE RIS Live', 'RouteViews', 'RFC 7999'],
     references: [
       { label: 'RFC 7999: BLACKHOLE Community', href: 'https://datatracker.ietf.org/doc/html/rfc7999' },
       { label: 'Cloudflare: BGP Blackhole Routing', href: 'https://www.cloudflare.com/learning/ddos/glossary/ddos-blackhole-routing/' },
@@ -160,6 +186,12 @@ const PAGES = {
     placeholder: 'Filter network, ASN, IP, country, or domain...',
     explainer:
       'Active internet takedowns tracked across two layers: IP address space re-assigned to government sinkhole ASNs at Regional Internet Registries, and seized domains delegated to law enforcement nameservers in ICANN zone files.',
+    howItWorks: [
+      'Courts dismantle cybercrime and bulletproof hosting infrastructure at two distinct layers of the internet. At the DNS layer, registries point seized domain names to agency-controlled nameservers such as seizedservers.com or fbi.seized.gov, cutting off visitors by name and serving a seizure banner.',
+      'BGP IP space seizures are a far more aggressive move aimed at established, fraudulent hosting operators with large IP allocations. Regional Internet Registries re-assign entire IP blocks to a government ASN (such as Dutch FIOD AS218916), pulling every server and hard-coded IP in those ranges straight into a sinkhole. Even so, an IP seizure is incomplete on its own: tenants hosted on those blocks can still bring domains back online elsewhere by changing their DNS records to point away from the sinkholed address space.',
+      'Domain counts come from daily streaming scans of approved ICANN CZDS zone files, cross-referenced with Tranco web traffic rankings and RDAP registry update timestamps. IP space seizures are confirmed via RIR RDAP records and attributed back to former hosting ASNs using RIPEstat historical routing data.',
+    ],
+    sources: ['ICANN CZDS', 'RIPEstat', 'RIR RDAP', 'Tranco'],
     references: [
       {
         label: 'RIPE NCC: Handling Law Enforcement Orders (ripe-836)',
@@ -186,6 +218,11 @@ const PAGES = {
     placeholder: 'Filter by CVE ID, vendor, product, or description...',
     explainer:
       'Recent additions to CISA’s Known Exploited Vulnerabilities (KEV) catalog, tracking flaws confirmed to be actively abused in the wild.',
+    howItWorks: [
+      'Thousands of CVEs are disclosed every year, yet only a small fraction see confirmed exploitation in real intrusions. CISA maintains the Known Exploited Vulnerabilities catalog to track flaws with active attack evidence, prioritized for immediate patching.',
+      'The collector polls CISA KEV alongside NIST NVD CVSS scores, charting weekly addition velocity over the trailing 12 months so surges in critical network-edge and infrastructure bugs stand out immediately.',
+    ],
+    sources: ['CISA KEV', 'NIST NVD'],
     references: [
       { label: 'CISA KEV Catalog', href: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
       { label: 'NIST National Vulnerability Database', href: 'https://nvd.nist.gov/' },
@@ -198,6 +235,11 @@ const PAGES = {
     placeholder: 'Filter by country name or ISO code...',
     explainer:
       'Countries ranked by the share of announced prefixes experiencing unusual routing churn from power outages, submarine fiber cuts, or carrier maintenance.',
+    howItWorks: [
+      'Normal BGP background chatter touches a tiny fraction of a country’s prefixes in any short window. When a national power grid drops, a coastal cable breaks, or a state firewall alters routing policy, a sudden percentage of that country’s announced prefixes withdraws or shifts paths at once.',
+      'Each prefix is geolocated using IP-to-country mapping and tracked against its country’s total routed table size so small nations with sharp disruptions surface alongside major internet markets.',
+    ],
+    sources: ['RIPE RIS Live', 'RouteViews', 'DB-IP'],
     references: [
       { label: 'RIPE NCC Routing Information Service', href: 'https://www.ripe.net/analyse/internet-measurements/routing-information-service-ris/' },
       { label: 'University of Oregon RouteViews', href: 'https://www.routeviews.org/' },
@@ -210,6 +252,11 @@ const PAGES = {
     placeholder: 'Filter by country name or ISO code...',
     explainer:
       'Resource Public Key Infrastructure (RPKI) uses cryptographic Route Origin Authorizations (ROAs) so routers can verify whether an ASN is authorized to announce a prefix.',
+    howItWorks: [
+      'Classic BGP operates on trust: any network can announce any IP block, accidentally or maliciously. RPKI fixes origin validation by letting address holders publish cryptographically signed Route Origin Authorizations (ROAs) declaring which ASN is permitted to originate each prefix.',
+      'Every live IPv4 and IPv6 route observed in the collector’s routing table is validated against active RPKI VRPs and classified as Valid, Not Found (no ROA published), or Invalid (conflicting origin ASN or prefix length).',
+    ],
+    sources: ['RPKI Relying Party', 'RIPE RIS', 'RouteViews'],
     references: [
       { label: 'RFC 6480: RPKI Architecture', href: 'https://datatracker.ietf.org/doc/html/rfc6480' },
       { label: 'Cloudflare: What is RPKI?', href: 'https://www.cloudflare.com/learning/network-layer/what-is-rpki/' },
@@ -223,6 +270,11 @@ const PAGES = {
     placeholder: 'Filter by country name or ISO code...',
     explainer:
       'Share of globally routed prefixes using IPv6 versus IPv4 by country. Adoption varies sharply by regional carrier policy and IPv4 address scarcity.',
+    howItWorks: [
+      'This view measures routing-table IPv6 share: the percentage of distinct globally announced BGP prefixes in each country that are IPv6 rather than IPv4. Because a single /32 IPv6 allocation can serve millions of end users, prefix share differs from end-user traffic share measured by Google or APNIC.',
+      'Comparing prefix share across countries highlights where networks actively partition and route native IPv6 address space versus regions still relying heavily on legacy IPv4 blocks and carrier-grade NAT.',
+    ],
+    sources: ['RIPE RIS', 'RouteViews', 'DB-IP'],
     references: [
       { label: 'RFC 8200: IPv6 Specification', href: 'https://datatracker.ietf.org/doc/html/rfc8200' },
       { label: 'APNIC Labs IPv6 Measurements', href: 'https://stats.labs.apnic.net/ipv6' },
@@ -240,6 +292,11 @@ const PAGES = {
       title: 'Open map.kmcd.dev',
       href: 'https://map.kmcd.dev/',
     },
+    howItWorks: [
+      'Most internet traffic never touches a satellite. Intercontinental packets travel through undersea optical fiber cables landing at coastal stations and meet inside dense metropolitan Internet Exchange Points (IXPs) like Frankfurt, Ashburn, Amsterdam, and Singapore.',
+      'Regional and metro figures aggregate public exchange port capacity, member counts, and colocation facilities from PeeringDB alongside submarine cable landing data curated for map.kmcd.dev.',
+    ],
+    sources: ['PeeringDB', 'TeleGeography', 'map.kmcd.dev'],
     references: [
       { label: 'PeeringDB (Global IXPs & Facilities)', href: 'https://www.peeringdb.com/' },
       { label: 'TeleGeography Submarine Cable Map', href: 'https://www.submarinecablemap.com/' },
@@ -487,6 +544,9 @@ function renderDisruptionsAndAlerts(data, page) {
   ];
 
   const container = el('div', 'tel-stack');
+  if (alerts.length > 0 || outages.length > 0) {
+    container.append(buildAlertsTimelineVisual(alerts, outages, refMs));
+  }
   const resultsHost = el('div', 'tel-stack');
 
   const tb = buildToolbar({
@@ -899,6 +959,17 @@ function renderSeizures(data, page) {
   const expandedKeys = new Set();
 
   const container = el('div', 'tel-stack');
+  container.append(
+    buildSeizuresVisual({
+      seizedAsns: seizedAsnCount,
+      ipBlocks: totalPrefixes,
+      ipv4Ips: totalIpv4Ips,
+      dnsDomains: totalDnsDomains,
+      zonesScanned,
+      dnsAgenciesCount: dnsAgencies.length,
+      bgpAgenciesCount: seizures.length,
+    }),
+  );
   const resultsHost = el('div', 'tel-stack');
 
   const filters = [
@@ -1054,7 +1125,8 @@ function renderSeizures(data, page) {
             for (const [label, cls] of [
               ['Rank', ''],
               ['Domain', ''],
-              ['Agency', ''],
+              ['Seizing Agency', ''],
+              ['Sinkhole Nameserver', ''],
               ['Updated', 'is-num'],
             ]) {
               hr.append(el('th', cls, label));
@@ -1067,19 +1139,14 @@ function renderSeizures(data, page) {
               const tr = el('tr');
               const tdRank = el('td', 'snap-nowrap');
               const rankBadge = el('span', 'snap-domain-rank mono', formatTrafficRank(dom.trafficRank));
-              rankBadge.title = `Tranco Top 1M rank #${Number(dom.trafficRank).toLocaleString('en-US')}`;
+              rankBadge.title = `Tranco rank #${Number(dom.trafficRank).toLocaleString('en-US')}`;
               tdRank.append(rankBadge);
-
-              const tdDom = el('td');
-              tdDom.append(el('div', 'snap-cell-primary mono', dom.domain));
-              if (dom.nameserver) {
-                tdDom.append(el('div', 'snap-sub-line mono', dom.nameserver));
-              }
 
               tr.append(
                 tdRank,
-                tdDom,
+                el('td', 'snap-cell-primary mono', dom.domain),
                 el('td', 'snap-nowrap', dom.agency || '--'),
+                el('td', 'mono snap-muted', dom.nameserver || '--'),
                 el(
                   'td',
                   'is-num mono snap-muted',
@@ -1113,7 +1180,8 @@ function renderSeizures(data, page) {
             const hr = el('tr');
             for (const [label, cls] of [
               ['Domain', ''],
-              ['Agency', ''],
+              ['Seizing Agency', ''],
+              ['Sinkhole Nameserver', ''],
               ['Updated', 'is-num'],
             ]) {
               hr.append(el('th', cls, label));
@@ -1130,18 +1198,16 @@ function renderSeizures(data, page) {
               const rankLabel = formatTrafficRank(dom.trafficRank);
               if (rankLabel) {
                 const rankBadge = el('span', 'snap-domain-rank mono', rankLabel);
-                rankBadge.title = `Tranco Top 1M rank #${Number(dom.trafficRank).toLocaleString('en-US')}`;
+                rankBadge.title = `Tranco rank #${Number(dom.trafficRank).toLocaleString('en-US')}`;
                 domLine.append(rankBadge);
               }
               tdDom.append(domLine);
-              if (dom.nameserver) {
-                tdDom.append(el('div', 'snap-sub-line mono', dom.nameserver));
-              }
 
               const ts = Number(dom.rdapUpdatedTs || 0) || Number(dom.firstSeenTs || 0);
               tr.append(
                 tdDom,
                 el('td', 'snap-nowrap', dom.agency || '--'),
+                el('td', 'mono snap-muted', dom.nameserver || '--'),
                 el('td', 'is-num mono snap-accent-amber', formatSeizureDate(ts)),
               );
               tbody.append(tr);
@@ -1655,6 +1721,8 @@ function renderFlappiest(data, page) {
   }
 
   const container = el('div', 'tel-stack');
+  const flappyVis = buildFlappyVisual(nets);
+  if (flappyVis) container.append(flappyVis);
   const resultsHost = el('div', 'tel-stack');
 
   const indexed = nets.map((net, idx) => ({
@@ -1807,54 +1875,8 @@ function renderDdos(data, page) {
 
   const container = el('div', 'tel-stack');
 
-  // Visual Host vs Address Block split bar
-  if (singleIps + blocks > 0) {
-    const total = singleIps + blocks;
-    const hostPct = (singleIps / total) * 100;
-    const blockPct = (blocks / total) * 100;
-    const splitCard = el('div', 'tel-split-card');
-    const splitHead = el('div', 'snap-rpki-head');
-    splitHead.append(
-      el('span', 'snap-cell-primary', 'Blackhole Granularity'),
-      el('span', 'mono snap-accent-purple', `${hostPct.toFixed(1)}% single-host targets`),
-    );
-    const bar = el('div', 'snap-stacked-bar');
-    const segH = el('div', 'tel-seg-purple');
-    segH.style.width = `${hostPct.toFixed(2)}%`;
-    const segB = el('div', 'tel-seg-cyan');
-    segB.style.width = `${blockPct.toFixed(2)}%`;
-    bar.append(segH, segB);
-    const foot = el(
-      'div',
-      'snap-rpki-foot mono',
-      `Single Host (/32, /128): ${fmtShort(singleIps)} (${hostPct.toFixed(1)}%) · Address Blocks: ${fmtShort(blocks)} (${blockPct.toFixed(1)}%)`,
-    );
-    splitCard.append(splitHead, bar, foot);
-    container.append(splitCard);
-  }
-
-  // Targeted countries strip
-  if (countries.length > 0) {
-    const strip = el('div', 'seizure-geo-strip');
-    strip.append(el('span', 'seizure-geo-label mono', 'Most Targeted Countries'));
-    const pills = el('div', 'seizure-geo-pills');
-    const maxC = Math.max(
-      1,
-      ...countries.map((c) => Number(c.singleIps || 0) + Number(c.addressBlocks || 0)),
-    );
-    for (const c of countries.slice(0, 12)) {
-      const cnt = Number(c.singleIps || 0) + Number(c.addressBlocks || 0);
-      const item = el('span', 'seizure-geo-chip is-static is-purple');
-      item.style.setProperty('--geo-pct', `${Math.max(8, Math.round((cnt / maxC) * 100))}%`);
-      item.append(
-        el('span', 'seizure-geo-name', countryName(c.countryCode)),
-        el('span', 'seizure-geo-count mono', fmtShort(cnt)),
-      );
-      pills.append(item);
-    }
-    strip.append(pills);
-    container.append(strip);
-  }
+  const ddosVis = buildDdosVisual(ddos, singleIps, blocks);
+  if (ddosVis) container.append(ddosVis);
 
   const resultsHost = el('div', 'tel-stack');
   const peakNet = Math.max(1, ...networks.map((n) => Number(n.prefixCount || 0)));
@@ -1961,29 +1983,33 @@ function renderVulnerabilities(data, page) {
 
   const container = el('div', 'tel-stack');
 
-  // Severity distribution bar
-  const total = items.length;
-  const distCard = el('div', 'tel-split-card');
-  const distHead = el('div', 'snap-rpki-head');
-  distHead.append(
-    el('span', 'snap-cell-primary', 'CVSS Severity Breakdown'),
-    el('span', 'mono snap-muted', `${Math.round(((critical + high) / total) * 100)}% High or Critical`),
-  );
-  const bar = el('div', 'snap-stacked-bar');
-  const segC = el('div', 'snap-seg-invalid');
-  segC.style.width = `${((critical / total) * 100).toFixed(2)}%`;
-  const segH = el('div', 'tel-seg-amber');
-  segH.style.width = `${((high / total) * 100).toFixed(2)}%`;
-  const segO = el('div', 'tel-seg-cyan');
-  segO.style.width = `${((other / total) * 100).toFixed(2)}%`;
-  bar.append(segC, segH, segO);
-  const foot = el(
-    'div',
-    'snap-rpki-foot mono',
-    `Critical 9.0+: ${critical} · High 7.0-8.9: ${high} · Medium / Unscored: ${other}`,
-  );
-  distCard.append(distHead, bar, foot);
-  container.append(distCard);
+  const weeklyVis = buildCvesWeeklyVisual(vulns.weekly);
+  if (weeklyVis) {
+    container.append(weeklyVis);
+  } else {
+    const total = items.length;
+    const distCard = el('div', 'tel-split-card');
+    const distHead = el('div', 'snap-rpki-head');
+    distHead.append(
+      el('span', 'snap-cell-primary', 'CVSS Severity Breakdown'),
+      el('span', 'mono snap-muted', `${Math.round(((critical + high) / total) * 100)}% High or Critical`),
+    );
+    const bar = el('div', 'snap-stacked-bar');
+    const segC = el('div', 'snap-seg-invalid');
+    segC.style.width = `${((critical / total) * 100).toFixed(2)}%`;
+    const segH = el('div', 'tel-seg-amber');
+    segH.style.width = `${((high / total) * 100).toFixed(2)}%`;
+    const segO = el('div', 'tel-seg-cyan');
+    segO.style.width = `${((other / total) * 100).toFixed(2)}%`;
+    bar.append(segC, segH, segO);
+    const foot = el(
+      'div',
+      'snap-rpki-foot mono',
+      `Critical 9.0+: ${critical} · High 7.0-8.9: ${high} · Medium / Unscored: ${other}`,
+    );
+    distCard.append(distHead, bar, foot);
+    container.append(distCard);
+  }
 
   const resultsHost = el('div', 'tel-stack');
   const tb = buildToolbar({
@@ -2190,20 +2216,25 @@ function renderVolatility(data, page) {
     total: Number(c.totalCount || 0),
   }));
 
-  const body = buildRankedBarSection(rows, {
-    placeholder: page.placeholder,
-    sorts: [
-      { id: 'pct', label: 'Highest %', compare: (a, b) => b.value - a.value || b.events - a.events },
-      { id: 'events', label: 'Most Churning', compare: (a, b) => b.events - a.events || b.value - a.value },
-    ],
-    initialSort: 'pct',
-    valueFmt: (v) => `${v.toFixed(1)}%`,
-    barColor: 'linear-gradient(90deg, rgba(255,107,74,0.85), rgba(255,160,51,0.9))',
-    secondaryHeader: 'Affected / Total',
-    secondaryFmt: (r) => `${fmtShort(r.events)} / ${fmtShort(r.total)}`,
-  });
+  const wrap = el('div', 'tel-stack');
+  const volVis = buildVolatilityVisual(countries);
+  if (volVis) wrap.append(volVis);
+  wrap.append(
+    buildRankedBarSection(rows, {
+      placeholder: page.placeholder,
+      sorts: [
+        { id: 'pct', label: 'Highest %', compare: (a, b) => b.value - a.value || b.events - a.events },
+        { id: 'events', label: 'Most Churning', compare: (a, b) => b.events - a.events || b.value - a.value },
+      ],
+      initialSort: 'pct',
+      valueFmt: (v) => `${v.toFixed(1)}%`,
+      barColor: 'linear-gradient(90deg, rgba(255,107,74,0.85), rgba(255,160,51,0.9))',
+      secondaryHeader: 'Affected / Total',
+      secondaryFmt: (r) => `${fmtShort(r.events)} / ${fmtShort(r.total)}`,
+    }),
+  );
 
-  return { summary, body };
+  return { summary, body: wrap };
 }
 
 /* ============================================================================
@@ -2232,40 +2263,7 @@ function renderRpki(data, page) {
   const container = el('div', 'tel-stack');
 
   if (v4Total > 0 || v6Total > 0) {
-    const meters = el('div', 'snap-rpki-meters');
-    for (const [label, valid, invalid, notFound, total] of [
-      ['Global IPv4 Table', r.validIpv4 || 0, r.invalidIpv4 || 0, r.notFoundIpv4 || 0, v4Total],
-      ['Global IPv6 Table', r.validIpv6 || 0, r.invalidIpv6 || 0, r.notFoundIpv6 || 0, v6Total],
-    ]) {
-      if (total <= 0) continue;
-      const vp = (valid / total) * 100;
-      const ip = (invalid / total) * 100;
-      const np = (notFound / total) * 100;
-
-      const box = el('div', 'snap-rpki-box');
-      const head = el('div', 'snap-rpki-head');
-      head.append(
-        el('span', 'snap-cell-primary', label),
-        el('span', 'mono snap-accent-green', `${vp.toFixed(1)}% valid`),
-      );
-      const bar = el('div', 'snap-stacked-bar');
-      const segV = el('div', 'snap-seg-valid');
-      segV.style.width = `${vp.toFixed(2)}%`;
-      const segN = el('div', 'snap-seg-unknown');
-      segN.style.width = `${np.toFixed(2)}%`;
-      const segI = el('div', 'snap-seg-invalid');
-      segI.style.width = `${ip.toFixed(2)}%`;
-      bar.append(segV, segN, segI);
-
-      const foot = el(
-        'div',
-        'snap-rpki-foot mono',
-        `Valid ${fmtShort(valid)} · Not Found ${fmtShort(notFound)} · Invalid ${fmtShort(invalid)}`,
-      );
-      box.append(head, bar, foot);
-      meters.append(box);
-    }
-    container.append(meters);
+    container.append(buildRpkiVisual({ ...r, countries }));
   }
 
   const rows = countries.map((c) => ({
@@ -2310,41 +2308,23 @@ function renderIpv6(data, page) {
     : Array.isArray(data.ipv6?.topCountries)
       ? data.ipv6.topCountries
       : [];
-  const leader = countries[0];
+  const over25 = countries.filter((c) => Number(c.sharePct || 0) >= 25).length;
 
   const summary = [
     { value: total > 0 ? `${globalPct.toFixed(1)}%` : '--', label: 'Global IPv6 Share', tone: 'purple' },
     { value: fmtShort(v6), label: 'IPv6 Prefixes', tone: 'purple' },
     { value: fmtShort(v4), label: 'IPv4 Prefixes', tone: 'cyan' },
     {
-      value: leader ? `${Number(leader.sharePct || 0).toFixed(1)}%` : '--',
-      label: 'Leading Country',
-      sub: leader ? countryName(leader.countryCode) : '',
+      value: countries.length > 0 ? String(over25) : '--',
+      label: 'Countries ≥ 25% IPv6',
+      sub: countries.length > 0 ? `of ${countries.length} tracked` : '',
     },
   ];
 
   const container = el('div', 'tel-stack');
 
   if (total > 0) {
-    const shareCard = el('div', 'tel-split-card');
-    const head = el('div', 'snap-rpki-head');
-    head.append(
-      el('span', 'snap-cell-primary', 'Global Routing Table Mix'),
-      el('span', 'mono snap-accent-purple', `${globalPct.toFixed(1)}% IPv6`),
-    );
-    const bar = el('div', 'snap-stacked-bar');
-    const seg6 = el('div', 'tel-seg-purple');
-    seg6.style.width = `${globalPct.toFixed(2)}%`;
-    const seg4 = el('div', 'tel-seg-cyan');
-    seg4.style.width = `${(100 - globalPct).toFixed(2)}%`;
-    bar.append(seg6, seg4);
-    const foot = el(
-      'div',
-      'snap-rpki-foot mono',
-      `IPv6 ${fmtShort(v6)} prefixes (${globalPct.toFixed(1)}%) · IPv4 ${fmtShort(v4)} prefixes (${(100 - globalPct).toFixed(1)}%)`,
-    );
-    shareCard.append(head, bar, foot);
-    container.append(shareCard);
+    container.append(buildIpv6Visual(g, countries));
   }
 
   const rows = countries.map((c) => ({
@@ -2401,6 +2381,9 @@ function renderBackbone(data, page) {
   }
 
   const container = el('div', 'tel-stack');
+
+  const bbVis = buildBackboneVisual(regions, hubs);
+  if (bbVis) container.append(bbVis);
 
   // Regional backbone overview table
   if (regions.length > 0) {
@@ -2724,6 +2707,13 @@ function buildDemoSnapshot() {
       ],
     },
     vulnerabilities: {
+      weekly: Array.from({ length: 26 }, (_, i) => ({
+        weekStart: new Date(Date.now() - (25 - i) * 7 * 86400_000).toISOString().slice(0, 10),
+        critical: (i * 3) % 4,
+        high: 1 + ((i * 5) % 5),
+        belowSeven: i % 3 === 0 ? 1 : 0,
+        unscored: i % 5 === 0 ? 1 : 0,
+      })),
       items: [
         { cveId: 'CVE-2026-0001', vendorProject: 'ExampleVendor', product: 'EdgeGateway', name: 'Remote code execution in management interface', cvssScore: 9.8, dateAdded: '2026-12-20' },
         { cveId: 'CVE-2026-0002', vendorProject: 'ExampleCorp', product: 'CoreRouter', name: 'Authentication bypass in HTTP API', cvssScore: 8.1, dateAdded: '2026-12-18' },
@@ -2846,18 +2836,50 @@ function renderSummaryRail(container, items) {
 }
 
 function renderReferencesStrip(container, page) {
-  if (!container || !Array.isArray(page?.references) || page.references.length === 0) return;
+  if (!container || !page) return;
   container.replaceChildren();
-  container.append(el('span', 'tel-refs-label mono', 'Further Reading'));
-  const list = el('div', 'tel-refs-links');
-  for (const ref of page.references) {
-    const a = el('a', 'snap-ref-link', `${ref.label} ↗`);
-    a.href = ref.href;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    list.append(a);
+  container.className = 'tel-explainer-band';
+
+  const proseCol = el('div', 'tel-explainer-prose');
+  proseCol.append(el('h2', 'tel-explainer-heading', 'What you are looking at'));
+  const paragraphs =
+    Array.isArray(page.howItWorks) && page.howItWorks.length > 0
+      ? page.howItWorks
+      : [page.explainer];
+  for (const text of paragraphs) {
+    proseCol.append(el('p', 'tel-explainer-p', text));
   }
-  container.append(list);
+
+  const sideCol = el('div', 'tel-explainer-side');
+  if (Array.isArray(page.sources) && page.sources.length > 0) {
+    const srcBlock = el('div', 'tel-explainer-group');
+    srcBlock.append(el('span', 'tel-refs-label mono', 'Data Sources'));
+    const pills = el('div', 'tel-source-pills');
+    for (const src of page.sources) {
+      pills.append(el('span', 'tel-source-pill mono', src));
+    }
+    srcBlock.append(pills);
+    sideCol.append(srcBlock);
+  }
+
+  if (Array.isArray(page.references) && page.references.length > 0) {
+    const refBlock = el('div', 'tel-explainer-group');
+    refBlock.append(el('span', 'tel-refs-label mono', 'Further Reading'));
+    const ul = el('ul', 'tel-explainer-refs');
+    for (const ref of page.references) {
+      const li = el('li');
+      const a = el('a', 'snap-ref-link', `${ref.label} ↗`);
+      a.href = ref.href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      li.append(a);
+      ul.append(li);
+    }
+    refBlock.append(ul);
+    sideCol.append(refBlock);
+  }
+
+  container.append(proseCol, sideCol);
 }
 
 function renderSkeleton(contentEl) {
@@ -3049,6 +3071,9 @@ export async function initSnapshotTeaser() {
 
 export async function initTelemetryPage(pageId) {
   const page = PAGES[pageId] || PAGES.disruptions;
+  if (page.dot) {
+    document.body.style.setProperty('--page-accent', page.dot);
+  }
   const summaryEl = document.getElementById('telemetry-summary');
   const contentEl = document.getElementById('telemetry-content');
   const refsEl = document.getElementById('telemetry-refs');

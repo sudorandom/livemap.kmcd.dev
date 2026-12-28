@@ -153,7 +153,7 @@ export function LatencyPanel({ links, source }: LatencyPanelProps) {
           </div>
 
           <div className="flex items-baseline justify-between gap-[0.6rem] py-[0.34rem]">
-            <span className="text-deck-label text-[#b4cce6]">Avg cable &amp; hop detour</span>
+            <span className="text-deck-label text-[#b4cce6]">Avg route overhead</span>
             <span className="font-mono-num text-deck-value font-bold text-[#f4f8fd] whitespace-nowrap">
               +{detourPct}% over ideal
             </span>

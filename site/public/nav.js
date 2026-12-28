@@ -142,7 +142,123 @@ export function updateNavTelemetryBadges({ alertsCount = 0, alertsSevere = false
   }
 }
 
+export function initFooter() {
+  const footer = document.querySelector('footer.site-footer');
+  if (!footer) return;
+
+  const currentPath = window.location.pathname.endsWith('/')
+    ? window.location.pathname
+    : `${window.location.pathname}/`;
+
+  const inner = createEl('div', 'footer-shell');
+
+  const grid = createEl('div', 'footer-grid');
+
+  // Column 1: Brand & Observatory summary
+  const brandCol = createEl('div', 'footer-brand-col');
+  const brandLink = createEl('a', 'footer-brand-mark');
+  brandLink.href = '/';
+  brandLink.append(
+    createEl('span', 'footer-brand-dot'),
+    createEl('span', 'footer-brand-name', 'livemap.kmcd.dev'),
+  );
+  const desc = createEl(
+    'p',
+    'footer-brand-desc',
+    'A 24/7 global BGP routing observatory and 4K broadcast built in Rust and WebGL2. Live telemetry from 80,000+ autonomous networks, updated continuously.',
+  );
+  const metaLinks = createEl('div', 'footer-brand-links mono');
+  for (const [label, href] of [
+    ['Technical Writeup ↗', 'https://kmcd.dev/posts/live-internet-map/'],
+    ['GitHub Source ↗', 'https://github.com/sudorandom/livemap.kmcd.dev'],
+  ]) {
+    const a = createEl('a', 'footer-meta-link', label);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    metaLinks.append(a);
+  }
+  brandCol.append(brandLink, desc, metaLinks);
+
+  function buildLinkCol(heading, links) {
+    const col = createEl('div', 'footer-col');
+    col.append(createEl('h3', 'footer-col-heading mono', heading));
+    const ul = createEl('ul', 'footer-col-list');
+    for (const item of links) {
+      const li = createEl('li');
+      const a = createEl('a', 'footer-col-link');
+      a.href = item.href;
+      if (item.external) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+      if (item.dot) {
+        const dot = createEl('span', 'footer-link-dot');
+        dot.style.background = item.dot;
+        dot.setAttribute('aria-hidden', 'true');
+        a.append(dot);
+      }
+      a.append(createEl('span', '', item.label));
+      if (!item.external && (currentPath === item.href || currentPath === item.href.slice(0, -1))) {
+        a.classList.add('is-current');
+        a.setAttribute('aria-current', 'page');
+      }
+      li.append(a);
+      ul.append(li);
+    }
+    col.append(ul);
+    return col;
+  }
+
+  const activityCol = buildLinkCol(
+    'Live Activity',
+    TELEMETRY_PAGES.filter((p) => p.group === 'incidents').map((p) => ({
+      label: p.label,
+      href: p.href,
+      dot: p.dot,
+    })),
+  );
+
+  const metricsCol = buildLinkCol(
+    'Global Metrics',
+    TELEMETRY_PAGES.filter((p) => p.group === 'metrics').map((p) => ({
+      label: p.label,
+      href: p.href,
+      dot: p.dot,
+    })),
+  );
+
+  const ecosystemCol = buildLinkCol('Broadcast & More', [
+    { label: 'Live 4K Stream', href: '/' },
+    { label: 'Stream Soundtracks', href: '/music/' },
+    { label: 'YouTube Live ↗', href: 'https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA', external: true },
+    { label: 'Twitch Stream ↗', href: 'https://www.twitch.tv/sudorandom', external: true },
+    { label: 'BGP Guide (bgp.kmcd.dev) ↗', href: 'https://bgp.kmcd.dev/', external: true },
+    { label: 'Cable Map (map.kmcd.dev) ↗', href: 'https://map.kmcd.dev/', external: true },
+  ]);
+
+  grid.append(brandCol, activityCol, metricsCol, ecosystemCol);
+
+  const bottom = createEl('div', 'footer-bottom');
+  bottom.append(
+    createEl(
+      'p',
+      'footer-sources',
+      'Feeds: RIPE NCC RIS Live · RouteViews · Cloudflare Radar · ICANN CZDS · CISA KEV · PeeringDB · Tranco',
+    ),
+  );
+  const authorLink = createEl('a', 'footer-author mono', 'Built by Kevin McDonald (kmcd.dev) ↗');
+  authorLink.href = 'https://kmcd.dev/';
+  authorLink.target = '_blank';
+  authorLink.rel = 'noopener noreferrer';
+  bottom.append(authorLink);
+
+  inner.append(grid, bottom);
+  footer.replaceChildren(inner);
+}
+
 export function initNavigation() {
+  initFooter();
   const dropdown = document.querySelector('.nav-dropdown');
   if (!dropdown) return;
   const trigger = dropdown.querySelector('.nav-dropdown-trigger');
