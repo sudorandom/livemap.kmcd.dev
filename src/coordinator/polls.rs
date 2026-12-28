@@ -874,21 +874,21 @@ fn build_city_ping_poll(
     let (options, correct_index) = build_rtt_buckets(link.rtt_ms, seq.wrapping_mul(13) + 3);
     let question = match seq % 3 {
         0 => format!(
-            "What is the live ping between {} and {}?",
+            "What is the live round-trip ping between {} and {}?",
             link.from_city, link.to_city
         ),
         1 => format!(
-            "Live round-trip ping: {} <-> {}?",
+            "Live round-trip ping (RTT): {} <-> {}?",
             link.from_city, link.to_city
         ),
         _ => format!(
-            "How fast is a ping from {} to {} right now?",
+            "How long is a round-trip ping between {} and {} right now?",
             link.from_city, link.to_city
         ),
     };
 
     let dist_str = format_km(link.distance_km);
-    let answer_headline = format!("{:.0} ms", link.rtt_ms);
+    let answer_headline = format!("{:.0} ms RTT", link.rtt_ms);
     let answer_detail = format!(
         "{dist_str} km · {:.0} ms fiber min ({:.1}x)",
         link.fiber_floor_ms, link.fiber_ratio
@@ -973,12 +973,12 @@ fn build_faster_route_poll(
         .collect();
 
     let question = if ask_fastest {
-        "Which intercontinental route has the lowest ping right now?".to_string()
+        "Which intercontinental route has the lowest round-trip ping right now?".to_string()
     } else {
-        "Which intercontinental route has the highest ping right now?".to_string()
+        "Which intercontinental route has the highest round-trip ping right now?".to_string()
     };
     let answer_headline = format!(
-        "{} ↔ {} · {:.0} ms",
+        "{} ↔ {} · {:.0} ms RTT",
         winner.from_city, winner.to_city, winner.rtt_ms
     );
     let answer_detail = format!(

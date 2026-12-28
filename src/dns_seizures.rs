@@ -28,8 +28,20 @@ const RESCAN_INTERVAL_SECS: i64 = 24 * 3600;
 const STARTUP_MIN_AGE_SECS: i64 = 12 * 3600;
 const MAX_DOMAINS_IN_RESPONSE: usize = 100;
 const MAX_TOP_DOMAINS_PER_AGENCY: usize = 25;
-const MAX_RECENT_DOMAINS: usize = 15;
-const MAX_RDAP_LOOKUPS_PER_SCAN: usize = 30;
+const MAX_RECENT_DOMAINS: usize = 20;
+const MAX_RDAP_LOOKUPS_PER_SCAN: usize = 250;
+const RDAP_RECHECK_SECS: i64 = 7 * 24 * 3600;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedDomainMeta {
+    #[serde(default)]
+    pub first_seen_ts: i64,
+    #[serde(default)]
+    pub rdap_updated_ts: i64,
+    #[serde(default)]
+    pub rdap_checked_ts: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +86,10 @@ pub struct DnsSeizureSnapshot {
     pub zones_scanned: u32,
     #[serde(default)]
     pub last_scan_ts: i64,
+    /// Persistent metadata across all matched CZDS domains (not exported to public APIs)
+    /// so we remember first-seen timestamps and RDAP dates for every seized domain.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub domain_meta: HashMap<String, CachedDomainMeta>,
 }
 
 impl DnsSeizureSnapshot {
@@ -649,6 +665,7 @@ pub fn build_snapshot_from_domains(
         domains: domain_list,
         zones_scanned,
         last_scan_ts: scan_ts,
+        domain_meta: HashMap::new(),
     }
 }
 
@@ -788,10 +805,10 @@ async fn fetch_domain_rdap_meta(client: &reqwest::Client, domain: &str) -> Optio
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if matches!(
-                action.as_str(),
-                "last changed" | "last update of rdap database" | "transfer"
-            ) && let Some(date_str) = ev.get("eventDate").and_then(Value::as_str)
+            // Ignore "last update of rdap database": that reflects registry RDAP mirror syncs,
+            // not when the seized domain itself was modified.
+            if matches!(action.as_str(), "last changed" | "transfer")
+                && let Some(date_str) = ev.get("eventDate").and_then(Value::as_str)
                 && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(date_str.trim())
             {
                 if action == "last changed" {
@@ -841,9 +858,12 @@ async fn run_single_czds_scan(
     );
 
     // Seed previous first_seen_ts, RDAP metadata, and cached traffic_rank from snapshot
-    let prev_meta: HashMap<String, (i64, String, i64, u32)> = {
+    let prev_meta: HashMap<String, (i64, String, i64, u32)>;
+    let prev_domain_meta: HashMap<String, CachedDomainMeta>;
+    {
         let snap = cache.read();
-        snap.domains
+        prev_meta = snap
+            .domains
             .iter()
             .map(|d| {
                 (
@@ -856,8 +876,10 @@ async fn run_single_czds_scan(
                     ),
                 )
             })
-            .collect()
-    };
+            .collect();
+        prev_domain_meta = snap.domain_meta.clone();
+    }
+    let had_full_index = !prev_domain_meta.is_empty();
 
     let now = Utc::now().timestamp();
     let mut all_hits: HashMap<String, (DnsSeizedDomainRecord, SeizureNsMatch)> = HashMap::new();
@@ -895,10 +917,19 @@ async fn run_single_czds_scan(
                 zones_scanned = zones_scanned.saturating_add(1);
                 let hit_count = zone_hits.len();
                 for (domain, (ns, meta)) in zone_hits {
-                    let (first_seen_ts, rdap_status, rdap_updated_ts, traffic_rank) = prev_meta
-                        .get(&domain)
-                        .cloned()
-                        .unwrap_or((now, String::new(), 0, 0));
+                    let (mut first_seen_ts, rdap_status, mut rdap_updated_ts, traffic_rank) =
+                        prev_meta
+                            .get(&domain)
+                            .cloned()
+                            .unwrap_or((now, String::new(), 0, 0));
+                    if let Some(cm) = prev_domain_meta.get(&domain) {
+                        if cm.first_seen_ts > 0 {
+                            first_seen_ts = cm.first_seen_ts;
+                        }
+                        if rdap_updated_ts == 0 && cm.rdap_updated_ts > 0 {
+                            rdap_updated_ts = cm.rdap_updated_ts;
+                        }
+                    }
                     let rec = DnsSeizedDomainRecord {
                         domain: domain.clone(),
                         tld: tld.clone(),
@@ -946,64 +977,153 @@ async fn run_single_czds_scan(
         }
     };
 
-    // Light RDAP enrichment: prioritize undated Tranco-ranked domains first, then fill the
-    // remaining lookup budget with newly observed undated domains so "Most Recently Seized"
-    // surfaces fresh takedowns with verified registry timestamps.
-    let mut rdap_checked = 0usize;
+    // RDAP enrichment across ALL seized domains (not just Tranco Top 1M) so "Most Recently Seized"
+    // surfaces recent takedowns regardless of traffic rank.
+    // Priority:
+    //   1. Undated Tranco Top 1M domains
+    //   2. Newly observed domains (when we already have a prior index)
+    //   3. Previously unchecked unranked domains, round-robined across agencies so every agency
+    //      gets represented on the first backfill pass.
+    let rdap_now = Utc::now().timestamp();
+    let needs_rdap = |domain: &str, rec: &DnsSeizedDomainRecord| -> bool {
+        if rec.rdap_updated_ts > 0 {
+            return false;
+        }
+        let checked_ts = prev_domain_meta
+            .get(domain)
+            .map(|m| m.rdap_checked_ts)
+            .unwrap_or(0);
+        checked_ts == 0 || rdap_now.saturating_sub(checked_ts) >= RDAP_RECHECK_SECS
+    };
+
+    let mut rdap_queue: Vec<String> = Vec::with_capacity(MAX_RDAP_LOOKUPS_PER_SCAN);
+    let mut queued: HashSet<String> = HashSet::new();
+
+    // 1. Undated Tranco-ranked domains
     let mut ranked_undated: Vec<(u32, String)> = all_hits
-        .values()
-        .filter(|(rec, _)| rec.traffic_rank > 0 && rec.rdap_updated_ts == 0)
-        .map(|(rec, _)| (rec.traffic_rank, rec.domain.clone()))
+        .iter()
+        .filter(|(d, (rec, _))| rec.traffic_rank > 0 && needs_rdap(d, rec))
+        .map(|(d, (rec, _))| (rec.traffic_rank, d.clone()))
         .collect();
     ranked_undated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-    let mut rdap_queue: Vec<String> = ranked_undated
-        .into_iter()
-        .take(MAX_RDAP_LOOKUPS_PER_SCAN)
-        .map(|(_, d)| d)
-        .collect();
-    if rdap_queue.len() < MAX_RDAP_LOOKUPS_PER_SCAN {
-        let mut unranked_undated: Vec<(i64, u8, String)> = all_hits
-            .values()
-            .filter(|(rec, _)| rec.traffic_rank == 0 && rec.rdap_updated_ts == 0)
-            .map(|(rec, _)| {
-                let tld_prio = match rec.tld.as_str() {
-                    "com" | "net" | "org" => 0u8,
-                    "live" | "info" | "xyz" | "online" | "app" => 1u8,
-                    _ => 2u8,
-                };
-                (rec.first_seen_ts, tld_prio, rec.domain.clone())
-            })
-            .collect();
-        unranked_undated.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-        let remaining = MAX_RDAP_LOOKUPS_PER_SCAN - rdap_queue.len();
-        rdap_queue.extend(
-            unranked_undated
-                .into_iter()
-                .take(remaining)
-                .map(|(_, _, d)| d),
-        );
+    for (_, d) in ranked_undated {
+        if rdap_queue.len() >= MAX_RDAP_LOOKUPS_PER_SCAN {
+            break;
+        }
+        if queued.insert(d.clone()) {
+            rdap_queue.push(d);
+        }
     }
 
+    // 2. Newly discovered unranked domains (not present in prior scan's full index)
+    if had_full_index && rdap_queue.len() < MAX_RDAP_LOOKUPS_PER_SCAN {
+        let mut newly_seen: Vec<String> = all_hits
+            .iter()
+            .filter(|(d, (rec, _))| {
+                !prev_domain_meta.contains_key(*d) && needs_rdap(d, rec) && !queued.contains(*d)
+            })
+            .map(|(d, _)| d.clone())
+            .collect();
+        newly_seen.sort();
+        for d in newly_seen {
+            if rdap_queue.len() >= MAX_RDAP_LOOKUPS_PER_SCAN {
+                break;
+            }
+            if queued.insert(d.clone()) {
+                rdap_queue.push(d);
+            }
+        }
+    }
+
+    // 3. Backfill remaining unchecked domains, round-robined across agencies
+    if rdap_queue.len() < MAX_RDAP_LOOKUPS_PER_SCAN {
+        let mut by_agency: HashMap<String, Vec<(u8, String)>> = HashMap::new();
+        for (d, (rec, _)) in &all_hits {
+            if queued.contains(d) || !needs_rdap(d, rec) {
+                continue;
+            }
+            let tld_prio = match rec.tld.as_str() {
+                "com" | "net" | "org" => 0u8,
+                "live" | "info" | "xyz" | "online" | "app" | "shop" => 1u8,
+                _ => 2u8,
+            };
+            by_agency
+                .entry(rec.agency.clone())
+                .or_default()
+                .push((tld_prio, d.clone()));
+        }
+        let mut agency_keys: Vec<String> = by_agency.keys().cloned().collect();
+        agency_keys.sort();
+        for list in by_agency.values_mut() {
+            list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            list.reverse(); // pop from end in priority order
+        }
+        while rdap_queue.len() < MAX_RDAP_LOOKUPS_PER_SCAN {
+            let mut progressed = false;
+            for ag in &agency_keys {
+                if rdap_queue.len() >= MAX_RDAP_LOOKUPS_PER_SCAN {
+                    break;
+                }
+                if let Some(list) = by_agency.get_mut(ag)
+                    && let Some((_, d)) = list.pop()
+                    && queued.insert(d.clone())
+                {
+                    rdap_queue.push(d);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    let mut rdap_checked = 0usize;
+    let mut rdap_dated = 0usize;
+    let mut checked_timestamps: HashMap<String, i64> = HashMap::new();
     for domain in rdap_queue {
+        let check_ts = Utc::now().timestamp();
+        checked_timestamps.insert(domain.clone(), check_ts);
+        rdap_checked += 1;
         if let Some((status, updated_ts)) = fetch_domain_rdap_meta(client, &domain).await
             && let Some((rec, _)) = all_hits.get_mut(&domain)
         {
             rec.rdap_status = status;
-            rec.rdap_updated_ts = updated_ts;
-            rdap_checked += 1;
+            if updated_ts > 0 {
+                rec.rdap_updated_ts = updated_ts;
+                rdap_dated += 1;
+            }
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 
-    let final_snap = build_snapshot_from_domains(&all_hits, zones_scanned, Utc::now().timestamp());
+    let mut next_domain_meta: HashMap<String, CachedDomainMeta> =
+        HashMap::with_capacity(all_hits.len());
+    for (domain, (rec, _)) in &all_hits {
+        let prev_checked = prev_domain_meta
+            .get(domain)
+            .map(|m| m.rdap_checked_ts)
+            .unwrap_or(0);
+        let rdap_checked_ts = checked_timestamps
+            .get(domain)
+            .copied()
+            .unwrap_or(prev_checked);
+        next_domain_meta.insert(
+            domain.clone(),
+            CachedDomainMeta {
+                first_seen_ts: rec.first_seen_ts,
+                rdap_updated_ts: rec.rdap_updated_ts,
+                rdap_checked_ts,
+            },
+        );
+    }
+
+    let mut final_snap =
+        build_snapshot_from_domains(&all_hits, zones_scanned, Utc::now().timestamp());
+    final_snap.domain_meta = next_domain_meta;
     let total_domains: u32 = final_snap.agencies.iter().map(|a| a.domain_count).sum();
     info!(
-        "[CZDS] Scan complete: {zones_scanned} zone(s) scanned, {total_domains} seized domain(s) across {} agency/agencies ({tranco_matched} in Tranco Top 1M, {} listed, RDAP enriched {rdap_checked})",
+        "[CZDS] Scan complete: {zones_scanned} zone(s) scanned, {total_domains} seized domain(s) across {} agency/agencies ({tranco_matched} in Tranco Top 1M, {} listed, RDAP checked {rdap_checked} / dated {rdap_dated})",
         final_snap.agencies.len(),
         final_snap.domains.len()
     );
@@ -1063,31 +1183,40 @@ pub fn spawn_czds_poller(db: Arc<Db>, cache: Arc<RwLock<DnsSeizureSnapshot>>) {
         tokio::time::sleep(Duration::from_secs(15)).await;
 
         loop {
-            let (last_ts, needs_tranco_upgrade) = {
+            let (last_ts, needs_upgrade) = {
                 let snap = cache.read();
+                let total_agency_domains: u32 = snap.agencies.iter().map(|a| a.domain_count).sum();
                 let has_unranked_undated = snap
                     .domains
                     .iter()
                     .any(|d| d.traffic_rank == 0 && d.rdap_updated_ts == 0);
-                (snap.last_scan_ts, has_unranked_undated)
+                let has_unranked_recent = snap
+                    .domains
+                    .iter()
+                    .any(|d| d.traffic_rank == 0 && d.rdap_updated_ts > 0);
+                let missing_recent_backfill = total_agency_domains > snap.domains.len() as u32
+                    && (!has_unranked_recent || snap.domain_meta.is_empty());
+                (
+                    snap.last_scan_ts,
+                    has_unranked_undated || missing_recent_backfill,
+                )
             };
             let now = Utc::now().timestamp();
-            if last_ts == 0
-                || needs_tranco_upgrade
-                || now.saturating_sub(last_ts) >= STARTUP_MIN_AGE_SECS
+            if last_ts == 0 || needs_upgrade || now.saturating_sub(last_ts) >= STARTUP_MIN_AGE_SECS
             {
-                if needs_tranco_upgrade {
+                if needs_upgrade {
                     info!(
-                        "[CZDS] Cached DNS seizure snapshot predates Tranco filtering; running upgrade scan"
+                        "[CZDS] Cached DNS seizure snapshot missing full recent-seizure index; running upgrade scan"
                     );
                 }
                 run_single_czds_scan(&client, &username, &password, &db, &cache).await;
             } else {
                 info!(
-                    "[CZDS] Loaded cached DNS seizure snapshot ({} zones, {} agencies, {} Tranco-ranked domains); next scan in {}h",
+                    "[CZDS] Loaded cached DNS seizure snapshot ({} zones, {} agencies, {} listed domains, {} indexed); next scan in {}h",
                     cache.read().zones_scanned,
                     cache.read().agencies.len(),
                     cache.read().domains.len(),
+                    cache.read().domain_meta.len(),
                     (RESCAN_INTERVAL_SECS - now.saturating_sub(last_ts)).max(0) / 3600
                 );
             }
