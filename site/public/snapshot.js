@@ -2902,11 +2902,9 @@ function syncNavBadgesFromData(data) {
   const refMs = parseTimestampMs(data.generatedAt) || Date.now();
   const ongoing = (Array.isArray(data.disruptions) ? data.disruptions : []).filter((d) => d.ongoing).length;
   const recent = (Array.isArray(data.alerts) ? data.alerts : []).filter((a) => isRecentAlert(a, refMs)).length;
-  const seizuresCount = countSeizedAsns(Array.isArray(data.seizures) ? data.seizures : []);
   updateNavTelemetryBadges({
     alertsCount: ongoing + recent,
     alertsSevere: ongoing > 0,
-    seizuresCount,
   });
 }
 
@@ -3040,7 +3038,6 @@ function createRefreshWidget(container, { showButton = false, onRefresh } = {}) 
 export async function initSnapshotTeaser() {
   const globalsEl = document.getElementById('teaser-globals');
   const badgeEl = document.getElementById('teaser-alerts-badge');
-  const seizuresBadgeEl = document.getElementById('teaser-seizures-badge');
 
   const data = await fetchSnapshot();
   if (!data) return;
@@ -3059,16 +3056,6 @@ export async function initSnapshotTeaser() {
       badgeEl.className = ongoing > 0 ? 'snap-tab-badge is-red mono' : 'snap-tab-badge is-amber mono';
     } else {
       badgeEl.hidden = true;
-    }
-  }
-  if (seizuresBadgeEl) {
-    const seizureCount = countSeizedAsns(Array.isArray(data.seizures) ? data.seizures : []);
-    if (seizureCount > 0) {
-      seizuresBadgeEl.hidden = false;
-      seizuresBadgeEl.textContent = String(seizureCount);
-      seizuresBadgeEl.className = 'snap-tab-badge is-amber mono';
-    } else {
-      seizuresBadgeEl.hidden = true;
     }
   }
 }
