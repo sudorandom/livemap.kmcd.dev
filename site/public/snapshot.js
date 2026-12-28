@@ -575,8 +575,12 @@ function formatSeizureDate(ts) {
 
 function renderSeizures(data, tab) {
   const seizures = Array.isArray(data.seizures) ? data.seizures : [];
-  if (!seizures.length) {
-    return renderEmpty('No active law enforcement BGP seizures or sinkholes in this snapshot.');
+  const dnsObj = data.dnsSeizures && typeof data.dnsSeizures === 'object' ? data.dnsSeizures : {};
+  const dnsAgencies = Array.isArray(dnsObj.agencies) ? dnsObj.agencies : [];
+  const dnsDomains = Array.isArray(dnsObj.domains) ? dnsObj.domains : [];
+  const totalDnsDomains = dnsAgencies.reduce((acc, a) => acc + Number(a.domainCount || 0), 0);
+  if (!seizures.length && !dnsAgencies.length) {
+    return renderEmpty('No active law enforcement BGP or DNS seizures in this snapshot.');
   }
 
   const seizedAsnCount = countSeizedAsns(seizures);
@@ -725,12 +729,16 @@ function renderSeizures(data, tab) {
 
   const frag = document.createDocumentFragment();
   const kpis = el('div', 'snap-kpi-row');
-  for (const [k, v] of [
+  const kpiItems = [
     ['Seized ASNs', fmtShort(seizedAsnCount)],
     ['Seized Prefixes', fmtShort(totalPrefixes)],
     ['IPv4 Addresses', fmtShort(totalIpv4Ips)],
     ['Former Countries', fmtShort(uniqueCountries.size)],
-  ]) {
+  ];
+  if (totalDnsDomains > 0) {
+    kpiItems.push(['DNS Domains', fmtShort(totalDnsDomains)]);
+  }
+  for (const [k, v] of kpiItems) {
     const box = el('div', 'snap-kpi');
     box.append(el('span', 'snap-kpi-val mono', v), el('span', 'snap-kpi-key', k));
     kpis.append(box);
@@ -1012,9 +1020,221 @@ function renderSeizures(data, tab) {
         tableWrap.append(table);
         netBlock.append(tableWrap);
 
+        const wrapFrag = document.createDocumentFragment();
+        if (entries.length > 0) {
+          wrapFrag.append(netBlock);
+        }
+
+        let matchedDnsCount = 0;
+        if (dnsAgencies.length > 0) {
+          const domainsByAgency = new Map();
+          for (const d of dnsDomains) {
+            const list = domainsByAgency.get(d.agency);
+            if (list) list.push(d);
+            else domainsByAgency.set(d.agency, [d]);
+          }
+
+          const dnsEntries = [];
+          for (const a of dnsAgencies) {
+            const agencyDomains = domainsByAgency.get(a.agency) || [];
+            if (!q) {
+              dnsEntries.push({ agency: a, domains: agencyDomains, autoExpand: false });
+              matchedDnsCount += Number(a.domainCount || agencyDomains.length);
+              continue;
+            }
+            const agencyHay = [
+              a.agency,
+              a.agencyCountry,
+              countryName(a.agencyCountry),
+              ...(a.tlds || []),
+              ...(a.nameservers || []),
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase();
+            const matchedDoms = agencyDomains.filter((d) =>
+              [d.domain, d.tld, d.nameserver, d.agency, d.rdapStatus]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase()
+                .includes(q),
+            );
+            if (agencyHay.includes(q) || matchedDoms.length > 0) {
+              dnsEntries.push({
+                agency: a,
+                domains: matchedDoms.length > 0 ? matchedDoms : agencyDomains,
+                autoExpand: matchedDoms.length > 0 && !agencyHay.includes(q),
+              });
+              matchedDnsCount += matchedDoms.length > 0 ? matchedDoms.length : Number(a.domainCount || 1);
+            }
+          }
+
+          if (dnsEntries.length > 0) {
+            const dnsBlock = el('div', 'snap-subblock');
+            const dnsHead = el('div', 'snap-subhead');
+            const zonesNote =
+              Number(dnsObj.zonesScanned || 0) > 0
+                ? ` · ${Number(dnsObj.zonesScanned)} zones`
+                : '';
+            dnsHead.append(
+              el('h4', 'snap-subhead-title', `DNS Domain Seizures (ICANN CZDS${zonesNote})`),
+              el('span', 'snap-pill mono', fmtShort(totalDnsDomains)),
+            );
+            dnsBlock.append(dnsHead);
+
+            const dnsTableWrap = el('div', 'snap-table-wrap');
+            const dnsTable = el('table', 'snap-table snap-seizure-table');
+            const dnsThead = el('thead');
+            const dnsHr = el('tr');
+            for (const [label, cls] of [
+              ['Seizing Agency', ''],
+              ['Seized Domains', 'is-num'],
+              ['Top TLDs', ''],
+              ['Latest Update', 'is-num'],
+              ['', 'is-action'],
+            ]) {
+              dnsHr.append(el('th', cls, label));
+            }
+            dnsThead.append(dnsHr);
+            dnsTable.append(dnsThead);
+
+            const dnsTbody = el('tbody');
+            for (const de of dnsEntries) {
+              const a = de.agency;
+              const dtr = el('tr', 'snap-expandable-row');
+              const dKey = `dns:${a.agency}`;
+              const dId = `dns-seizures-${a.agency.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+              const openInit = de.autoExpand || expandedKeys.has(dKey);
+
+              const tdAg = el('td');
+              const agLine = el('div', 'snap-cell-primary');
+              agLine.append(el('span', '', a.agency));
+              if (a.agencyCountry) {
+                agLine.append(el('span', 'snap-sub-inline', countryName(a.agencyCountry)));
+              }
+              tdAg.append(agLine);
+              if (Array.isArray(a.nameservers) && a.nameservers.length > 0) {
+                tdAg.append(el('div', 'snap-sub-line mono', a.nameservers.slice(0, 2).join(', ')));
+              }
+
+              const tldStr =
+                Array.isArray(a.tlds) && a.tlds.length
+                  ? a.tlds.slice(0, 6).map((t) => `.${t}`).join(' ')
+                  : '--';
+
+              const tdAct = el('td', 'is-action');
+              const btn = el('button', 'snap-expand-btn');
+              btn.type = 'button';
+              btn.setAttribute('aria-controls', dId);
+              const lbl = el('span', 'snap-expand-label');
+              btn.append(lbl, buildChevronIcon());
+              tdAct.append(btn);
+
+              dtr.append(
+                tdAg,
+                el('td', 'is-num mono', fmtShort(Number(a.domainCount || 0))),
+                el('td', 'mono snap-muted', tldStr),
+                el('td', 'is-num mono snap-muted', formatSeizureDate(a.latestSeizedTs)),
+                tdAct,
+              );
+
+              let domDetailTr = null;
+              let isOpen = false;
+              const setDnsOpen = (next) => {
+                isOpen = next;
+                dtr.classList.toggle('is-expanded', isOpen);
+                btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+                lbl.textContent = isOpen ? 'Hide' : 'Domains';
+                if (isOpen) {
+                  if (!domDetailTr) {
+                    domDetailTr = el('tr', 'snap-detail-row');
+                    domDetailTr.id = dId;
+                    const td = el('td', 'snap-detail-cell');
+                    td.colSpan = 5;
+                    const panel = el('div', 'snap-detail-panel');
+                    const bar = el('div', 'snap-detail-bar');
+                    bar.append(
+                      el(
+                        'span',
+                        'snap-detail-title mono',
+                        `Showing ${de.domains.length.toLocaleString('en-US')} of ${Number(a.domainCount || 0).toLocaleString('en-US')} seized domains`,
+                      ),
+                    );
+                    panel.append(bar);
+                    if (de.domains.length === 0) {
+                      panel.append(
+                        el('p', 'snap-detail-empty', 'No individual domains cached for this agency yet.'),
+                      );
+                    } else {
+                      const sc = el('div', 'snap-detail-scroll');
+                      const it = el('table', 'snap-table snap-detail-table');
+                      const ih = el('thead');
+                      const ihr = el('tr');
+                      for (const [lb, cl] of [
+                        ['Domain', ''],
+                        ['Seizure Nameserver', ''],
+                        ['Status', ''],
+                        ['Seized / Updated', 'is-num'],
+                      ]) {
+                        ihr.append(el('th', cl, lb));
+                      }
+                      ih.append(ihr);
+                      it.append(ih);
+                      const ib = el('tbody');
+                      for (const dom of de.domains) {
+                        const r = el('tr');
+                        r.append(
+                          el('td', 'snap-cell-primary mono', dom.domain),
+                          el('td', 'mono snap-muted', dom.nameserver || '--'),
+                          el('td', 'snap-muted', dom.rdapStatus || '--'),
+                          el(
+                            'td',
+                            'is-num mono snap-muted',
+                            formatSeizureDate(dom.rdapUpdatedTs || dom.firstSeenTs),
+                          ),
+                        );
+                        ib.append(r);
+                      }
+                      it.append(ib);
+                      sc.append(it);
+                      panel.append(sc);
+                    }
+                    td.append(panel);
+                    domDetailTr.append(td);
+                  }
+                  if (!domDetailTr.isConnected) dtr.after(domDetailTr);
+                } else if (domDetailTr && domDetailTr.isConnected) {
+                  domDetailTr.remove();
+                }
+              };
+              const toggleDns = () => {
+                const next = !isOpen;
+                if (next) expandedKeys.add(dKey);
+                else expandedKeys.delete(dKey);
+                setDnsOpen(next);
+              };
+              btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                toggleDns();
+              });
+              dtr.addEventListener('click', (e) => {
+                if (e.target.closest('a, button')) return;
+                toggleDns();
+              });
+              dnsTbody.append(dtr);
+              setDnsOpen(openInit);
+            }
+            dnsTable.append(dnsTbody);
+            dnsTableWrap.append(dnsTable);
+            dnsBlock.append(dnsTableWrap);
+            wrapFrag.append(dnsBlock);
+          }
+        }
+
+        const bgpMatched = totalDetailedPrefixes > 0 ? matchedBlocks : entries.length;
         return {
-          node: netBlock,
-          matchedCount: totalDetailedPrefixes > 0 ? matchedBlocks : entries.length,
+          node: wrapFrag,
+          matchedCount: bgpMatched + matchedDnsCount,
         };
       },
     }),

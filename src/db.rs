@@ -200,7 +200,12 @@ impl Db {
                      data_json TEXT NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS idx_seizures_ts
-                     ON seizures(last_seen_ts DESC);"
+                     ON seizures(last_seen_ts DESC);
+                 CREATE TABLE IF NOT EXISTS dns_seizures_state (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     updated_ts INTEGER NOT NULL,
+                     data_json TEXT NOT NULL
+                 );"
             );
 
             log::info!("Db::new: Schema batch complete. Running ALTER TABLE migrations...");
@@ -1407,6 +1412,35 @@ impl Db {
             }
         }
         results
+    }
+
+    pub fn save_dns_seizures(&self, snapshot: &crate::dns_seizures::DnsSeizureSnapshot) {
+        if let Ok(json_str) = serde_json::to_string(snapshot)
+            && let Ok(conn) = self.pool.get()
+        {
+            let _ = conn.execute(
+                "INSERT INTO dns_seizures_state (id, updated_ts, data_json)
+                 VALUES (1, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET
+                     updated_ts = excluded.updated_ts,
+                     data_json = excluded.data_json",
+                params![snapshot.last_scan_ts, json_str],
+            );
+        }
+    }
+
+    pub fn load_dns_seizures(&self) -> crate::dns_seizures::DnsSeizureSnapshot {
+        if let Ok(conn) = self.pool.get()
+            && let Ok(raw) = conn.query_row(
+                "SELECT data_json FROM dns_seizures_state WHERE id = 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            && let Ok(snap) = serde_json::from_str::<crate::dns_seizures::DnsSeizureSnapshot>(&raw)
+        {
+            return snap;
+        }
+        crate::dns_seizures::DnsSeizureSnapshot::default()
     }
 
     pub fn get_active_asns_with_min_prefixes(&self, min_prefixes: usize) -> Vec<(u32, u32)> {

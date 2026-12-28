@@ -521,8 +521,36 @@ message SeizureRecord {
     int64 seized_at_ts = 20;
 }
 
+message DnsSeizedDomain {
+    string domain = 1;
+    string tld = 2;
+    string nameserver = 3;
+    string agency = 4;
+    string agency_country = 5;
+    int64 first_seen_ts = 6;
+    int64 last_seen_ts = 7;
+    string rdap_status = 8;
+    int64 rdap_updated_ts = 9;
+}
+
+message DnsSeizureAgencySummary {
+    string agency = 1;
+    string agency_country = 2;
+    uint32 domain_count = 3;
+    repeated string tlds = 4;
+    repeated string nameservers = 5;
+    int64 latest_seized_ts = 6;
+    float lat = 7;
+    float lon = 8;
+    string city = 9;
+}
+
 message GetSeizuresResponse {
     repeated SeizureRecord seizures = 1;
+    repeated DnsSeizureAgencySummary dns_seizure_agencies = 2;
+    repeated DnsSeizedDomain dns_seized_domains = 3;
+    uint32 dns_zones_scanned = 4;
+    int64 dns_last_scan_ts = 5;
 }
 
 message GetLatencyMeshRequest {}

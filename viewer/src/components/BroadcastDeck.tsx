@@ -98,7 +98,7 @@ const SLIDE_META: Record<
     title: 'Law Enforcement Seizures',
     dot: '#f6c453',
     explainer:
-      'IP blocks seized via court orders and rerouted to agency sinkholes. Shading marks former hosting countries.',
+      'IP blocks and domains seized via court orders and redirected to agency sinkholes. Gold shades former IP hosts; blue pins mark DNS takedowns.',
   },
   latency: {
     title: 'Ping Looking Glass',
@@ -835,7 +835,8 @@ export function BroadcastDeck({
   );
   const hasVulnerabilities = vulnerabilities.length > 0 || !!catalog?.weekly?.length;
   const seizures = telemetry.seizures ?? [];
-  const hasSeizures = seizures.length > 0;
+  const dnsSeizureAgencies = telemetry.dnsSeizureAgencies ?? [];
+  const hasSeizures = seizures.length > 0 || dnsSeizureAgencies.length > 0;
   const latencyLinks = telemetry.latencyLinks ?? [];
   const hasLatency = latencyLinks.length > 0;
   const hasMitigations = mitigations.length > 0;
@@ -1281,7 +1282,9 @@ export function BroadcastDeck({
               />
             )}
 
-            {displayedSlide === 'seizures' && <SeizurePanel seizures={seizures} />}
+            {displayedSlide === 'seizures' && (
+              <SeizurePanel seizures={seizures} dnsAgencies={dnsSeizureAgencies} />
+            )}
 
             {displayedSlide === 'latency' && (
               <LatencyPanel links={latencyLinks} source={telemetry.latencySource} />

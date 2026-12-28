@@ -1,8 +1,13 @@
 import { useMemo } from 'react';
-import { countryNameFromCode, type SeizureItem } from '../grpc/liveMapClient';
+import {
+  countryNameFromCode,
+  type DnsSeizureAgencyItem,
+  type SeizureItem,
+} from '../grpc/liveMapClient';
 
 interface SeizurePanelProps {
   seizures: SeizureItem[];
+  dnsAgencies?: DnsSeizureAgencyItem[];
 }
 
 interface AffectedNetworkRow {
@@ -30,10 +35,13 @@ function formatSeizureDate(ts: number): string {
 }
 
 interface SeizingAgencyRow {
-  asn: number;
+  key: string;
+  tag: string;
   name: string;
   country: string;
-  blocks: number;
+  count: number;
+  unit: 'blocks' | 'domains';
+  kind: 'bgp' | 'dns';
 }
 
 function shortAgencyLabel(s: SeizureItem): string {
@@ -52,7 +60,7 @@ function formatSeizedPct(pct: number): string {
   return `${Math.round(pct)}%`;
 }
 
-export function SeizurePanel({ seizures }: SeizurePanelProps) {
+export function SeizurePanel({ seizures, dnsAgencies = [] }: SeizurePanelProps) {
   const affectedRows = useMemo<AffectedNetworkRow[]>(() => {
     const rows: AffectedNetworkRow[] = [];
     for (const s of seizures) {
@@ -97,34 +105,51 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
   }, [seizures]);
 
   const agencies = useMemo<SeizingAgencyRow[]>(() => {
-    const byAsn = new Map<number, SeizingAgencyRow>();
+    const byKey = new Map<string, SeizingAgencyRow>();
     for (const s of seizures) {
-      const existing = byAsn.get(s.agencyAsn);
+      const key = `bgp:${s.agencyAsn}`;
+      const existing = byKey.get(key);
       if (existing) {
-        existing.blocks += s.prefixCount;
+        existing.count += s.prefixCount;
       } else {
-        byAsn.set(s.agencyAsn, {
-          asn: s.agencyAsn,
+        byKey.set(key, {
+          key,
+          tag: `AS${s.agencyAsn}`,
           name: shortAgencyLabel(s),
           country: s.agencyCountry ? countryNameFromCode(s.agencyCountry) : '',
-          blocks: s.prefixCount,
+          count: s.prefixCount,
+          unit: 'blocks',
+          kind: 'bgp',
         });
       }
     }
-    return [...byAsn.values()]
-      .sort((a, b) => b.blocks - a.blocks || a.asn - b.asn)
+    for (const d of dnsAgencies) {
+      if (d.domainCount <= 0) continue;
+      const key = `dns:${d.agency}`;
+      byKey.set(key, {
+        key,
+        tag: 'DNS',
+        name: d.agency,
+        country: d.agencyCountry ? countryNameFromCode(d.agencyCountry) : '',
+        count: d.domainCount,
+        unit: 'domains',
+        kind: 'dns',
+      });
+    }
+    return [...byKey.values()]
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
       .slice(0, 4);
-  }, [seizures]);
+  }, [seizures, dnsAgencies]);
 
-  if (!seizures.length) {
+  if (!seizures.length && !dnsAgencies.length) {
     return (
       <p className="text-center text-deck-emphasis text-[#c2d6ea]">
-        No active law enforcement BGP seizures detected.
+        No active law enforcement BGP or DNS seizures detected.
       </p>
     );
   }
 
-  const maxAgencyBlocks = Math.max(1, ...agencies.map((a) => a.blocks));
+  const maxAgencyCount = Math.max(1, ...agencies.map((a) => a.count));
 
   return (
     <div className="grid grid-cols-[1.55fr_1fr] gap-x-[1.15rem] items-center h-full">
@@ -206,18 +231,31 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
         </tbody>
       </table>
 
-      {/* Right Column: Seizing Agencies + Total Seized Blocks */}
+      {/* Right Column: Seizing Agencies (BGP Blocks + CZDS DNS Domains) */}
       <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
         <div className="flex items-baseline justify-between font-mono-num text-deck-label uppercase tracking-[0.04em] text-[#a5bdd6] shrink-0">
           <span>Seizing Agencies</span>
-          <span className="text-[#ffe18c] font-semibold">Blocks</span>
+          <span className="text-[#ffe18c] font-semibold">Seized</span>
         </div>
         <div className="flex-1 flex flex-col justify-center gap-[0.36rem] min-h-0 mt-[0.2rem]">
           {agencies.map((agency) => {
-            const pct = Math.max(12, Math.min(100, (agency.blocks / maxAgencyBlocks) * 100));
+            const pct = Math.max(12, Math.min(100, (agency.count / maxAgencyCount) * 100));
+            const isDns = agency.kind === 'dns';
+            const barBg = isDns
+              ? 'linear-gradient(90deg, rgba(56,189,248,0.24) 0%, rgba(56,189,248,0.04) 100%)'
+              : 'linear-gradient(90deg, rgba(246,196,83,0.24) 0%, rgba(246,196,83,0.04) 100%)';
+            const valueColor = isDns ? 'text-[#7dd3fc]' : 'text-[#ffe18c]';
+            const unitLabel =
+              agency.count === 1
+                ? isDns
+                  ? 'domain'
+                  : 'block'
+                : isDns
+                  ? 'domains'
+                  : 'blocks';
             return (
               <div
-                key={agency.asn}
+                key={agency.key}
                 className="relative flex items-center justify-between gap-[0.55rem] px-[0.38rem] py-[0.28rem] rounded-[0.2rem] overflow-hidden"
               >
                 <span
@@ -225,7 +263,7 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
                   className="absolute inset-y-0 left-0 pointer-events-none"
                   style={{
                     width: `${pct}%`,
-                    background: 'linear-gradient(90deg, rgba(246,196,83,0.24) 0%, rgba(246,196,83,0.04) 100%)',
+                    background: barBg,
                   }}
                 />
                 <div className="relative z-10 min-w-0">
@@ -233,8 +271,10 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
                     <span className="font-bold text-deck-detail text-[#f4f8fd] truncate">
                       {agency.name}
                     </span>
-                    <span className="font-mono-num text-deck-label text-[#9eb6cf] shrink-0">
-                      AS{agency.asn}
+                    <span
+                      className={`font-mono-num text-deck-label shrink-0 ${isDns ? 'text-[#7dd3fc]' : 'text-[#9eb6cf]'}`}
+                    >
+                      {agency.tag}
                     </span>
                   </div>
                   {agency.country && (
@@ -243,8 +283,9 @@ export function SeizurePanel({ seizures }: SeizurePanelProps) {
                     </div>
                   )}
                 </div>
-                <span className="relative z-10 font-mono-num text-deck-emphasis font-bold text-[#ffe18c] shrink-0">
-                  {agency.blocks.toLocaleString('en-US')}
+                <span className={`relative z-10 font-mono-num text-deck-emphasis font-bold shrink-0 ${valueColor}`}>
+                  {agency.count.toLocaleString('en-US')}{' '}
+                  <span className="text-deck-label font-semibold text-[#c2d6ea]">{unitLabel}</span>
                 </span>
               </div>
             );

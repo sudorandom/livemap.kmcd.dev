@@ -32,6 +32,7 @@ pub mod city_ips;
 pub mod classifier;
 pub mod cloudflare;
 pub mod db;
+pub mod dns_seizures;
 pub mod latency;
 pub mod map;
 mod mitigations;
@@ -223,6 +224,7 @@ struct AppState {
     cloudflare_cache: Arc<RwLock<cloudflare::CloudflareCache>>,
     cisa_cache: Arc<RwLock<livemap_proto::GetRecentVulnerabilitiesResponse>>,
     seizure_cache: Arc<RwLock<Vec<seizures::SeizureRecord>>>,
+    dns_seizure_cache: Arc<RwLock<dns_seizures::DnsSeizureSnapshot>>,
     latency_cache: Arc<RwLock<livemap_proto::GetLatencyMeshResponse>>,
     city_ips: city_ips::CityIpsCache,
     activity_ring: RwLock<RollingActivityRing>,
@@ -377,8 +379,14 @@ impl LiveMapTrait for LiveMapServiceImpl {
             .iter()
             .map(seizures::SeizureRecord::to_proto)
             .collect();
+        let (dns_seizure_agencies, dns_seized_domains, dns_zones_scanned, dns_last_scan_ts) =
+            self.state.dns_seizure_cache.read().to_proto_parts();
         Ok(Response::new(livemap_proto::GetSeizuresResponse {
             seizures,
+            dns_seizure_agencies,
+            dns_seized_domains,
+            dns_zones_scanned,
+            dns_last_scan_ts,
             ..Default::default()
         }))
     }
@@ -2357,6 +2365,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             records
         })),
+        dns_seizure_cache: Arc::new(RwLock::new(db.load_dns_seizures())),
         latency_cache: Arc::default(),
         city_ips: city_ips::CityIpsCache::new(),
         activity_ring: RwLock::new(RollingActivityRing::new()),
@@ -2373,6 +2382,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app_state.seizure_cache.clone(),
     );
     classifier.set_seizure_sender(seizure_tx);
+    dns_seizures::spawn_czds_poller(db.clone(), app_state.dns_seizure_cache.clone());
     let cf_token = args
         .cloudflare_api_token
         .clone()
@@ -4051,6 +4061,7 @@ mod connect_rpc_tests {
             country_network_stats: RwLock::new(Vec::new()),
             cisa_cache: Arc::default(),
             seizure_cache: Arc::new(RwLock::new(Vec::new())),
+            dns_seizure_cache: Arc::new(RwLock::new(dns_seizures::DnsSeizureSnapshot::default())),
             latency_cache: Arc::default(),
             cloudflare_cache: Arc::new(RwLock::new(cloudflare::CloudflareCache {
                 outages: Vec::new(),

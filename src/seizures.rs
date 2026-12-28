@@ -1227,11 +1227,11 @@ async fn recover_former_asns_via_ripestat(
         return assigned;
     }
 
-    // 2-year lookback catches blocks that sat unrouted for >12 months before seizure
-    let start_ts = now.saturating_sub(2 * 365 * 86_400);
+    // 3-year lookback catches blocks that sat unrouted for >24 months before seizure
+    let start_ts = now.saturating_sub(3 * 365 * 86_400);
     let starttime = chrono::DateTime::from_timestamp(start_ts, 0)
         .map(|dt| dt.format("%Y-%m-%dT00:00:00Z").to_string())
-        .unwrap_or_else(|| "2024-01-01T00:00:00Z".to_string());
+        .unwrap_or_else(|| "2023-01-01T00:00:00Z".to_string());
 
     let mut queried_asns: HashSet<u32> = HashSet::new();
     let mut pending_asns: Vec<u32> = assigned
@@ -1309,6 +1309,12 @@ async fn recover_former_asns_via_ripestat(
     }
 
     assigned
+}
+
+/// Returns true when an RDAP IP response has no explicit seizure/sinkhole markers
+/// (for example an agency's own `ASSIGNED PI` management block like `NL-FIOD`).
+fn is_agency_infrastructure_rdap(doc: &Value, ip: &str) -> bool {
+    extract_explicit_rdap_seizure_evidence(doc, ip).is_empty()
 }
 
 async fn startup_scan_active_agency_asns(
@@ -1624,6 +1630,98 @@ async fn startup_scan_active_agency_asns(
             }
         }
 
+        // Exclude agency-owned infrastructure prefixes (no prior origin ASN AND RDAP lacks any
+        // explicit seizure marker, e.g. FIOD's own `NL-FIOD` ASSIGNED PI management prefix).
+        let mut excluded_infra: HashSet<String> = HashSet::new();
+        let unattributed_cidrs: Vec<String> = rows
+            .iter()
+            .map(|(cidr, _, _)| cidr.clone())
+            .filter(|cidr| !prefix_to_asn.contains_key(cidr))
+            .take(8)
+            .collect();
+        for cidr in unattributed_cidrs {
+            let Ok(net) = IpNet::from_str(&cidr) else {
+                continue;
+            };
+            let ip = net.network().to_string();
+            let url = format!("https://rdap.org/ip/{ip}");
+            if let Ok(resp) = client
+                .get(&url)
+                .header("User-Agent", "livemap.kmcd.dev/1.0 (BGP seizure monitor)")
+                .header("Accept", "application/rdap+json, application/json")
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(doc) = resp.json::<Value>().await
+                && is_agency_infrastructure_rdap(&doc, &ip)
+            {
+                let netname = doc.get("name").and_then(Value::as_str).unwrap_or("unknown");
+                info!(
+                    "[Seizure] Excluding agency infrastructure prefix {cidr} (RDAP name={netname}) from AS{asn}"
+                );
+                excluded_infra.insert(cidr);
+            }
+        }
+
+        if !excluded_infra.is_empty() {
+            seized_prefixes.retain(|p| !excluded_infra.contains(&p.cidr));
+            sample_prefixes.retain(|c| !excluded_infra.contains(c));
+            ipv4_ips = 0;
+            ipv6_prefixes = 0;
+            countries.clear();
+            locations_map.clear();
+            for (prefix, _, state_json) in &rows {
+                if excluded_infra.contains(prefix) {
+                    continue;
+                }
+                if let Ok(net) = IpNet::from_str(prefix) {
+                    match net {
+                        IpNet::V4(v4) => {
+                            let shift = 32u32.saturating_sub(v4.prefix_len() as u32);
+                            if shift < 64 {
+                                ipv4_ips = ipv4_ips.saturating_add(1u64 << shift);
+                            }
+                        }
+                        IpNet::V6(_) => ipv6_prefixes = ipv6_prefixes.saturating_add(1),
+                    }
+                }
+                if let Ok(st) = serde_json::from_str::<Value>(state_json) {
+                    let row_cc = st
+                        .get("country")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let row_city = st
+                        .get("city")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !row_cc.is_empty() {
+                        countries.insert(row_cc.clone());
+                    }
+                    let lat = st.get("lat").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let lon = st.get("lon").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    if lat != 0.0 || lon != 0.0 {
+                        let loc = locations_map
+                            .entry((row_city.clone(), row_cc.clone()))
+                            .or_insert_with(|| SeizedLocation {
+                                city: row_city,
+                                country: row_cc,
+                                lat,
+                                lon,
+                                prefix_count: 0,
+                            });
+                        loc.prefix_count = loc.prefix_count.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        let effective_prefix_count = rows
+            .iter()
+            .filter(|(cidr, _, _)| !excluded_infra.contains(cidr))
+            .count() as u32;
+
         let all_dated_ts: Vec<i64> = seized_prefixes
             .iter()
             .filter_map(|p| prefix_to_seized_ts.get(&p.cidr).copied())
@@ -1736,7 +1834,7 @@ async fn startup_scan_active_agency_asns(
             agency_org: org.clone(),
             agency_country: classifier.get_as_country(*asn).unwrap_or_default(),
             seized_asns,
-            prefix_count: rows.len() as u32,
+            prefix_count: effective_prefix_count,
             ipv4_ips,
             ipv6_prefixes,
             countries: countries.into_iter().collect(),
@@ -2285,5 +2383,20 @@ mod tests {
         // Modal timestamp picks Dec 14 (2 prefixes) over Aug 11 (1 older management prefix)
         let values: Vec<i64> = map.values().copied().collect();
         assert_eq!(modal_seizure_timestamp(&values), dec14);
+
+        // Agency's own ASSIGNED PI block (`NL-FIOD`) has no seizure marker -> excluded as infra
+        let own_pi = json!({
+            "name": "NL-FIOD",
+            "type": "ASSIGNED PI",
+            "country": "NL"
+        });
+        assert!(is_agency_infrastructure_rdap(&own_pi, "2001:678:12f8::"));
+
+        let seized_net = json!({
+            "name": "NL-FIOD-SEIZED-NET",
+            "type": "ASSIGNED PA",
+            "country": "NL"
+        });
+        assert!(!is_agency_infrastructure_rdap(&seized_net, "149.154.186.0"));
     }
 }

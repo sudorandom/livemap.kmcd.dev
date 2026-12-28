@@ -296,6 +296,10 @@ pub fn build_snapshot_payload(
     });
 
     let seizure_list = json_array(seizures, "seizures");
+    let dns_seizure_agencies = json_array(seizures, "dnsSeizureAgencies");
+    let dns_seized_domains = json_array(seizures, "dnsSeizedDomains");
+    let dns_zones_scanned = json_u64(seizures, "dnsZonesScanned");
+    let dns_last_scan_ts = json_u64(seizures, "dnsLastScanTs");
 
     let data_section = json!({
         "globals": {
@@ -308,6 +312,12 @@ pub fn build_snapshot_payload(
         "disruptions": disruptions,
         "alerts": alert_list,
         "seizures": seizure_list,
+        "dnsSeizures": {
+            "agencies": dns_seizure_agencies,
+            "domains": dns_seized_domains,
+            "zonesScanned": dns_zones_scanned,
+            "lastScanTs": dns_last_scan_ts,
+        },
         "flappiest": {
             "totalNetworks": summary.get("flappingNetworkCount").cloned().unwrap_or(Value::Null),
             "minCount5m": json_u64(summary, "flappingMinCount"),

@@ -204,6 +204,30 @@ export interface SeizureLocationItem {
   prefixCount: number;
 }
 
+export interface DnsSeizedDomainItem {
+  domain: string;
+  tld: string;
+  nameserver: string;
+  agency: string;
+  agencyCountry: string;
+  firstSeenTs: number;
+  lastSeenTs: number;
+  rdapStatus: string;
+  rdapUpdatedTs: number;
+}
+
+export interface DnsSeizureAgencyItem {
+  agency: string;
+  agencyCountry: string;
+  domainCount: number;
+  tlds: string[];
+  nameservers: string[];
+  latestSeizedTs: number;
+  lat: number;
+  lon: number;
+  city: string;
+}
+
 export interface SeizureItem {
   id: string;
   agencyAsn: number;
@@ -269,6 +293,10 @@ export interface TelemetrySnapshot {
   cloudflareLastErrorAt: number;
   cloudflareRpcError: boolean;
   seizures: SeizureItem[];
+  dnsSeizureAgencies: DnsSeizureAgencyItem[];
+  dnsSeizedDomains: DnsSeizedDomainItem[];
+  dnsZonesScanned: number;
+  dnsLastScanTs: number;
   latencyHubs: LatencyHubItem[];
   latencyLinks: LatencyLinkItem[];
   latencyUpdatedAt: number;
@@ -372,6 +400,10 @@ export function createInitialTelemetry(endpoint: string, isDemo: boolean): Telem
     cloudflareLastErrorAt: 0,
     cloudflareRpcError: false,
     seizures: [],
+    dnsSeizureAgencies: [],
+    dnsSeizedDomains: [],
+    dnsZonesScanned: 0,
+    dnsLastScanTs: 0,
     latencyHubs: [],
     latencyLinks: [],
     latencyUpdatedAt: 0,
@@ -1048,9 +1080,35 @@ export class ConnectLiveMapClient {
           rdapCheckedTs: Number(s.rdapCheckedTs),
           seizedAtTs: Number(s.seizedAtTs),
         }));
+        const dnsSeizureAgencies: DnsSeizureAgencyItem[] = resp.dnsSeizureAgencies.map((a) => ({
+          agency: a.agency,
+          agencyCountry: a.agencyCountry,
+          domainCount: a.domainCount,
+          tlds: [...a.tlds],
+          nameservers: [...a.nameservers],
+          latestSeizedTs: Number(a.latestSeizedTs),
+          lat: a.lat,
+          lon: a.lon,
+          city: a.city,
+        }));
+        const dnsSeizedDomains: DnsSeizedDomainItem[] = resp.dnsSeizedDomains.map((d) => ({
+          domain: d.domain,
+          tld: d.tld,
+          nameserver: d.nameserver,
+          agency: d.agency,
+          agencyCountry: d.agencyCountry,
+          firstSeenTs: Number(d.firstSeenTs),
+          lastSeenTs: Number(d.lastSeenTs),
+          rdapStatus: d.rdapStatus,
+          rdapUpdatedTs: Number(d.rdapUpdatedTs),
+        }));
         this.callbacks.onTelemetryUpdate((prev) => ({
           ...prev,
           seizures: items,
+          dnsSeizureAgencies,
+          dnsSeizedDomains,
+          dnsZonesScanned: resp.dnsZonesScanned,
+          dnsLastScanTs: Number(resp.dnsLastScanTs),
         }));
       } catch {
         // Non-fatal: older collectors may not implement GetSeizures yet
