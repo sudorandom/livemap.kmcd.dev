@@ -214,6 +214,7 @@ export interface DnsSeizedDomainItem {
   lastSeenTs: number;
   rdapStatus: string;
   rdapUpdatedTs: number;
+  trafficRank: number;
 }
 
 export interface DnsSeizureAgencyItem {
@@ -1101,6 +1102,7 @@ export class ConnectLiveMapClient {
           lastSeenTs: Number(d.lastSeenTs),
           rdapStatus: d.rdapStatus,
           rdapUpdatedTs: Number(d.rdapUpdatedTs),
+          trafficRank: d.trafficRank,
         }));
         this.callbacks.onTelemetryUpdate((prev) => ({
           ...prev,

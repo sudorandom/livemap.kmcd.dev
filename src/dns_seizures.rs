@@ -10,22 +10,24 @@
 
 use crate::db::Db;
 use chrono::Utc;
-use flate2::read::MultiGzDecoder;
+use flate2::read::{DeflateDecoder, MultiGzDecoder};
 use futures_util::StreamExt;
 use log::{info, warn};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
 use std::time::Duration;
 
 const CZDS_AUTH_URL: &str = "https://account-api.icann.org/api/authenticate";
 const CZDS_LINKS_URL: &str = "https://czds-api.icann.org/czds/downloads/links";
+const TRANCO_TOP1M_ZIP_URL: &str = "https://tranco-list.eu/top-1m.csv.zip";
 const RESCAN_INTERVAL_SECS: i64 = 24 * 3600;
 const STARTUP_MIN_AGE_SECS: i64 = 12 * 3600;
-const MAX_DOMAINS_IN_RESPONSE: usize = 300;
+const MAX_DOMAINS_IN_RESPONSE: usize = 100;
+const MAX_TOP_DOMAINS_PER_AGENCY: usize = 25;
 const MAX_RDAP_LOOKUPS_PER_SCAN: usize = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub struct DnsSeizedDomainRecord {
     pub rdap_status: String,
     #[serde(default)]
     pub rdap_updated_ts: i64,
+    #[serde(default)]
+    pub traffic_rank: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -110,6 +114,7 @@ impl DnsSeizureSnapshot {
                 last_seen_ts: d.last_seen_ts,
                 rdap_status: d.rdap_status.clone(),
                 rdap_updated_ts: d.rdap_updated_ts,
+                traffic_rank: d.traffic_rank,
                 ..Default::default()
             })
             .collect();
@@ -416,7 +421,105 @@ struct AgencyAgg {
     latest_ts: i64,
 }
 
+/// Parses the first entry of a standard ZIP archive containing a `rank,domain` CSV (such as
+/// Tranco's `top-1m.csv.zip`) and returns `domain -> rank` strictly for domains in `wanted`.
+pub fn parse_tranco_top1m_zip(
+    zip_bytes: &[u8],
+    wanted: &HashSet<String>,
+) -> Result<HashMap<String, u32>, String> {
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if zip_bytes.len() < 30 || &zip_bytes[0..4] != b"PK\x03\x04" {
+        return Err("invalid ZIP local file header".to_string());
+    }
+    let method = u16::from_le_bytes([zip_bytes[8], zip_bytes[9]]);
+    let comp_size =
+        u32::from_le_bytes([zip_bytes[18], zip_bytes[19], zip_bytes[20], zip_bytes[21]]) as usize;
+    let fname_len = u16::from_le_bytes([zip_bytes[26], zip_bytes[27]]) as usize;
+    let extra_len = u16::from_le_bytes([zip_bytes[28], zip_bytes[29]]) as usize;
+    let data_start = 30usize.saturating_add(fname_len).saturating_add(extra_len);
+    if data_start >= zip_bytes.len() {
+        return Err("truncated ZIP entry".to_string());
+    }
+    let payload = if comp_size > 0 && data_start.saturating_add(comp_size) <= zip_bytes.len() {
+        &zip_bytes[data_start..data_start + comp_size]
+    } else {
+        &zip_bytes[data_start..]
+    };
+
+    let scan_csv = |reader: &mut dyn BufRead| -> HashMap<String, u32> {
+        let mut out = HashMap::new();
+        let mut line = String::with_capacity(128);
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            let trimmed = line.trim();
+            let Some((rank_str, dom_raw)) = trimmed.split_once(',') else {
+                continue;
+            };
+            let dom = dom_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+            if wanted.contains(&dom)
+                && let Ok(rank) = rank_str.trim().parse::<u32>()
+                && rank > 0
+            {
+                out.entry(dom).or_insert(rank);
+                if out.len() == wanted.len() {
+                    break;
+                }
+            }
+        }
+        out
+    };
+
+    match method {
+        8 => {
+            let mut br = BufReader::with_capacity(64 * 1024, DeflateDecoder::new(payload));
+            Ok(scan_csv(&mut br))
+        }
+        0 => {
+            let mut br = BufReader::with_capacity(64 * 1024, payload);
+            Ok(scan_csv(&mut br))
+        }
+        other => Err(format!("unsupported ZIP compression method {other}")),
+    }
+}
+
+async fn fetch_tranco_ranks(
+    client: &reqwest::Client,
+    wanted: HashSet<String>,
+) -> Result<HashMap<String, u32>, String> {
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let resp = client
+        .get(TRANCO_TOP1M_ZIP_URL)
+        .header("User-Agent", "livemap.kmcd.dev/1.0 (DNS seizure monitor)")
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|e| format!("Tranco fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Tranco HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Tranco body read failed: {e}"))?;
+    tokio::task::spawn_blocking(move || parse_tranco_top1m_zip(&bytes, &wanted))
+        .await
+        .map_err(|e| format!("Tranco parser task failed: {e}"))?
+}
+
 /// Builds the aggregated `DnsSeizureSnapshot` from all discovered domains.
+///
+/// Agency counts and top TLDs reflect all seized domains observed in CZDS, while the public
+/// `domains` list contains only domains cross-referenced in the Tranco Top 1M traffic list
+/// (sorted by `traffic_rank` ascending) so lower-traffic entries remain elided behind counts.
 pub fn build_snapshot_from_domains(
     all_domains: &HashMap<String, (DnsSeizedDomainRecord, SeizureNsMatch)>,
     zones_scanned: u32,
@@ -424,7 +527,7 @@ pub fn build_snapshot_from_domains(
 ) -> DnsSeizureSnapshot {
     let mut by_agency: HashMap<String, AgencyAgg> = HashMap::new();
 
-    let mut domain_list: Vec<DnsSeizedDomainRecord> = Vec::with_capacity(all_domains.len());
+    let mut ranked_domains: Vec<DnsSeizedDomainRecord> = Vec::new();
     for (rec, meta) in all_domains.values() {
         let eff_ts = if rec.rdap_updated_ts > 0 {
             rec.rdap_updated_ts
@@ -448,7 +551,9 @@ pub fn build_snapshot_from_domains(
             entry.nameservers.insert(rec.nameserver.clone());
         }
         entry.latest_ts = entry.latest_ts.max(eff_ts);
-        domain_list.push(rec.clone());
+        if rec.traffic_rank > 0 {
+            ranked_domains.push(rec.clone());
+        }
     }
 
     let mut agencies: Vec<DnsSeizureAgencyRecord> = by_agency
@@ -480,20 +585,25 @@ pub fn build_snapshot_from_domains(
             .then_with(|| a.agency.cmp(&b.agency))
     });
 
-    domain_list.sort_by(|a, b| {
-        let ts_a = if a.rdap_updated_ts > 0 {
-            a.rdap_updated_ts
-        } else {
-            a.first_seen_ts
-        };
-        let ts_b = if b.rdap_updated_ts > 0 {
-            b.rdap_updated_ts
-        } else {
-            b.first_seen_ts
-        };
-        ts_b.cmp(&ts_a).then_with(|| a.domain.cmp(&b.domain))
+    ranked_domains.sort_by(|a, b| {
+        a.traffic_rank
+            .cmp(&b.traffic_rank)
+            .then_with(|| a.domain.cmp(&b.domain))
     });
-    domain_list.truncate(MAX_DOMAINS_IN_RESPONSE);
+    let mut per_agency_kept: HashMap<String, usize> = HashMap::new();
+    let mut domain_list: Vec<DnsSeizedDomainRecord> =
+        Vec::with_capacity(ranked_domains.len().min(MAX_DOMAINS_IN_RESPONSE));
+    for rec in ranked_domains {
+        let count = per_agency_kept.entry(rec.agency.clone()).or_insert(0);
+        if *count >= MAX_TOP_DOMAINS_PER_AGENCY {
+            continue;
+        }
+        *count += 1;
+        domain_list.push(rec);
+        if domain_list.len() >= MAX_DOMAINS_IN_RESPONSE {
+            break;
+        }
+    }
 
     DnsSeizureSnapshot {
         agencies,
@@ -691,15 +801,20 @@ async fn run_single_czds_scan(
         links.len()
     );
 
-    // Seed previous first_seen_ts and RDAP metadata from cached snapshot
-    let prev_meta: HashMap<String, (i64, String, i64)> = {
+    // Seed previous first_seen_ts, RDAP metadata, and cached traffic_rank from snapshot
+    let prev_meta: HashMap<String, (i64, String, i64, u32)> = {
         let snap = cache.read();
         snap.domains
             .iter()
             .map(|d| {
                 (
                     d.domain.clone(),
-                    (d.first_seen_ts, d.rdap_status.clone(), d.rdap_updated_ts),
+                    (
+                        d.first_seen_ts,
+                        d.rdap_status.clone(),
+                        d.rdap_updated_ts,
+                        d.traffic_rank,
+                    ),
                 )
             })
             .collect()
@@ -741,10 +856,10 @@ async fn run_single_czds_scan(
                 zones_scanned = zones_scanned.saturating_add(1);
                 let hit_count = zone_hits.len();
                 for (domain, (ns, meta)) in zone_hits {
-                    let (first_seen_ts, rdap_status, rdap_updated_ts) = prev_meta
+                    let (first_seen_ts, rdap_status, rdap_updated_ts, traffic_rank) = prev_meta
                         .get(&domain)
                         .cloned()
-                        .unwrap_or((now, String::new(), 0));
+                        .unwrap_or((now, String::new(), 0, 0));
                     let rec = DnsSeizedDomainRecord {
                         domain: domain.clone(),
                         tld: tld.clone(),
@@ -755,12 +870,13 @@ async fn run_single_czds_scan(
                         last_seen_ts: now,
                         rdap_status,
                         rdap_updated_ts,
+                        traffic_rank,
                     };
                     all_hits.insert(domain, (rec, meta));
                 }
                 if hit_count > 0 {
                     info!("[CZDS] .{tld}: matched {hit_count} seized domain(s)");
-                    // Publish incremental snapshot so viewers see matches immediately
+                    // Publish incremental aggregate counts (only previously ranked domains surface mid-scan)
                     let snap = build_snapshot_from_domains(&all_hits, zones_scanned, now);
                     *cache.write() = snap;
                 }
@@ -772,15 +888,34 @@ async fn run_single_czds_scan(
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
-    // Light RDAP enrichment on up to 30 undated seized domains for accurate seizure timestamps
+    // Cross-reference all matched domains against Tranco Top 1M so only notable high-traffic
+    // domains are exposed publicly and the long tail is elided behind aggregate counts.
+    let wanted: HashSet<String> = all_hits.keys().cloned().collect();
+    let tranco_matched = match fetch_tranco_ranks(client, wanted).await {
+        Ok(ranks) => {
+            for (domain, (rec, _)) in all_hits.iter_mut() {
+                rec.traffic_rank = ranks.get(domain).copied().unwrap_or(0);
+            }
+            ranks.len()
+        }
+        Err(err) => {
+            warn!("[CZDS] {err}; keeping previously cached Tranco ranks if any");
+            all_hits
+                .values()
+                .filter(|(rec, _)| rec.traffic_rank > 0)
+                .count()
+        }
+    };
+
+    // Light RDAP enrichment only on Tranco-ranked domains (highest-traffic first)
     let mut rdap_checked = 0usize;
-    let undated_domains: Vec<String> = all_hits
+    let mut ranked_undated: Vec<(u32, String)> = all_hits
         .values()
-        .filter(|(rec, _)| rec.rdap_updated_ts == 0)
-        .map(|(rec, _)| rec.domain.clone())
-        .take(MAX_RDAP_LOOKUPS_PER_SCAN)
+        .filter(|(rec, _)| rec.traffic_rank > 0 && rec.rdap_updated_ts == 0)
+        .map(|(rec, _)| (rec.traffic_rank, rec.domain.clone()))
         .collect();
-    for domain in undated_domains {
+    ranked_undated.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, domain) in ranked_undated.into_iter().take(MAX_RDAP_LOOKUPS_PER_SCAN) {
         if let Some((status, updated_ts)) = fetch_domain_rdap_meta(client, &domain).await
             && let Some((rec, _)) = all_hits.get_mut(&domain)
         {
@@ -794,8 +929,9 @@ async fn run_single_czds_scan(
     let final_snap = build_snapshot_from_domains(&all_hits, zones_scanned, Utc::now().timestamp());
     let total_domains: u32 = final_snap.agencies.iter().map(|a| a.domain_count).sum();
     info!(
-        "[CZDS] Scan complete: {zones_scanned} zone(s) scanned, {total_domains} seized domain(s) across {} agency/agencies (RDAP enriched {rdap_checked})",
-        final_snap.agencies.len()
+        "[CZDS] Scan complete: {zones_scanned} zone(s) scanned, {total_domains} seized domain(s) across {} agency/agencies ({tranco_matched} in Tranco Top 1M, {} listed, RDAP enriched {rdap_checked})",
+        final_snap.agencies.len(),
+        final_snap.domains.len()
     );
     db.save_dns_seizures(&final_snap);
     *cache.write() = final_snap;
@@ -826,15 +962,28 @@ pub fn spawn_czds_poller(db: Arc<Db>, cache: Arc<RwLock<DnsSeizureSnapshot>>) {
         tokio::time::sleep(Duration::from_secs(15)).await;
 
         loop {
-            let last_ts = cache.read().last_scan_ts;
+            let (last_ts, needs_tranco_upgrade) = {
+                let snap = cache.read();
+                let has_unranked = snap.domains.iter().any(|d| d.traffic_rank == 0);
+                (snap.last_scan_ts, has_unranked)
+            };
             let now = Utc::now().timestamp();
-            if last_ts == 0 || now.saturating_sub(last_ts) >= STARTUP_MIN_AGE_SECS {
+            if last_ts == 0
+                || needs_tranco_upgrade
+                || now.saturating_sub(last_ts) >= STARTUP_MIN_AGE_SECS
+            {
+                if needs_tranco_upgrade {
+                    info!(
+                        "[CZDS] Cached DNS seizure snapshot predates Tranco filtering; running upgrade scan"
+                    );
+                }
                 run_single_czds_scan(&client, &username, &password, &db, &cache).await;
             } else {
                 info!(
-                    "[CZDS] Loaded cached DNS seizure snapshot ({} zones, {} agencies); next scan in {}h",
+                    "[CZDS] Loaded cached DNS seizure snapshot ({} zones, {} agencies, {} Tranco-ranked domains); next scan in {}h",
                     cache.read().zones_scanned,
                     cache.read().agencies.len(),
+                    cache.read().domains.len(),
                     (RESCAN_INTERVAL_SECS - now.saturating_sub(last_ts)).max(0) / 3600
                 );
             }
@@ -847,7 +996,7 @@ pub fn spawn_czds_poller(db: Arc<Db>, cache: Arc<RwLock<DnsSeizureSnapshot>>) {
 mod tests {
     use super::*;
     use flate2::Compression;
-    use flate2::write::GzEncoder;
+    use flate2::write::{DeflateEncoder, GzEncoder};
     use std::io::Write;
 
     #[test]
@@ -873,8 +1022,30 @@ mod tests {
         assert_eq!(classify_seizure_nameserver("ns1.fbi.gov"), None);
     }
 
+    fn make_single_file_zip(filename: &str, content: &[u8]) -> Vec<u8> {
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(content).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let mut zip = Vec::new();
+        zip.extend_from_slice(b"PK\x03\x04"); // local file header signature
+        zip.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        zip.extend_from_slice(&0u16.to_le_bytes()); // flags
+        zip.extend_from_slice(&8u16.to_le_bytes()); // method = DEFLATE
+        zip.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        zip.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        zip.extend_from_slice(&0u32.to_le_bytes()); // crc32 (unused by reader)
+        zip.extend_from_slice(&(compressed.len() as u32).to_le_bytes()); // compressed size
+        zip.extend_from_slice(&(content.len() as u32).to_le_bytes()); // uncompressed size
+        zip.extend_from_slice(&(filename.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        zip.extend_from_slice(filename.as_bytes());
+        zip.extend_from_slice(&compressed);
+        zip
+    }
+
     #[test]
-    fn streams_and_parses_gzipped_czds_zone_files_with_dedup_and_summary() {
+    fn streams_and_parses_gzipped_czds_zone_files_with_tranco_filtering() {
         let zone_text = "\
 $ORIGIN com.
 com. 172800 IN NS a.gtld-servers.net.
@@ -904,10 +1075,19 @@ ransom-leak.com. 3600 IN NS ns1.fbi.seized.gov.
             Some("FBI")
         );
 
+        let tranco_csv = b"1,google.com\n18329,ransom-leak.com\n393547,evil-market.com\n";
+        let tranco_zip = make_single_file_zip("top-1m.csv", tranco_csv);
+        let wanted: HashSet<String> = hits.keys().cloned().collect();
+        let ranks = parse_tranco_top1m_zip(&tranco_zip, &wanted).unwrap();
+        assert_eq!(ranks.get("ransom-leak.com"), Some(&18_329));
+        assert_eq!(ranks.get("evil-market.com"), Some(&393_547));
+        assert_eq!(ranks.get("fraud-shop.com"), None);
+
         let now = 1_798_400_000;
         let all_hits: HashMap<String, (DnsSeizedDomainRecord, SeizureNsMatch)> = hits
             .into_iter()
             .map(|(dom, (ns, meta))| {
+                let traffic_rank = ranks.get(&dom).copied().unwrap_or(0);
                 (
                     dom.clone(),
                     (
@@ -921,6 +1101,7 @@ ransom-leak.com. 3600 IN NS ns1.fbi.seized.gov.
                             last_seen_ts: now,
                             rdap_status: String::new(),
                             rdap_updated_ts: 0,
+                            traffic_rank,
                         },
                         meta,
                     ),
@@ -929,7 +1110,13 @@ ransom-leak.com. 3600 IN NS ns1.fbi.seized.gov.
             .collect();
         let snap = build_snapshot_from_domains(&all_hits, 1, now);
         assert_eq!(snap.zones_scanned, 1);
+        // All 3 agencies remain in aggregate totals even when fraud-shop.com is elided
         assert_eq!(snap.agencies.len(), 3);
-        assert_eq!(snap.domains.len(), 3);
+        // Only the 2 Tranco-ranked domains are listed publicly, sorted by rank ascending
+        assert_eq!(snap.domains.len(), 2);
+        assert_eq!(snap.domains[0].domain, "ransom-leak.com");
+        assert_eq!(snap.domains[0].traffic_rank, 18_329);
+        assert_eq!(snap.domains[1].domain, "evil-market.com");
+        assert_eq!(snap.domains[1].traffic_rank, 393_547);
     }
 }

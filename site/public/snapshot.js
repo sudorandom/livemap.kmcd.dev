@@ -1130,11 +1130,22 @@ function renderSeizures(data, tab) {
 
               let domDetailTr = null;
               let isOpen = false;
+              const formatTrafficRank = (rank) => {
+                const r = Number(rank || 0);
+                if (!r) return '';
+                if (r < 10_000) return `#${r.toLocaleString('en-US')}`;
+                if (r < 100_000) return `#${(r / 1000).toFixed(1)}K`;
+                return `#${Math.round(r / 1000)}K`;
+              };
               const setDnsOpen = (next) => {
                 isOpen = next;
                 dtr.classList.toggle('is-expanded', isOpen);
                 btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-                lbl.textContent = isOpen ? 'Hide' : 'Domains';
+                lbl.textContent = isOpen
+                  ? 'Hide'
+                  : de.domains.length > 0
+                    ? `Top ${de.domains.length}`
+                    : 'Details';
                 if (isOpen) {
                   if (!domDetailTr) {
                     domDetailTr = el('tr', 'snap-detail-row');
@@ -1144,25 +1155,31 @@ function renderSeizures(data, tab) {
                     const panel = el('div', 'snap-detail-panel');
                     const bar = el('div', 'snap-detail-bar');
                     const totalAgCount = Number(a.domainCount || de.domains.length);
+                    const shownCount = de.domains.length;
+                    const elidedCount = Math.max(0, totalAgCount - shownCount);
                     const barTitle =
-                      de.domains.length < totalAgCount
-                        ? `Showing ${de.domains.length.toLocaleString('en-US')} sample of ${totalAgCount.toLocaleString('en-US')} seized domains`
-                        : `${de.domains.length.toLocaleString('en-US')} seized ${de.domains.length === 1 ? 'domain' : 'domains'}`;
+                      shownCount > 0
+                        ? `${shownCount.toLocaleString('en-US')} top-traffic ${shownCount === 1 ? 'domain' : 'domains'} · Tranco Top 1M`
+                        : 'No seized domains in Tranco Top 1M';
                     bar.append(el('span', 'snap-detail-title mono', barTitle));
                     if (Array.isArray(a.nameservers) && a.nameservers.length > 0) {
                       bar.append(el('span', 'snap-detail-meta mono', a.nameservers[0]));
                     }
                     panel.append(bar);
-                    if (de.domains.length === 0) {
-                      panel.append(
-                        el('p', 'snap-detail-empty', 'No individual domains cached for this agency yet.'),
-                      );
-                    } else {
+                    if (shownCount > 0) {
                       const sc = el('div', 'snap-detail-scroll');
                       const grid = el('div', 'snap-domain-grid');
                       for (const dom of de.domains) {
                         const cell = el('div', 'snap-domain-item');
-                        cell.append(el('span', 'snap-domain-name mono', dom.domain));
+                        const main = el('div', 'snap-domain-main');
+                        const rankLabel = formatTrafficRank(dom.trafficRank);
+                        if (rankLabel) {
+                          const rankEl = el('span', 'snap-domain-rank mono', rankLabel);
+                          rankEl.title = `Tranco Top 1M rank #${Number(dom.trafficRank).toLocaleString('en-US')}`;
+                          main.append(rankEl);
+                        }
+                        main.append(el('span', 'snap-domain-name mono', dom.domain));
+                        cell.append(main);
                         if (Number(dom.rdapUpdatedTs || 0) > 0) {
                           cell.append(
                             el('span', 'snap-domain-date mono', formatSeizureDate(dom.rdapUpdatedTs)),
@@ -1172,6 +1189,17 @@ function renderSeizures(data, tab) {
                       }
                       sc.append(grid);
                       panel.append(sc);
+                    }
+                    if (!q && elidedCount > 0) {
+                      const elidedText =
+                        shownCount > 0
+                          ? `+ ${elidedCount.toLocaleString('en-US')} lower-traffic seized ${elidedCount === 1 ? 'domain' : 'domains'} elided (outside Tranco Top 1M)`
+                          : `${totalAgCount.toLocaleString('en-US')} seized ${totalAgCount === 1 ? 'domain' : 'domains'} elided (none in Tranco Top 1M)`;
+                      panel.append(el('div', 'snap-domain-elided mono', elidedText));
+                    } else if (shownCount === 0) {
+                      panel.append(
+                        el('p', 'snap-detail-empty', 'No matching Tranco Top 1M domains for this agency.'),
+                      );
                     }
                     td.append(panel);
                     domDetailTr.append(td);
@@ -1201,6 +1229,13 @@ function renderSeizures(data, tab) {
             dnsTable.append(dnsTbody);
             dnsTableWrap.append(dnsTable);
             dnsBlock.append(dnsTableWrap);
+            dnsBlock.append(
+              el(
+                'p',
+                'snap-czds-note',
+                'Aggregate counts derived from ICANN CZDS zone files; listed domains cross-referenced with Tranco Top 1M. Not for unsolicited messaging or automated registry queries.',
+              ),
+            );
             wrapEl.append(dnsBlock);
           }
         }

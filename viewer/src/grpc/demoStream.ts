@@ -940,6 +940,7 @@ export class DemoStreamRunner {
             lastSeenTs: Math.floor(nowMs / 1000) - 600,
             rdapStatus: 'serverHold',
             rdapUpdatedTs: Math.floor(nowMs / 1000) - 3 * 86_400,
+            trafficRank: 18_329,
           },
         ],
         dnsZonesScanned: 12,
