@@ -8,6 +8,9 @@ export interface CountryLabelSpec {
   code: string;
   subtitle: string;
   tone: CountryLabelTone;
+  /** Optional second metric shown inside the same pill (e.g. DNS domains alongside BGP blocks) */
+  secondarySubtitle?: string;
+  secondaryTone?: CountryLabelTone;
   /** Optional prefix badge symbol or rank tag shown before the country name */
   prefix?: string;
 }
@@ -171,11 +174,15 @@ export function CountryLabelsOverlay({
   const placed: PlacedItem[] = [];
   for (const m of rawItems) {
     const prefixLen = m.prefix ? m.prefix.length + 1 : 0;
+    const secondaryLen = m.secondarySubtitle ? m.secondarySubtitle.length + 3 : 0;
     // At 16:9, 1rem spans 1% of the map width and 1.78% of its height.
     // Include the separator, gaps, padding and borders in the collision box.
     const wPct = large
-      ? m.title.length * 0.66 + (prefixLen + m.subtitle.length) * 0.62 + 2.5
-      : Math.max(5.0, (prefixLen + m.title.length + m.subtitle.length + 3) * 0.34 + 1.05);
+      ? m.title.length * 0.66 + (prefixLen + m.subtitle.length + secondaryLen) * 0.62 + 2.5
+      : Math.max(
+          5.0,
+          (prefixLen + m.title.length + m.subtitle.length + secondaryLen + 3) * 0.34 + 1.05,
+        );
     const hPct = large ? 3.25 : 2.5;
     const halfW = wPct / 2;
     const halfH = hPct / 2;
@@ -352,6 +359,17 @@ export function CountryLabelsOverlay({
             >
               {m.subtitle}
             </span>
+            {m.secondarySubtitle && (
+              <>
+                <span className="text-[#7892b4] leading-none">·</span>
+                <span
+                  className="font-mono-num font-semibold tracking-[0.04em] leading-none"
+                  style={{ color: TONE_STYLES[m.secondaryTone ?? m.tone].value }}
+                >
+                  {m.secondarySubtitle}
+                </span>
+              </>
+            )}
           </div>
         );
       })}

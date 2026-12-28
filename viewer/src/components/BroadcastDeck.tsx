@@ -98,7 +98,7 @@ const SLIDE_META: Record<
     title: 'Law Enforcement Seizures',
     dot: '#f6c453',
     explainer:
-      'IP blocks and domains seized via court orders and redirected to agency sinkholes. Gold shades former IP hosts; blue pins mark DNS takedowns.',
+      'IP blocks and domains seized under court orders and redirected to agency sinkholes. Gold counts IP blocks; cyan counts DNS domains.',
   },
   latency: {
     title: 'Ping Looking Glass',

@@ -1,6 +1,7 @@
 import { COUNTRY_TO_ID } from './countryIds';
 import type {
   CountryNetworkStatItem,
+  DnsSeizureAgencyItem,
   SeizureItem,
   VolatileCountryItem,
 } from '../grpc/liveMapClient';
@@ -133,6 +134,7 @@ export function buildChoroplethPalette(
   countryNetworkStats: CountryNetworkStatItem[],
   volatileCountries: VolatileCountryItem[],
   seizures: SeizureItem[] = [],
+  dnsAgencies: DnsSeizureAgencyItem[] = [],
 ): Uint8Array | null {
   if (lens === 'live' || lens === 'backbone') return null;
 
@@ -140,9 +142,17 @@ export function buildChoroplethPalette(
 
   if (lens === 'seizures') {
     const totals = seizureCountryTotals(seizures);
-    if (totals.length === 0) return null;
+    const dnsByCountry = new Map<string, number>();
+    for (const a of dnsAgencies) {
+      const cc = (a.agencyCountry || '').trim().toUpperCase();
+      if (!cc || a.domainCount <= 0) continue;
+      dnsByCountry.set(cc, (dnsByCountry.get(cc) ?? 0) + a.domainCount);
+    }
+    if (totals.length === 0 && dnsByCountry.size === 0) return null;
     fillBaseLand(lut, 24, 34, 48, 178);
-    const maxBlocks = Math.max(1, totals[0].blocks);
+    const maxBlocks = Math.max(1, totals[0]?.blocks ?? 1);
+    const maxDomains = Math.max(1, ...dnsByCountry.values());
+    const shadedCodes = new Set<string>();
     let populated = 0;
     for (const { code, blocks } of totals) {
       const id = COUNTRY_TO_ID[code];
@@ -152,6 +162,23 @@ export function buildChoroplethPalette(
           ? 0.8
           : Math.pow(Math.min(1, blocks / maxBlocks), 0.45);
       const [r, g, b, a] = sampleRamp(SEIZURE_STOPS, norm);
+      const o = id * 4;
+      lut[o] = r;
+      lut[o + 1] = g;
+      lut[o + 2] = b;
+      lut[o + 3] = a;
+      shadedCodes.add(code);
+      populated++;
+    }
+    for (const [code, domains] of dnsByCountry.entries()) {
+      if (shadedCodes.has(code)) continue;
+      const id = COUNTRY_TO_ID[code];
+      if (!id) continue;
+      const norm =
+        maxDomains <= 1
+          ? 0.65
+          : Math.pow(Math.min(1, domains / maxDomains), 0.45);
+      const [r, g, b, a] = sampleRamp(IPV6_STOPS, 0.4 + norm * 0.55);
       const o = id * 4;
       lut[o] = r;
       lut[o + 1] = g;

@@ -631,11 +631,22 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     if (activeSlide === 'rpki') return 'rpki';
     if (activeSlide === 'ipv6') return 'ipv6';
     if (activeSlide === 'countries') return 'volatility';
-    if (activeSlide === 'seizures' && telemetry.seizures.length > 0) return 'seizures';
+    if (
+      activeSlide === 'seizures' &&
+      (telemetry.seizures.length > 0 || telemetry.dnsSeizureAgencies.length > 0)
+    ) {
+      return 'seizures';
+    }
     if (activeSlide === 'latency' && telemetry.latencyLinks.length > 0) return 'latency';
     if (activeSlide === 'backbone') return 'backbone';
     return 'live';
-  }, [lensOverride, activeSlide, telemetry.seizures.length, telemetry.latencyLinks.length]);
+  }, [
+    lensOverride,
+    activeSlide,
+    telemetry.seizures.length,
+    telemetry.dnsSeizureAgencies.length,
+    telemetry.latencyLinks.length,
+  ]);
 
   const activeChoroplethLut = useMemo(
     () =>
@@ -644,12 +655,14 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
         telemetry.countryNetworkStats,
         telemetry.volatileCountries,
         telemetry.seizures,
+        telemetry.dnsSeizureAgencies,
       ),
     [
       desiredMapLens,
       telemetry.countryNetworkStats,
       telemetry.volatileCountries,
       telemetry.seizures,
+      telemetry.dnsSeizureAgencies,
     ],
   );
 

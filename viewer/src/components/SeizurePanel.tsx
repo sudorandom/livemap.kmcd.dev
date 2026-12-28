@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import {
-  countryNameFromCode,
   type DnsSeizureAgencyItem,
   type SeizureItem,
 } from '../grpc/liveMapClient';
@@ -22,6 +21,14 @@ interface AffectedNetworkRow {
   sortWeight: number;
 }
 
+interface SeizingAgencyRow {
+  key: string;
+  name: string;
+  code: string;
+  count: number;
+  kind: 'bgp' | 'dns';
+}
+
 function formatSeizureDate(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '';
   const d = new Date(ts * 1000);
@@ -32,16 +39,6 @@ function formatSeizureDate(ts: number): string {
     year: 'numeric',
     timeZone: 'UTC',
   });
-}
-
-interface SeizingAgencyRow {
-  key: string;
-  tag: string;
-  name: string;
-  country: string;
-  count: number;
-  unit: 'blocks' | 'domains';
-  kind: 'bgp' | 'dns';
 }
 
 function shortAgencyLabel(s: SeizureItem): string {
@@ -114,11 +111,9 @@ export function SeizurePanel({ seizures, dnsAgencies = [] }: SeizurePanelProps) 
       } else {
         byKey.set(key, {
           key,
-          tag: `AS${s.agencyAsn}`,
           name: shortAgencyLabel(s),
-          country: s.agencyCountry ? countryNameFromCode(s.agencyCountry) : '',
+          code: (s.agencyCountry || '').trim().toUpperCase(),
           count: s.prefixCount,
-          unit: 'blocks',
           kind: 'bgp',
         });
       }
@@ -128,11 +123,9 @@ export function SeizurePanel({ seizures, dnsAgencies = [] }: SeizurePanelProps) 
       const key = `dns:${d.agency}`;
       byKey.set(key, {
         key,
-        tag: 'DNS',
         name: d.agency,
-        country: d.agencyCountry ? countryNameFromCode(d.agencyCountry) : '',
+        code: (d.agencyCountry || '').trim().toUpperCase(),
         count: d.domainCount,
-        unit: 'domains',
         kind: 'dns',
       });
     }
@@ -149,20 +142,18 @@ export function SeizurePanel({ seizures, dnsAgencies = [] }: SeizurePanelProps) 
     );
   }
 
-  const maxAgencyCount = Math.max(1, ...agencies.map((a) => a.count));
-
   return (
-    <div className="grid grid-cols-[1.55fr_1fr] gap-x-[1.15rem] items-center h-full">
+    <div className="grid grid-cols-[1.45fr_1fr] gap-x-[1.15rem] items-stretch h-full">
       {/* Middle Section: Affected Network + % of Blocks Seized */}
       <table
-        className="w-full table-fixed text-right leading-none"
+        className="w-full table-fixed text-right"
         aria-label="Networks with IP blocks seized by law enforcement"
       >
         <colgroup>
           <col />
-          <col className="w-[10.8rem]" />
+          <col className="w-[10.4rem]" />
         </colgroup>
-        <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.03em]">
+        <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.03em] leading-none">
           <tr className="h-[1.14rem]">
             <th scope="col" className="text-left">Affected Network</th>
             <th scope="col" className="text-[#ffe18c]">Blocks Seized</th>
@@ -185,9 +176,9 @@ export function SeizurePanel({ seizures, dnsAgencies = [] }: SeizurePanelProps) 
 
             return (
               <tr key={row.key} className="h-[2.35rem] border-t hud-divider">
-                <th scope="row" className="text-left pr-[0.8rem]">
-                  <div className="flex items-baseline gap-[0.42rem] text-deck-body text-[#f4f8fd] min-w-0">
-                    <span className="truncate font-bold">
+                <th scope="row" className="text-left pr-[0.8rem] align-middle">
+                  <div className="flex items-baseline gap-[0.42rem] text-deck-body text-[#f4f8fd] leading-[1.2] min-w-0">
+                    <span className="truncate font-bold pb-[0.04rem]">
                       {hasDistinctName ? row.name : asnTag}
                     </span>
                     {hasDistinctName && (
@@ -196,11 +187,11 @@ export function SeizurePanel({ seizures, dnsAgencies = [] }: SeizurePanelProps) 
                       </span>
                     )}
                   </div>
-                  <div className="mt-[0.14rem] font-mono-num text-deck-label font-medium text-[#a5bdd6] truncate">
+                  <div className="font-mono-num text-deck-label font-medium text-[#a5bdd6] leading-[1.15] truncate">
                     {subtitle}
                   </div>
                 </th>
-                <td className="font-mono-num">
+                <td className="font-mono-num align-middle">
                   {row.seizedPct !== null ? (
                     <div className="flex items-center justify-end gap-[0.55rem]">
                       <div
@@ -231,66 +222,68 @@ export function SeizurePanel({ seizures, dnsAgencies = [] }: SeizurePanelProps) 
         </tbody>
       </table>
 
-      {/* Right Column: Seizing Agencies (BGP Blocks + CZDS DNS Domains) */}
-      <div className="border-l hud-divider pl-[1.05rem] h-full min-h-0 flex flex-col justify-between min-w-0 py-[0.12rem]">
-        <div className="flex items-baseline justify-between font-mono-num text-deck-label uppercase tracking-[0.04em] text-[#a5bdd6] shrink-0">
-          <span>Seizing Agencies</span>
-          <span className="text-[#ffe18c] font-semibold">Seized</span>
-        </div>
-        <div className="flex-1 flex flex-col justify-center gap-[0.36rem] min-h-0 mt-[0.2rem]">
-          {agencies.map((agency) => {
-            const pct = Math.max(12, Math.min(100, (agency.count / maxAgencyCount) * 100));
-            const isDns = agency.kind === 'dns';
-            const barBg = isDns
-              ? 'linear-gradient(90deg, rgba(56,189,248,0.24) 0%, rgba(56,189,248,0.04) 100%)'
-              : 'linear-gradient(90deg, rgba(246,196,83,0.24) 0%, rgba(246,196,83,0.04) 100%)';
-            const valueColor = isDns ? 'text-[#7dd3fc]' : 'text-[#ffe18c]';
-            const unitLabel =
-              agency.count === 1
-                ? isDns
-                  ? 'domain'
-                  : 'block'
-                : isDns
-                  ? 'domains'
-                  : 'blocks';
-            return (
-              <div
-                key={agency.key}
-                className="relative flex items-center justify-between gap-[0.55rem] px-[0.38rem] py-[0.28rem] rounded-[0.2rem] overflow-hidden"
-              >
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-y-0 left-0 pointer-events-none"
-                  style={{
-                    width: `${pct}%`,
-                    background: barBg,
-                  }}
-                />
-                <div className="relative z-10 min-w-0">
-                  <div className="flex items-baseline gap-[0.38rem] min-w-0">
-                    <span className="font-bold text-deck-detail text-[#f4f8fd] truncate">
-                      {agency.name}
-                    </span>
-                    <span
-                      className={`font-mono-num text-deck-label shrink-0 ${isDns ? 'text-[#7dd3fc]' : 'text-[#9eb6cf]'}`}
-                    >
-                      {agency.tag}
-                    </span>
-                  </div>
-                  {agency.country && (
-                    <div className="text-[0.76rem] text-[#a5bdd6] leading-tight truncate">
-                      {agency.country}
+      {/* Right Column: Clean Single-Line Seizing Agencies Table (BGP Blocks + DNS Domains) */}
+      <div className="border-l hud-divider pl-[1.05rem] min-w-0">
+        <table
+          className="w-full table-fixed text-right"
+          aria-label="Law enforcement agencies with active BGP or DNS seizures"
+        >
+          <colgroup>
+            <col />
+            <col className="w-[8.6rem]" />
+          </colgroup>
+          <thead className="font-mono-num text-deck-label text-[#a5bdd6] uppercase tracking-[0.03em] leading-none">
+            <tr className="h-[1.14rem]">
+              <th scope="col" className="text-left">Seizing Agencies</th>
+              <th scope="col" className="text-[#c2d6ea]">Seized</th>
+            </tr>
+          </thead>
+          <tbody>
+            {agencies.map((agency) => {
+              const isDns = agency.kind === 'dns';
+              const dotColor = isDns ? '#38bdf8' : '#f6c453';
+              const valueColor = isDns ? 'text-[#7dd3fc]' : 'text-[#ffe18c]';
+              const unitLabel =
+                agency.count === 1
+                  ? isDns
+                    ? 'domain'
+                    : 'block'
+                  : isDns
+                    ? 'domains'
+                    : 'blocks';
+
+              return (
+                <tr key={agency.key} className="h-[1.76rem] border-t hud-divider">
+                  <th scope="row" className="text-left pr-[0.55rem] align-middle">
+                    <div className="flex items-center gap-[0.42rem] min-w-0 leading-[1.2]">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block w-[0.42rem] h-[0.42rem] rounded-full shrink-0"
+                        style={{ backgroundColor: dotColor }}
+                      />
+                      <span className="font-bold text-deck-detail text-[#f4f8fd] truncate pb-[0.02rem]">
+                        {agency.name}
+                      </span>
+                      {agency.code && (
+                        <span className="font-mono-num text-deck-label text-[#8ea9c6] shrink-0">
+                          {agency.code}
+                        </span>
+                      )}
                     </div>
-                  )}
-                </div>
-                <span className={`relative z-10 font-mono-num text-deck-emphasis font-bold shrink-0 ${valueColor}`}>
-                  {agency.count.toLocaleString('en-US')}{' '}
-                  <span className="text-deck-label font-semibold text-[#c2d6ea]">{unitLabel}</span>
-                </span>
-              </div>
-            );
-          })}
-        </div>
+                  </th>
+                  <td className="font-mono-num align-middle whitespace-nowrap leading-[1.2]">
+                    <span className={`text-deck-body font-bold ${valueColor}`}>
+                      {agency.count.toLocaleString('en-US')}
+                    </span>{' '}
+                    <span className="text-deck-label font-semibold text-[#a5bdd6]">
+                      {unitLabel}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </div>
   );
