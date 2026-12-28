@@ -2717,6 +2717,73 @@ html:has(.lightbox[open]) {
   border-bottom: 0;
 }
 
+.snap-nowrap {
+  white-space: nowrap;
+}
+
+.snap-agency-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.15rem;
+  white-space: nowrap;
+}
+
+.snap-accent-cyan {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.snap-pill.is-cyan {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.36);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.snap-domain-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: rgba(148, 179, 214, 0.08);
+}
+
+.snap-domain-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.44rem 0.72rem;
+  background: var(--bg-recessed);
+  min-width: 0;
+}
+
+.snap-domain-name {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snap-domain-date {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 860px) {
+  .snap-domain-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .snap-domain-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .snap-cell-primary {
   color: var(--text-primary);
   font-weight: 600;

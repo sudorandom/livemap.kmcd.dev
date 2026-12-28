@@ -876,7 +876,7 @@ function renderSeizures(data, tab) {
         const netBlock = el('div', 'snap-subblock');
         const subhead = el('div', 'snap-subhead');
         subhead.append(
-          el('h4', 'snap-subhead-title', 'Affected Networks'),
+          el('h4', 'snap-subhead-title', 'BGP IP Seizures · Affected Networks'),
           el('span', 'snap-pill is-amber mono', String(entries.length)),
         );
         netBlock.append(subhead);
@@ -890,7 +890,7 @@ function renderSeizures(data, tab) {
           ['Blocks Seized', 'is-num'],
           ['IPv4 IPs', 'is-num'],
           ['Seized', 'is-num'],
-          ['Seizing Agency', ''],
+          ['Agency', ''],
           ['', 'is-action'],
         ]) {
           hr.append(el('th', cls, label));
@@ -912,12 +912,8 @@ function renderSeizures(data, tab) {
           line1.append(el('span', '', hasName ? n.name : asnTag));
           if (hasName && asnTag) line1.append(el('span', 'snap-sub-inline mono', asnTag));
           tdNet.append(line1);
-
-          const subParts = [];
-          if (n.isUnattributed) subParts.push('Former ASN unknown');
-          if (n.rdapTag) subParts.push(n.rdapTag);
-          if (subParts.length > 0) {
-            tdNet.append(el('div', 'snap-sub-line mono', subParts.join(' · ')));
+          if (n.isUnattributed) {
+            tdNet.append(el('div', 'snap-sub-line mono', 'Former ASN unknown'));
           }
 
           const pctStr =
@@ -931,25 +927,21 @@ function renderSeizures(data, tab) {
                 ? `${fmtShort(n.seizedBlocks)} (${pctStr})`
                 : fmtShort(n.seizedBlocks);
 
-          const tdAgency = el('td');
-          const agencyLine = el('div', 'snap-cell-primary');
-          agencyLine.append(el('span', '', n.agencyShort));
-          agencyLine.append(el('span', 'snap-sub-inline mono', `AS${n.agencyAsn}`));
-          tdAgency.append(agencyLine);
-          const agencyMeta = el('div', 'snap-sub-line');
-          const metaParts = [];
-          if (n.agencyCountry) metaParts.push(countryName(n.agencyCountry));
-          if (metaParts.length) agencyMeta.append(el('span', '', metaParts.join(' · ')));
+          const tdAgency = el('td', 'snap-nowrap');
+          const agencyLine = el('div', 'snap-agency-inline');
+          agencyLine.append(el('span', 'snap-cell-primary', n.agencyShort));
+          if (n.agencyCountry) {
+            agencyLine.append(el('span', 'snap-sub-inline mono', n.agencyCountry));
+          }
           if (n.rdapUrl) {
-            if (metaParts.length) agencyMeta.append(el('span', '', ' · '));
-            const link = el('a', 'snap-ext-link', 'RDAP ↗');
+            const link = el('a', 'snap-ext-link snap-sub-inline', 'RDAP ↗');
             link.href = n.rdapUrl;
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             link.addEventListener('click', (e) => e.stopPropagation());
-            agencyMeta.append(link);
+            agencyLine.append(link);
           }
-          if (agencyMeta.childNodes.length) tdAgency.append(agencyMeta);
+          tdAgency.append(agencyLine);
 
           const tdAction = el('td', 'is-action');
           const toggleBtn = el('button', 'snap-expand-btn');
@@ -1020,9 +1012,9 @@ function renderSeizures(data, tab) {
         tableWrap.append(table);
         netBlock.append(tableWrap);
 
-        const wrapFrag = document.createDocumentFragment();
+        const wrapEl = el('div', 'snap-combined-stack');
         if (entries.length > 0) {
-          wrapFrag.append(netBlock);
+          wrapEl.append(netBlock);
         }
 
         let matchedDnsCount = 0;
@@ -1053,7 +1045,7 @@ function renderSeizures(data, tab) {
               .join(' ')
               .toLowerCase();
             const matchedDoms = agencyDomains.filter((d) =>
-              [d.domain, d.tld, d.nameserver, d.agency, d.rdapStatus]
+              [d.domain, d.tld, d.nameserver, d.agency]
                 .filter(Boolean)
                 .join(' ')
                 .toLowerCase()
@@ -1077,8 +1069,8 @@ function renderSeizures(data, tab) {
                 ? ` · ${Number(dnsObj.zonesScanned)} zones`
                 : '';
             dnsHead.append(
-              el('h4', 'snap-subhead-title', `DNS Domain Seizures (ICANN CZDS${zonesNote})`),
-              el('span', 'snap-pill mono', fmtShort(totalDnsDomains)),
+              el('h4', 'snap-subhead-title', `DNS Domain Seizures · ICANN CZDS${zonesNote}`),
+              el('span', 'snap-pill is-cyan mono', fmtShort(totalDnsDomains)),
             );
             dnsBlock.append(dnsHead);
 
@@ -1088,9 +1080,8 @@ function renderSeizures(data, tab) {
             const dnsHr = el('tr');
             for (const [label, cls] of [
               ['Seizing Agency', ''],
-              ['Seized Domains', 'is-num'],
+              ['Domains', 'is-num'],
               ['Top TLDs', ''],
-              ['Latest Update', 'is-num'],
               ['', 'is-action'],
             ]) {
               dnsHr.append(el('th', cls, label));
@@ -1110,7 +1101,7 @@ function renderSeizures(data, tab) {
               const agLine = el('div', 'snap-cell-primary');
               agLine.append(el('span', '', a.agency));
               if (a.agencyCountry) {
-                agLine.append(el('span', 'snap-sub-inline', countryName(a.agencyCountry)));
+                agLine.append(el('span', 'snap-sub-inline mono', a.agencyCountry));
               }
               tdAg.append(agLine);
               if (Array.isArray(a.nameservers) && a.nameservers.length > 0) {
@@ -1119,7 +1110,7 @@ function renderSeizures(data, tab) {
 
               const tldStr =
                 Array.isArray(a.tlds) && a.tlds.length
-                  ? a.tlds.slice(0, 6).map((t) => `.${t}`).join(' ')
+                  ? a.tlds.slice(0, 5).map((t) => `.${t}`).join('  ')
                   : '--';
 
               const tdAct = el('td', 'is-action');
@@ -1132,9 +1123,8 @@ function renderSeizures(data, tab) {
 
               dtr.append(
                 tdAg,
-                el('td', 'is-num mono', fmtShort(Number(a.domainCount || 0))),
-                el('td', 'mono snap-muted', tldStr),
-                el('td', 'is-num mono snap-muted', formatSeizureDate(a.latestSeizedTs)),
+                el('td', 'is-num mono snap-accent-cyan', fmtShort(Number(a.domainCount || 0))),
+                el('td', 'mono snap-muted snap-nowrap', tldStr),
                 tdAct,
               );
 
@@ -1150,16 +1140,18 @@ function renderSeizures(data, tab) {
                     domDetailTr = el('tr', 'snap-detail-row');
                     domDetailTr.id = dId;
                     const td = el('td', 'snap-detail-cell');
-                    td.colSpan = 5;
+                    td.colSpan = 4;
                     const panel = el('div', 'snap-detail-panel');
                     const bar = el('div', 'snap-detail-bar');
-                    bar.append(
-                      el(
-                        'span',
-                        'snap-detail-title mono',
-                        `Showing ${de.domains.length.toLocaleString('en-US')} of ${Number(a.domainCount || 0).toLocaleString('en-US')} seized domains`,
-                      ),
-                    );
+                    const totalAgCount = Number(a.domainCount || de.domains.length);
+                    const barTitle =
+                      de.domains.length < totalAgCount
+                        ? `Showing ${de.domains.length.toLocaleString('en-US')} sample of ${totalAgCount.toLocaleString('en-US')} seized domains`
+                        : `${de.domains.length.toLocaleString('en-US')} seized ${de.domains.length === 1 ? 'domain' : 'domains'}`;
+                    bar.append(el('span', 'snap-detail-title mono', barTitle));
+                    if (Array.isArray(a.nameservers) && a.nameservers.length > 0) {
+                      bar.append(el('span', 'snap-detail-meta mono', a.nameservers[0]));
+                    }
                     panel.append(bar);
                     if (de.domains.length === 0) {
                       panel.append(
@@ -1167,36 +1159,18 @@ function renderSeizures(data, tab) {
                       );
                     } else {
                       const sc = el('div', 'snap-detail-scroll');
-                      const it = el('table', 'snap-table snap-detail-table');
-                      const ih = el('thead');
-                      const ihr = el('tr');
-                      for (const [lb, cl] of [
-                        ['Domain', ''],
-                        ['Seizure Nameserver', ''],
-                        ['Status', ''],
-                        ['Seized / Updated', 'is-num'],
-                      ]) {
-                        ihr.append(el('th', cl, lb));
-                      }
-                      ih.append(ihr);
-                      it.append(ih);
-                      const ib = el('tbody');
+                      const grid = el('div', 'snap-domain-grid');
                       for (const dom of de.domains) {
-                        const r = el('tr');
-                        r.append(
-                          el('td', 'snap-cell-primary mono', dom.domain),
-                          el('td', 'mono snap-muted', dom.nameserver || '--'),
-                          el('td', 'snap-muted', dom.rdapStatus || '--'),
-                          el(
-                            'td',
-                            'is-num mono snap-muted',
-                            formatSeizureDate(dom.rdapUpdatedTs || dom.firstSeenTs),
-                          ),
-                        );
-                        ib.append(r);
+                        const cell = el('div', 'snap-domain-item');
+                        cell.append(el('span', 'snap-domain-name mono', dom.domain));
+                        if (Number(dom.rdapUpdatedTs || 0) > 0) {
+                          cell.append(
+                            el('span', 'snap-domain-date mono', formatSeizureDate(dom.rdapUpdatedTs)),
+                          );
+                        }
+                        grid.append(cell);
                       }
-                      it.append(ib);
-                      sc.append(it);
+                      sc.append(grid);
                       panel.append(sc);
                     }
                     td.append(panel);
@@ -1227,13 +1201,13 @@ function renderSeizures(data, tab) {
             dnsTable.append(dnsTbody);
             dnsTableWrap.append(dnsTable);
             dnsBlock.append(dnsTableWrap);
-            wrapFrag.append(dnsBlock);
+            wrapEl.append(dnsBlock);
           }
         }
 
         const bgpMatched = totalDetailedPrefixes > 0 ? matchedBlocks : entries.length;
         return {
-          node: wrapFrag,
+          node: wrapEl,
           matchedCount: bgpMatched + matchedDnsCount,
         };
       },

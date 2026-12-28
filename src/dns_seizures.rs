@@ -411,7 +411,7 @@ fn extract_tld_from_czds_url(url: &str) -> String {
 struct AgencyAgg {
     meta: SeizureNsMatch,
     count: u32,
-    tlds: BTreeSet<String>,
+    tld_counts: HashMap<String, u32>,
     nameservers: BTreeSet<String>,
     latest_ts: i64,
 }
@@ -436,13 +436,13 @@ pub fn build_snapshot_from_domains(
             .or_insert_with(|| AgencyAgg {
                 meta: *meta,
                 count: 0,
-                tlds: BTreeSet::new(),
+                tld_counts: HashMap::new(),
                 nameservers: BTreeSet::new(),
                 latest_ts: 0,
             });
         entry.count = entry.count.saturating_add(1);
         if !rec.tld.is_empty() {
-            entry.tlds.insert(rec.tld.clone());
+            *entry.tld_counts.entry(rec.tld.clone()).or_insert(0) += 1;
         }
         if !rec.nameserver.is_empty() && entry.nameservers.len() < 8 {
             entry.nameservers.insert(rec.nameserver.clone());
@@ -453,16 +453,25 @@ pub fn build_snapshot_from_domains(
 
     let mut agencies: Vec<DnsSeizureAgencyRecord> = by_agency
         .into_values()
-        .map(|agg| DnsSeizureAgencyRecord {
-            agency: agg.meta.agency.to_string(),
-            agency_country: agg.meta.country.to_string(),
-            domain_count: agg.count,
-            tlds: agg.tlds.into_iter().take(12).collect(),
-            nameservers: agg.nameservers.into_iter().collect(),
-            latest_seized_ts: agg.latest_ts,
-            lat: agg.meta.lat,
-            lon: agg.meta.lon,
-            city: agg.meta.city.to_string(),
+        .map(|agg| {
+            let mut ranked_tlds: Vec<(String, u32)> = agg.tld_counts.into_iter().collect();
+            ranked_tlds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let tlds = ranked_tlds
+                .into_iter()
+                .take(12)
+                .map(|(tld, _)| tld)
+                .collect();
+            DnsSeizureAgencyRecord {
+                agency: agg.meta.agency.to_string(),
+                agency_country: agg.meta.country.to_string(),
+                domain_count: agg.count,
+                tlds,
+                nameservers: agg.nameservers.into_iter().collect(),
+                latest_seized_ts: agg.latest_ts,
+                lat: agg.meta.lat,
+                lon: agg.meta.lon,
+                city: agg.meta.city.to_string(),
+            }
         })
         .collect();
     agencies.sort_by(|a, b| {
