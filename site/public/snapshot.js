@@ -1492,7 +1492,6 @@ function renderSeizures(data, page) {
             ['Seizing Agency', ''],
             ['Seized Domains', ''],
             ['Top TLDs', ''],
-            ['Notable', 'is-num'],
             ['', 'is-action'],
           ]) {
             dnsHr.append(el('th', cls, label));
@@ -1508,7 +1507,6 @@ function renderSeizures(data, page) {
             const dId = `dns-seizures-${a.agency.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
             const openInit = de.autoExpand || expandedKeys.has(dKey);
             const agCount = Number(a.domainCount || 0);
-            const rankedForAgency = de.domains.filter((d) => Number(d.trafficRank || 0) > 0);
 
             const tdAg = el('td');
             const agLine = el('div', 'snap-cell-primary');
@@ -1548,13 +1546,6 @@ function renderSeizures(data, page) {
               tdTlds.append(el('span', 'mono snap-muted', '--'));
             }
 
-            const tdTop1m = el(
-              'td',
-              'is-num mono',
-              rankedForAgency.length > 0 ? String(rankedForAgency.length) : '--',
-            );
-            if (rankedForAgency.length === 0) tdTop1m.classList.add('snap-muted');
-
             const tdAct = el('td', 'is-action');
             const btn = el('button', 'snap-expand-btn');
             btn.type = 'button';
@@ -1563,7 +1554,7 @@ function renderSeizures(data, page) {
             btn.append(lbl, buildChevronIcon());
             tdAct.append(btn);
 
-            dtr.append(tdAg, tdCount, tdTlds, tdTop1m, tdAct);
+            dtr.append(tdAg, tdCount, tdTlds, tdAct);
 
             let domDetailTr = null;
             let isOpen = false;
@@ -1581,24 +1572,37 @@ function renderSeizures(data, page) {
                   domDetailTr = el('tr', 'snap-detail-row');
                   domDetailTr.id = dId;
                   const td = el('td', 'snap-detail-cell');
-                  td.colSpan = 5;
+                  td.colSpan = 4;
                   const panel = el('div', 'snap-detail-panel');
                   const bar = el('div', 'snap-detail-bar');
                   const shownCount = de.domains.length;
                   const hiddenCount = Math.max(0, agCount - shownCount);
                   const barTitle =
-                    shownCount > 0
-                      ? `${shownCount.toLocaleString('en-US')} notable seized ${shownCount === 1 ? 'domain' : 'domains'}`
-                      : 'No notable domains listed for this agency';
+                    shownCount === 0
+                      ? 'No domains listed for this agency'
+                      : hiddenCount === 0
+                        ? `Showing all ${shownCount.toLocaleString('en-US')} seized ${shownCount === 1 ? 'domain' : 'domains'}`
+                        : `Showing ${shownCount.toLocaleString('en-US')} of ${agCount.toLocaleString('en-US')} seized domains`;
                   bar.append(el('span', 'snap-detail-title mono', barTitle));
                   if (Array.isArray(a.nameservers) && a.nameservers.length > 0) {
                     bar.append(el('span', 'snap-detail-meta mono', a.nameservers[0]));
                   }
                   panel.append(bar);
                   if (shownCount > 0) {
+                    const orderedDoms = [...de.domains].sort((x, y) => {
+                      const xr = Number(x.trafficRank || 0);
+                      const yr = Number(y.trafficRank || 0);
+                      if (xr > 0 && yr > 0) return xr - yr;
+                      if (xr > 0) return -1;
+                      if (yr > 0) return 1;
+                      const xd = Number(x.rdapUpdatedTs || 0);
+                      const yd = Number(y.rdapUpdatedTs || 0);
+                      if (xd !== yd) return yd - xd;
+                      return String(x.domain || '').localeCompare(String(y.domain || ''));
+                    });
                     const sc = el('div', 'snap-detail-scroll');
                     const grid = el('div', 'snap-domain-grid');
-                    for (const dom of de.domains) {
+                    for (const dom of orderedDoms) {
                       const cell = el('div', 'snap-domain-item');
                       const main = el('div', 'snap-domain-main');
                       const rankLabel = formatTrafficRank(dom.trafficRank);
@@ -1622,8 +1626,8 @@ function renderSeizures(data, page) {
                   if (!q && hiddenCount > 0) {
                     const summaryText =
                       shownCount > 0
-                        ? `+ ${hiddenCount.toLocaleString('en-US')} other seized ${hiddenCount === 1 ? 'domain' : 'domains'} not shown`
-                        : `${agCount.toLocaleString('en-US')} seized ${agCount === 1 ? 'domain' : 'domains'} (none in top traffic list)`;
+                        ? `+ ${hiddenCount.toLocaleString('en-US')} additional seized ${hiddenCount === 1 ? 'domain' : 'domains'} not shown`
+                        : `${agCount.toLocaleString('en-US')} seized ${agCount === 1 ? 'domain' : 'domains'}`;
                     panel.append(el('div', 'snap-domain-elided mono', summaryText));
                   } else if (shownCount === 0) {
                     panel.append(

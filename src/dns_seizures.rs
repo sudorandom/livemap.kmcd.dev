@@ -26,8 +26,9 @@ const CZDS_LINKS_URL: &str = "https://czds-api.icann.org/czds/downloads/links";
 const TRANCO_TOP1M_ZIP_URL: &str = "https://tranco-list.eu/top-1m.csv.zip";
 const RESCAN_INTERVAL_SECS: i64 = 24 * 3600;
 const STARTUP_MIN_AGE_SECS: i64 = 12 * 3600;
-const MAX_DOMAINS_IN_RESPONSE: usize = 100;
+const MAX_DOMAINS_IN_RESPONSE: usize = 120;
 const MAX_TOP_DOMAINS_PER_AGENCY: usize = 25;
+const MIN_DOMAINS_PER_AGENCY: usize = 10;
 const MAX_RECENT_DOMAINS: usize = 20;
 const MAX_RDAP_LOOKUPS_PER_SCAN: usize = 250;
 const RDAP_RECHECK_SECS: i64 = 7 * 24 * 3600;
@@ -543,13 +544,24 @@ async fn fetch_tranco_ranks(
         .map_err(|e| format!("Tranco parser task failed: {e}"))?
 }
 
+fn stable_sample_hash(day_seed: i64, domain: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325 ^ (day_seed as u64);
+    for b in domain.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 /// Builds the aggregated `DnsSeizureSnapshot` from all discovered domains.
 ///
 /// Agency counts and top TLDs reflect all seized domains observed in CZDS, while the public
 /// `domains` list includes:
 /// 1. Domains cross-referenced in the Tranco Top 1M traffic list (sorted by `traffic_rank` ASC),
 /// 2. Up to `MAX_RECENT_DOMAINS` most recently seized domains with verified RDAP timestamps
-///    (sorted by `rdap_updated_ts` DESC), deduplicated against the Top 1M list.
+///    (sorted by `rdap_updated_ts` DESC),
+/// 3. A daily deterministic random sample per agency so every agency has at least
+///    `MIN_DOMAINS_PER_AGENCY` entries (or all of its domains when fewer than 10 exist).
 pub fn build_snapshot_from_domains(
     all_domains: &HashMap<String, (DnsSeizedDomainRecord, SeizureNsMatch)>,
     zones_scanned: u32,
@@ -559,6 +571,7 @@ pub fn build_snapshot_from_domains(
 
     let mut ranked_domains: Vec<DnsSeizedDomainRecord> = Vec::new();
     let mut dated_domains: Vec<DnsSeizedDomainRecord> = Vec::new();
+    let mut all_by_agency: HashMap<String, Vec<DnsSeizedDomainRecord>> = HashMap::new();
     for (rec, meta) in all_domains.values() {
         let eff_ts = if rec.rdap_updated_ts > 0 {
             rec.rdap_updated_ts
@@ -588,6 +601,10 @@ pub fn build_snapshot_from_domains(
         if rec.rdap_updated_ts > 0 {
             dated_domains.push(rec.clone());
         }
+        all_by_agency
+            .entry(rec.agency.clone())
+            .or_default()
+            .push(rec.clone());
     }
 
     let mut agencies: Vec<DnsSeizureAgencyRecord> = by_agency
@@ -624,11 +641,12 @@ pub fn build_snapshot_from_domains(
             .cmp(&b.traffic_rank)
             .then_with(|| a.domain.cmp(&b.domain))
     });
-    let top_cap = MAX_DOMAINS_IN_RESPONSE.saturating_sub(MAX_RECENT_DOMAINS);
     let mut per_agency_kept: HashMap<String, usize> = HashMap::new();
     let mut seen_domains: HashSet<String> = HashSet::new();
-    let mut domain_list: Vec<DnsSeizedDomainRecord> =
-        Vec::with_capacity(MAX_DOMAINS_IN_RESPONSE.min(ranked_domains.len() + MAX_RECENT_DOMAINS));
+    let mut domain_list: Vec<DnsSeizedDomainRecord> = Vec::with_capacity(MAX_DOMAINS_IN_RESPONSE);
+
+    // 1. Top-traffic (Tranco Top 1M) domains first
+    let top_cap = MAX_DOMAINS_IN_RESPONSE.saturating_sub(MAX_RECENT_DOMAINS);
     for rec in ranked_domains {
         let count = per_agency_kept.entry(rec.agency.clone()).or_insert(0);
         if *count >= MAX_TOP_DOMAINS_PER_AGENCY {
@@ -642,6 +660,7 @@ pub fn build_snapshot_from_domains(
         }
     }
 
+    // 2. Globally most recently seized RDAP-dated domains (ranked or unranked)
     dated_domains.sort_by(|a, b| {
         b.rdap_updated_ts
             .cmp(&a.rdap_updated_ts)
@@ -653,10 +672,46 @@ pub fn build_snapshot_from_domains(
             continue;
         }
         seen_domains.insert(rec.domain.clone());
+        *per_agency_kept.entry(rec.agency.clone()).or_insert(0) += 1;
         domain_list.push(rec);
         recent_added += 1;
         if recent_added >= MAX_RECENT_DOMAINS || domain_list.len() >= MAX_DOMAINS_IN_RESPONSE {
             break;
+        }
+    }
+
+    // 3. Per-agency sample backfill: guarantee at least MIN_DOMAINS_PER_AGENCY (or all if fewer)
+    //    for every agency, preferring RDAP-dated domains then a deterministic daily random sample.
+    let day_seed = scan_ts / 86_400;
+    for ag in &agencies {
+        if domain_list.len() >= MAX_DOMAINS_IN_RESPONSE {
+            break;
+        }
+        let current = per_agency_kept.get(&ag.agency).copied().unwrap_or(0);
+        if current >= MIN_DOMAINS_PER_AGENCY {
+            continue;
+        }
+        let Some(mut pool) = all_by_agency.remove(&ag.agency) else {
+            continue;
+        };
+        pool.retain(|rec| !seen_domains.contains(&rec.domain));
+        pool.sort_by(|a, b| {
+            b.rdap_updated_ts
+                .cmp(&a.rdap_updated_ts)
+                .then_with(|| {
+                    stable_sample_hash(day_seed, &a.domain)
+                        .cmp(&stable_sample_hash(day_seed, &b.domain))
+                })
+                .then_with(|| a.domain.cmp(&b.domain))
+        });
+        let needed = MIN_DOMAINS_PER_AGENCY - current;
+        for rec in pool.into_iter().take(needed) {
+            if domain_list.len() >= MAX_DOMAINS_IN_RESPONSE {
+                break;
+            }
+            seen_domains.insert(rec.domain.clone());
+            *per_agency_kept.entry(rec.agency.clone()).or_insert(0) += 1;
+            domain_list.push(rec);
         }
     }
 
@@ -1185,21 +1240,13 @@ pub fn spawn_czds_poller(db: Arc<Db>, cache: Arc<RwLock<DnsSeizureSnapshot>>) {
         loop {
             let (last_ts, needs_upgrade) = {
                 let snap = cache.read();
-                let total_agency_domains: u32 = snap.agencies.iter().map(|a| a.domain_count).sum();
-                let has_unranked_undated = snap
-                    .domains
-                    .iter()
-                    .any(|d| d.traffic_rank == 0 && d.rdap_updated_ts == 0);
-                let has_unranked_recent = snap
-                    .domains
-                    .iter()
-                    .any(|d| d.traffic_rank == 0 && d.rdap_updated_ts > 0);
-                let missing_recent_backfill = total_agency_domains > snap.domains.len() as u32
-                    && (!has_unranked_recent || snap.domain_meta.is_empty());
-                (
-                    snap.last_scan_ts,
-                    has_unranked_undated || missing_recent_backfill,
-                )
+                let any_agency_under_min = snap.agencies.iter().any(|a| {
+                    let target = (a.domain_count as usize).min(MIN_DOMAINS_PER_AGENCY);
+                    let have = snap.domains.iter().filter(|d| d.agency == a.agency).count();
+                    have < target
+                });
+                let missing_index = !snap.agencies.is_empty() && snap.domain_meta.is_empty();
+                (snap.last_scan_ts, missing_index || any_agency_under_min)
             };
             let now = Utc::now().timestamp();
             if last_ts == 0 || needs_upgrade || now.saturating_sub(last_ts) >= STARTUP_MIN_AGE_SECS
@@ -1364,5 +1411,69 @@ ransom-leak.com. 3600 IN NS ns1.fbi.seized.gov.
         assert_eq!(snap.domains[1].traffic_rank, 393_547);
         assert_eq!(snap.domains[2].domain, "fraud-shop.com");
         assert_eq!(snap.domains[2].rdap_updated_ts, now - 86_400);
+    }
+
+    #[test]
+    fn backfills_every_agency_with_at_least_min_domains_via_deterministic_sample() {
+        let now = 1_798_400_000;
+        let fbi_meta = classify_seizure_nameserver("ns1.fbi.seized.gov").unwrap();
+        let usss_meta = classify_seizure_nameserver("ns1.usssdomainseizure.com").unwrap();
+        let mut all_hits: HashMap<String, (DnsSeizedDomainRecord, SeizureNsMatch)> = HashMap::new();
+        for i in 0..15 {
+            let dom = format!("unranked-fbi-{i}.xyz");
+            all_hits.insert(
+                dom.clone(),
+                (
+                    DnsSeizedDomainRecord {
+                        domain: dom,
+                        tld: "xyz".to_string(),
+                        nameserver: "ns1.fbi.seized.gov".to_string(),
+                        agency: fbi_meta.agency.to_string(),
+                        agency_country: fbi_meta.country.to_string(),
+                        first_seen_ts: now,
+                        last_seen_ts: now,
+                        rdap_status: String::new(),
+                        rdap_updated_ts: 0,
+                        traffic_rank: 0,
+                    },
+                    fbi_meta,
+                ),
+            );
+        }
+        for i in 0..4 {
+            let dom = format!("unranked-usss-{i}.shop");
+            all_hits.insert(
+                dom.clone(),
+                (
+                    DnsSeizedDomainRecord {
+                        domain: dom,
+                        tld: "shop".to_string(),
+                        nameserver: "ns1.usssdomainseizure.com".to_string(),
+                        agency: usss_meta.agency.to_string(),
+                        agency_country: usss_meta.country.to_string(),
+                        first_seen_ts: now,
+                        last_seen_ts: now,
+                        rdap_status: String::new(),
+                        rdap_updated_ts: 0,
+                        traffic_rank: 0,
+                    },
+                    usss_meta,
+                ),
+            );
+        }
+
+        let snap = build_snapshot_from_domains(&all_hits, 2, now);
+        let fbi_shown = snap
+            .domains
+            .iter()
+            .filter(|d| d.agency == fbi_meta.agency)
+            .count();
+        let usss_shown = snap
+            .domains
+            .iter()
+            .filter(|d| d.agency == usss_meta.agency)
+            .count();
+        assert_eq!(fbi_shown, MIN_DOMAINS_PER_AGENCY);
+        assert_eq!(usss_shown, 4);
     }
 }
