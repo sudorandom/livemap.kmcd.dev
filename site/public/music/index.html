@@ -44,9 +44,20 @@
           <a href="/" class="nav-link nav-link-page">
             Stream
           </a>
-          <a href="/data/" class="nav-link nav-link-page">
-            Data
-          </a>
+          <div class="nav-dropdown">
+            <button
+              type="button"
+              class="nav-link nav-link-page nav-dropdown-trigger"
+              aria-haspopup="true"
+              aria-expanded="false"
+            >
+              <span>Telemetry</span>
+              <svg class="nav-dropdown-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 6 8 10 12 6" />
+              </svg>
+            </button>
+            <div id="telemetry-nav-menu" class="nav-dropdown-menu" role="menu"></div>
+          </div>
           <a href="/music/" class="nav-link nav-link-page is-current" aria-current="page">
             Music
           </a>
@@ -257,7 +268,8 @@
         </p>
         <div class="footer-links">
           <a href="/">Live Stream</a>
-          <a href="/data/">Explore Data</a>
+          <a href="/alerts/">Alerts</a>
+          <a href="/seizures/">Seizures</a>
           <a href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA" target="_blank" rel="noopener noreferrer">YouTube</a>
           <a href="https://www.twitch.tv/sudorandom" target="_blank" rel="noopener noreferrer">Twitch</a>
           <a href="https://github.com/sudorandom/livemap.kmcd.dev/tree/main/music" target="_blank" rel="noopener noreferrer">Music Source</a>

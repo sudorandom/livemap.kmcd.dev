@@ -261,9 +261,20 @@
           <a href="/" class="nav-link nav-link-page is-current" aria-current="page">
             Stream
           </a>
-          <a href="/data/" class="nav-link nav-link-page">
-            Data
-          </a>
+          <div class="nav-dropdown">
+            <button
+              type="button"
+              class="nav-link nav-link-page nav-dropdown-trigger"
+              aria-haspopup="true"
+              aria-expanded="false"
+            >
+              <span>Telemetry</span>
+              <svg class="nav-dropdown-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 6 8 10 12 6" />
+              </svg>
+            </button>
+            <div id="telemetry-nav-menu" class="nav-dropdown-menu" role="menu"></div>
+          </div>
           <a href="/music/" class="nav-link nav-link-page">
             Music
           </a>
@@ -631,37 +642,37 @@
         <div class="teaser-band hud-panel">
           <div class="teaser-main">
             <div class="teaser-copy">
-              <h2 id="teaser-heading" class="section-title">Explore the data</h2>
+              <h2 id="teaser-heading" class="section-title">Live Telemetry</h2>
               <p class="section-note">
-                Browse recent BGP alerts, flapping networks, DDoS blackholes, law enforcement seizures, CISA CVEs, RPKI, and IPv6 stats for every country on demand.
+                Inspect active BGP alerts, law enforcement seizures, flapping networks, DDoS blackholes, CISA CVEs, RPKI, and IPv6 metrics across dedicated live views.
               </p>
             </div>
             <div class="teaser-right">
               <div id="teaser-globals" class="snap-globals" aria-label="Global routing table totals"></div>
-              <a href="/data/" class="btn btn-primary teaser-cta">
-                <span>Open data explorer</span>
+              <a href="/alerts/" class="btn btn-primary teaser-cta">
+                <span>View live alerts</span>
                 <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M5 12h14M13 5l7 7-7 7" />
                 </svg>
               </a>
             </div>
           </div>
-          <div class="teaser-links" aria-label="Jump to data section">
-            <a href="/data/#alerts" class="teaser-pill">
-              <span>Alerts</span>
+          <div class="teaser-links" aria-label="Jump to telemetry view">
+            <a href="/alerts/" class="teaser-pill">
+              <span>Alerts &amp; Outages</span>
               <span id="teaser-alerts-badge" hidden></span>
             </a>
-            <a href="/data/#flappiest" class="teaser-pill">Flappy Networks</a>
-            <a href="/data/#ddos" class="teaser-pill">DDoS Mitigation</a>
-            <a href="/data/#seizures" class="teaser-pill">
+            <a href="/seizures/" class="teaser-pill">
               <span>Seizures</span>
               <span id="teaser-seizures-badge" hidden></span>
             </a>
-            <a href="/data/#cves" class="teaser-pill">CVEs</a>
-            <a href="/data/#volatility" class="teaser-pill">Regional Volatility</a>
-            <a href="/data/#rpki" class="teaser-pill">RPKI Security</a>
-            <a href="/data/#ipv6" class="teaser-pill">IPv6 Adoption</a>
-            <a href="/data/#backbone" class="teaser-pill">Internet Backbone</a>
+            <a href="/flappy/" class="teaser-pill">Flappy Networks</a>
+            <a href="/ddos/" class="teaser-pill">DDoS Mitigation</a>
+            <a href="/cves/" class="teaser-pill">Exploited CVEs</a>
+            <a href="/volatility/" class="teaser-pill">Regional Volatility</a>
+            <a href="/rpki/" class="teaser-pill">RPKI Security</a>
+            <a href="/ipv6/" class="teaser-pill">IPv6 Adoption</a>
+            <a href="/backbone/" class="teaser-pill">Internet Backbone</a>
           </div>
         </div>
       </section>
@@ -707,7 +718,8 @@
           Telemetry from RIPE NCC RIS Live, RouteViews, Cloudflare Radar, and map.kmcd.dev.
         </p>
         <div class="footer-links">
-          <a href="/data/">Explore Data</a>
+          <a href="/alerts/">Alerts</a>
+          <a href="/seizures/">Seizures</a>
           <a href="/music/">Music</a>
           <a href="https://www.youtube.com/channel/UCA9eO4Gt-Ua6lAEGzWQHQFA" target="_blank" rel="noopener noreferrer">YouTube</a>
           <a href="https://www.twitch.tv/sudorandom" target="_blank" rel="noopener noreferrer">Twitch</a>

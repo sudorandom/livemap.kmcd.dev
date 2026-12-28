@@ -49,8 +49,48 @@
     </image:image>
   </url>
   <url>
-    <loc>https://livemap.kmcd.dev/data/</loc>
+    <loc>https://livemap.kmcd.dev/alerts/</loc>
     <changefreq>hourly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/seizures/</loc>
+    <changefreq>hourly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/flappy/</loc>
+    <changefreq>hourly</changefreq>
+    <priority>0.75</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/ddos/</loc>
+    <changefreq>hourly</changefreq>
+    <priority>0.75</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/cves/</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.75</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/volatility/</loc>
+    <changefreq>hourly</changefreq>
+    <priority>0.75</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/rpki/</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/ipv6/</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://livemap.kmcd.dev/backbone/</loc>
+    <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>

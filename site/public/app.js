@@ -1,3 +1,4 @@
+import { initNavigation } from './nav.js';
 import { initSnapshotTeaser } from './snapshot.js';
 import {
   CHANNEL_URL,
@@ -235,6 +236,7 @@ if (window.location.hash === '#soundtracks') {
   window.location.replace('/music/');
 }
 
+initNavigation();
 initGallery();
 initStreamPip();
 void initSnapshotTeaser();
