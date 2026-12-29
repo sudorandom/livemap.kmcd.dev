@@ -1906,7 +1906,8 @@ impl StreamManager {
         }
     }
 
-    /// Captures both a 16:9 horizontal preview and a 9:16 vertical preview in parallel.
+    /// Captures both a 16:9 horizontal preview and a 9:16 vertical preview in parallel
+    /// (invoked explicitly by the operator via "Capture Now").
     pub async fn capture_preview_now(&self) -> DualPreviewMeta {
         let (h, v) = tokio::join!(
             self.capture_preview_orientation(false),
@@ -1915,6 +1916,34 @@ impl StreamManager {
         DualPreviewMeta {
             horizontal: h,
             vertical: v,
+        }
+    }
+
+    /// Low-overhead background preview refresh: only spawns headless Chrome for orientations
+    /// that are genuinely needed (horizontal when not already refreshed by a live stream, and
+    /// vertical ONLY when a vertical output is configured) and only when stale (> 300s).
+    pub async fn capture_idle_previews_if_needed(&self) {
+        let now = Utc::now().timestamp();
+        let has_vertical_output = self
+            .configs
+            .read()
+            .iter()
+            .any(|o| o.variant.eq_ignore_ascii_case("vertical"));
+
+        let need_h = {
+            let m = self.preview_meta.read();
+            !m.available || now.saturating_sub(m.captured_at) >= 300
+        };
+        let need_v = has_vertical_output && {
+            let m = self.preview_vertical_meta.read();
+            !m.available || now.saturating_sub(m.captured_at) >= 300
+        };
+
+        if need_h {
+            let _ = self.capture_preview_orientation(false).await;
+        }
+        if need_v {
+            let _ = self.capture_preview_orientation(true).await;
         }
     }
 

@@ -126,6 +126,64 @@ pub fn spawn_frame_pacer(
     (stop_tx, handle)
 }
 
+/// Kills any orphaned headless Chromium processes from previous `livemap-shot-*` preview runs
+/// and removes leftover `/tmp/livemap-shot-*` profile directories.
+pub fn cleanup_orphaned_screenshot_browsers() {
+    #[cfg(unix)]
+    {
+        // Invoking `pkill` directly (no shell) avoids matching our own command line.
+        for pattern in [
+            "user-data-dir=.*/livemap-shot-",
+            "user-data-dir=.*/livemap-timelapse-",
+        ] {
+            let _ = std::process::Command::new("pkill")
+                .args(["-9", "-f", pattern])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+    let tmp = std::env::temp_dir();
+    if let Ok(entries) = std::fs::read_dir(&tmp) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("livemap-shot-") || s.starts_with("livemap-timelapse-") {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+/// Synchronous RAII guard that kills an entire Chrome process group and deletes its temp profile
+/// on drop, guaranteeing no orphaned Chromium survives task cancellation, timeouts, or shutdown.
+struct ChromeGroupGuard {
+    pid: Option<u32>,
+    profile_dir: PathBuf,
+}
+
+impl Drop for ChromeGroupGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid.take() {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&self.profile_dir);
+    }
+}
+
 /// Terminates the entire Chrome/Chromium process group (including shell wrappers like Debian's
 /// `/usr/bin/chromium`, GPU processes, and renderers) so no orphaned children survive.
 async fn kill_chrome_process_group(child: &mut Child) {
@@ -227,10 +285,10 @@ fn spawn_chrome_for_cdp(
         args.push("--password-store=basic".to_string());
         args.push("--use-mock-keychain".to_string());
         if std::path::Path::new("/dev/dri/renderD128").exists() {
-            // Engage hardware GPU (AMD RADV / Intel ANV) via ANGLE Vulkan when a render node exists.
+            // Engage hardware GPU via ANGLE GL (matches Wayland streamer Chromium; avoids ANGLE
+            // Vulkan crashes under `--ozone-platform=headless` that fall back to 170% CPU SwiftShader).
             args.push("--use-gl=angle".to_string());
-            args.push("--use-angle=vulkan".to_string());
-            args.push("--enable-features=Vulkan".to_string());
+            args.push("--use-angle=gl".to_string());
         } else {
             args.push("--enable-unsafe-swiftshader".to_string());
         }
@@ -637,6 +695,10 @@ pub async fn capture_single_screenshot(
     let profile_dir = std::env::temp_dir().join(format!("livemap-shot-{}", uuid::Uuid::new_v4()));
     let mut child =
         spawn_chrome_for_cdp(&chrome_bin, port, &profile_dir, width, height, viewer_url)?;
+    let mut guard = ChromeGroupGuard {
+        pid: child.id(),
+        profile_dir: profile_dir.clone(),
+    };
 
     let (_tx, mut rx) = watch::channel(false);
     let result = tokio::time::timeout(std::time::Duration::from_secs(12), async {
@@ -738,7 +800,9 @@ pub async fn capture_single_screenshot(
     .await;
 
     kill_chrome_process_group(&mut child).await;
+    guard.pid = None;
     let _ = std::fs::remove_dir_all(&profile_dir);
+    drop(guard);
 
     match result {
         Ok(inner) => inner,
@@ -771,6 +835,10 @@ pub async fn record_timelapse_mp4(
     );
     let mut child =
         spawn_chrome_for_cdp(&chrome_bin, port, &profile_dir, width, height, viewer_url)?;
+    let mut guard = ChromeGroupGuard {
+        pid: child.id(),
+        profile_dir: profile_dir.clone(),
+    };
 
     let (_tx, mut rx) = watch::channel(false);
     let run_res: Result<u64, String> = async {
@@ -1099,7 +1167,9 @@ pub async fn record_timelapse_mp4(
     .await;
 
     kill_chrome_process_group(&mut child).await;
+    guard.pid = None;
     let _ = std::fs::remove_dir_all(&profile_dir);
+    drop(guard);
     run_res
 }
 

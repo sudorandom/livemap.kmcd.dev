@@ -2,13 +2,13 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::Mutex;
 #[cfg(target_os = "linux")]
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicU32, Ordering},
 };
-use std::time::Instant;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ResourceSlice {
@@ -45,6 +45,8 @@ type DrmGpuSnapshot = (Instant, HashMap<DrmClientKey, u64>);
 
 pub struct SystemMonitor {
     start_instant: Instant,
+    cached_sample: Mutex<Option<(Instant, MachineTelemetry)>>,
+    cached_disk: Mutex<Option<(Instant, (u64, u64))>>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     prev_cpu: Mutex<Option<(u64, u64)>>,
     #[cfg(target_os = "linux")]
@@ -63,6 +65,8 @@ impl SystemMonitor {
     pub fn new() -> Self {
         Self {
             start_instant: Instant::now(),
+            cached_sample: Mutex::new(None),
+            cached_disk: Mutex::new(None),
             prev_cpu: Mutex::new(None),
             #[cfg(target_os = "linux")]
             prev_proc_cpu: Mutex::new(HashMap::new()),
@@ -71,82 +75,113 @@ impl SystemMonitor {
         }
     }
 
+    fn sample_disk_cached(&self, path: &str) -> (u64, u64) {
+        let now = Instant::now();
+        {
+            let guard = self.cached_disk.lock().unwrap();
+            if let Some((at, val)) = *guard
+                && now.duration_since(at) < Duration::from_secs(60)
+            {
+                return val;
+            }
+        }
+        let val = sample_disk_usage(path);
+        *self.cached_disk.lock().unwrap() = Some((now, val));
+        val
+    }
+
     pub fn sample(&self) -> MachineTelemetry {
+        let now = Instant::now();
+        {
+            let guard = self.cached_sample.lock().unwrap();
+            if let Some((at, ref cached)) = *guard
+                && now.duration_since(at) < Duration::from_secs(3)
+            {
+                return cached.clone();
+            }
+        }
+
         let hostname = read_hostname();
         let os = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
 
-        #[cfg(target_os = "linux")]
-        {
-            let (cpu_percent, dt_total_jiffies) = self.sample_linux_cpu();
-            let (memory_used_bytes, memory_total_bytes) = sample_linux_mem();
-            let (gpu_percent, gpu_temp_c, gpu_vram_used_bytes, gpu_vram_total_bytes, gpu_name) =
-                sample_linux_gpu();
-            let (cpu_breakdown, gpu_breakdown, memory_breakdown) = self.sample_linux_breakdowns(
-                cpu_percent,
-                dt_total_jiffies,
-                gpu_percent,
-                memory_used_bytes,
-                memory_total_bytes,
-            );
-            let uptime_seconds =
-                sample_linux_uptime().unwrap_or_else(|| self.start_instant.elapsed().as_secs());
-            let (disk_used_bytes, disk_total_bytes) = sample_disk_usage("/");
-            MachineTelemetry {
-                cpu_percent,
-                memory_used_bytes,
-                memory_total_bytes,
-                gpu_percent,
-                gpu_temp_c,
-                gpu_vram_used_bytes,
-                gpu_vram_total_bytes,
-                gpu_name,
-                hostname,
-                os,
-                uptime_seconds,
-                disk_used_bytes,
-                disk_total_bytes,
-                cpu_breakdown,
-                gpu_breakdown,
-                memory_breakdown,
+        let result = {
+            #[cfg(target_os = "linux")]
+            {
+                let (cpu_percent, dt_total_jiffies) = self.sample_linux_cpu();
+                let (memory_used_bytes, memory_total_bytes) = sample_linux_mem();
+                let (gpu_percent, gpu_temp_c, gpu_vram_used_bytes, gpu_vram_total_bytes, gpu_name) =
+                    sample_linux_gpu();
+                let (cpu_breakdown, gpu_breakdown, memory_breakdown) = self
+                    .sample_linux_breakdowns(
+                        cpu_percent,
+                        dt_total_jiffies,
+                        gpu_percent,
+                        memory_used_bytes,
+                        memory_total_bytes,
+                    );
+                let uptime_seconds =
+                    sample_linux_uptime().unwrap_or_else(|| self.start_instant.elapsed().as_secs());
+                let (disk_used_bytes, disk_total_bytes) = self.sample_disk_cached("/");
+                MachineTelemetry {
+                    cpu_percent,
+                    memory_used_bytes,
+                    memory_total_bytes,
+                    gpu_percent,
+                    gpu_temp_c,
+                    gpu_vram_used_bytes,
+                    gpu_vram_total_bytes,
+                    gpu_name,
+                    hostname,
+                    os,
+                    uptime_seconds,
+                    disk_used_bytes,
+                    disk_total_bytes,
+                    cpu_breakdown,
+                    gpu_breakdown,
+                    memory_breakdown,
+                }
             }
-        }
 
-        #[cfg(target_os = "macos")]
-        {
-            let cpu_percent = sample_macos_cpu();
-            let (memory_used_bytes, memory_total_bytes) = sample_macos_mem();
-            let (gpu_percent, gpu_name) = sample_macos_gpu();
-            let uptime_seconds = self.start_instant.elapsed().as_secs();
-            let (disk_used_bytes, disk_total_bytes) = sample_disk_usage("/");
-            MachineTelemetry {
-                cpu_percent,
-                memory_used_bytes,
-                memory_total_bytes,
-                gpu_percent,
-                gpu_temp_c: 0.0,
-                gpu_vram_used_bytes: 0,
-                gpu_vram_total_bytes: 0,
-                gpu_name,
-                hostname,
-                os,
-                uptime_seconds,
-                disk_used_bytes,
-                disk_total_bytes,
-                cpu_breakdown: Vec::new(),
-                gpu_breakdown: Vec::new(),
-                memory_breakdown: Vec::new(),
+            #[cfg(target_os = "macos")]
+            {
+                let cpu_percent = sample_macos_cpu();
+                let (memory_used_bytes, memory_total_bytes) = sample_macos_mem();
+                let (gpu_percent, gpu_name) = sample_macos_gpu();
+                let uptime_seconds = self.start_instant.elapsed().as_secs();
+                let (disk_used_bytes, disk_total_bytes) = self.sample_disk_cached("/");
+                MachineTelemetry {
+                    cpu_percent,
+                    memory_used_bytes,
+                    memory_total_bytes,
+                    gpu_percent,
+                    gpu_temp_c: 0.0,
+                    gpu_vram_used_bytes: 0,
+                    gpu_vram_total_bytes: 0,
+                    gpu_name,
+                    hostname,
+                    os,
+                    uptime_seconds,
+                    disk_used_bytes,
+                    disk_total_bytes,
+                    cpu_breakdown: Vec::new(),
+                    gpu_breakdown: Vec::new(),
+                    memory_breakdown: Vec::new(),
+                }
             }
-        }
 
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            MachineTelemetry {
-                hostname,
-                os,
-                uptime_seconds: self.start_instant.elapsed().as_secs(),
-                ..Default::default()
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                MachineTelemetry {
+                    hostname,
+                    os,
+                    uptime_seconds: self.start_instant.elapsed().as_secs(),
+                    ..Default::default()
+                }
             }
-        }
+        };
+
+        *self.cached_sample.lock().unwrap() = Some((Instant::now(), result.clone()));
+        result
     }
 
     #[cfg(target_os = "linux")]
@@ -366,11 +401,21 @@ fn read_proc_drm_fdinfo(
     proc_dir: &std::path::Path,
     out: &mut HashMap<DrmClientKey, (&'static str, u64)>,
 ) {
-    let Ok(fds) = std::fs::read_dir(proc_dir.join("fdinfo")) else {
+    let fd_dir = proc_dir.join("fd");
+    let fdinfo_dir = proc_dir.join("fdinfo");
+    let Ok(fds) = std::fs::read_dir(&fd_dir) else {
         return;
     };
     for fd in fds.flatten() {
-        let Ok(text) = std::fs::read_to_string(fd.path()) else {
+        // Fast filter: Chromium has 200+ sockets/pipes/memfds per process, only 1-2 point to
+        // `/dev/dri/*`. Skip non-DRM fds before opening `/proc/<pid>/fdinfo/<n>`.
+        let Ok(target) = std::fs::read_link(fd.path()) else {
+            continue;
+        };
+        if !target.to_string_lossy().starts_with("/dev/dri/") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(fdinfo_dir.join(fd.file_name())) else {
             continue;
         };
         let mut client_id: Option<u64> = None;
@@ -459,19 +504,24 @@ fn build_breakdown_slices(
 }
 
 fn read_hostname() -> String {
-    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
-        let trimmed = h.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    Command::new("hostname")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "localhost".to_string())
+    static HOSTNAME: OnceLock<String> = OnceLock::new();
+    HOSTNAME
+        .get_or_init(|| {
+            if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+                let trimmed = h.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+            Command::new("hostname")
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "localhost".to_string())
+        })
+        .clone()
 }
 
 #[cfg(target_os = "linux")]
@@ -665,13 +715,16 @@ fn sample_macos_cpu() -> f32 {
 
 #[cfg(target_os = "macos")]
 fn sample_macos_mem() -> (u64, u64) {
-    let total = Command::new("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
+    static TOTAL_MEM: OnceLock<u64> = OnceLock::new();
+    let total = *TOTAL_MEM.get_or_init(|| {
+        Command::new("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    });
     let Ok(out) = Command::new("vm_stat").output() else {
         return (0, total);
     };

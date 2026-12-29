@@ -243,6 +243,7 @@ pub struct CollectorHealth {
 struct CoordinatorState {
     db: db::CoordinatorDb,
     sysmon: sysmon::SystemMonitor,
+    dashboard_clients: Arc<std::sync::atomic::AtomicUsize>,
     audio: Arc<audio::AudioEngine>,
     streams: Arc<pipeline::StreamManager>,
     chat: Arc<chat::ChatHub>,
@@ -494,6 +495,17 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
         let state = self.state.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
+            struct ClientGuard(Arc<std::sync::atomic::AtomicUsize>);
+            impl Drop for ClientGuard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            state
+                .dashboard_clients
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _client_guard = ClientGuard(state.dashboard_clients.clone());
+
             let mut rx_chat = state.chat.subscribe();
             let mut rx_events = state.db.subscribe_events();
             let mut log_category = String::new();
@@ -3497,6 +3509,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(CoordinatorState {
         db: db.clone(),
         sysmon: sysmon::SystemMonitor::new(),
+        dashboard_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         audio: audio.clone(),
         streams: streams.clone(),
         chat,
@@ -3749,16 +3762,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Periodic idle preview screenshot worker (every 30s for idle orientations;
-    // active chrome-cdp streams push frames continuously every 1s with zero extra Chrome launches)
+    // Reap any orphaned headless preview Chromium processes from prior runs
+    cdp_capture::cleanup_orphaned_screenshot_browsers();
+
+    // Periodic idle preview screenshot worker: runs at most once every 5 minutes and ONLY when
+    // at least one dashboard client is connected (live streams already push frames continuously
+    // with zero extra Chrome launches).
     {
         let streams_preview = streams.clone();
+        let clients_preview = state.dashboard_clients.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip immediate boot tick so startup never spikes CPU/GPU with headless Chrome
+            ticker.tick().await;
             loop {
                 ticker.tick().await;
-                let _ = streams_preview.capture_preview_now().await;
+                if clients_preview.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                    streams_preview.capture_idle_previews_if_needed().await;
+                }
             }
         });
     }
