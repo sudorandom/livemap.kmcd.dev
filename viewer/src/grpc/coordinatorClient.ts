@@ -84,6 +84,7 @@ export interface CoordinatorRemoteState {
   controlledSlide: SlideId | null;
   autoCyclePaused: boolean;
   mapLens: MapLens | 'auto' | null;
+  disabledSlides: SlideId[];
   cleanMode: boolean;
   verticalMode: boolean;
   showTrackOverlay: boolean;
@@ -234,10 +235,15 @@ function parseCommand(cmd: ViewerCommand): Omit<CoordinatorRemoteState, 'connect
       }
     : null;
 
+  const disabledSlides: SlideId[] = Array.isArray(view?.disabledSlides)
+    ? view.disabledSlides.filter((s): s is SlideId => VALID_SLIDES.has(s))
+    : [];
+
   return {
     controlledSlide,
     autoCyclePaused: view ? !view.autoCycle : false,
     mapLens,
+    disabledSlides,
     cleanMode: view?.cleanMode ?? false,
     verticalMode: view?.verticalMode ?? false,
     showTrackOverlay: view ? view.showTrackOverlay : true,

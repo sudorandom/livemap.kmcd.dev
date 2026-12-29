@@ -345,9 +345,18 @@ function setActivityTab(tab: 'chat' | 'logs', updateUrl = true) {
 
 const DESTINATIONS_TABS = new Set(['input', 'outputs', 'metadata', 'accounts', 'recaps']);
 
-function resolveRoute(raw: string): { page: string; url: string; destTab?: string; actTab?: 'chat' | 'logs'; selectAudio?: boolean } {
+function resolveRoute(raw: string): {
+  page: string;
+  url: string;
+  destTab?: string;
+  actTab?: 'chat' | 'logs';
+  selectAudio?: boolean;
+  selectControl?: boolean;
+} {
   const path = (raw || '/').replace(/\/+$/, '') || '/';
-  if (path === '/layout' || path === '/stage') return { page: '/stage', url: '/stage' };
+  if (path === '/layout' || path === '/stage') {
+    return { page: '/', url: '/', selectControl: true };
+  }
   if (path === '/music' || path === '/audio') return { page: '/', url: '/', selectAudio: true };
   if (path === '/streams' || path === '/destinations') {
     return { page: '/destinations', url: '/destinations/input', destTab: 'input' };
@@ -392,10 +401,13 @@ function navigateTo(route, push = true) {
     if (resolved.selectAudio) {
       selectedPipelineNode = { type: 'audio', id: 'audio' };
       if (latestStatus) renderStatus(latestStatus);
+    } else if (resolved.selectControl) {
+      selectedPipelineNode = { type: 'control', id: 'control' };
+      if (latestStatus) renderStatus(latestStatus);
+      syncVisualStage();
     }
     requestAnimationFrame(drawPipelineEdges);
   }
-  if (resolved.page === '/stage') syncVisualStage();
   if (resolved.page === '/destinations') {
     setStreamsTab(resolved.destTab || 'input', false);
   }
@@ -408,6 +420,36 @@ function navigateTo(route, push = true) {
     if (tab === 'chat') renderChat();
     else renderEvents();
   }
+}
+
+function openLiveControlSection(sectionKey?: 'onair' | 'overlay' | 'program' | 'polls' | 'pip') {
+  if (currentRoute !== '/') {
+    navigateTo('/', true);
+  }
+  selectedPipelineNode = { type: 'control', id: 'control' };
+  if (latestStatus) {
+    renderPipelineAndDetails(latestStatus);
+  } else {
+    const ctrlEl = $('node-detail-control');
+    if (ctrlEl) ctrlEl.hidden = false;
+  }
+  if (sectionKey) {
+    const sec = document.querySelector<HTMLDetailsElement>(
+      `#ctrl-accordion-stack details[data-ctrl-section="${sectionKey}"]`,
+    );
+    if (sec) {
+      sec.open = true;
+      requestAnimationFrame(() => {
+        syncVisualStage();
+        sec.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+      return;
+    }
+  }
+  requestAnimationFrame(() => {
+    syncVisualStage();
+    $('node-detail-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
 }
 
 document.querySelectorAll<HTMLElement>('#activity-subnav .seg-tab').forEach((btn) => {
@@ -466,8 +508,8 @@ function updateOverlayTabChrome() {
 
   const activeServerOv = isVert ? latestStatus?.vertical_overlay : latestStatus?.overlay;
   if ($('overlay-badge')) {
-    $('overlay-badge').textContent = activeServerOv?.visible ? 'VISIBLE' : 'HIDDEN';
-    $('overlay-badge').className = `state-pill ${activeServerOv?.visible ? 'is-running' : 'is-stopped'}`;
+    $('overlay-badge').textContent = activeServerOv?.visible ? 'Visible' : 'Hidden';
+    $('overlay-badge').className = `badge ${activeServerOv?.visible ? 'is-live' : 'is-neutral'}`;
   }
   if ($('ov-tab-dot-normal')) $('ov-tab-dot-normal').hidden = !latestStatus?.overlay?.visible;
   if ($('ov-tab-dot-vertical')) $('ov-tab-dot-vertical').hidden = !latestStatus?.vertical_overlay?.visible;
@@ -486,34 +528,138 @@ function isStageVertical(): boolean {
   return activeOverlayLayout === 'vertical' || !!$('chk-vertical-mode')?.checked;
 }
 
+function isCtrlSectionOpen(key: string): boolean {
+  const el = document.querySelector<HTMLDetailsElement>(
+    `#ctrl-accordion-stack details[data-ctrl-section="${key}"]`,
+  );
+  return !!el?.open;
+}
+
+function guestLayoutLabel(layout: string): string {
+  switch (layout) {
+    case 'map_only':
+      return 'Map Only';
+    case 'map_pip':
+      return 'Map in PiP';
+    case 'camera_full':
+      return 'Full Camera';
+    default:
+      return 'Camera PiP';
+  }
+}
+
 function syncVisualStage() {
   const canvas = $('stage-canvas');
   if (!canvas) return;
-  const clean = $('chk-clean-mode').checked;
+  const clean = !!$('chk-clean-mode')?.checked;
   const vertical = isStageVertical();
-  const showTrack = $('chk-track-overlay').checked;
+  const showTrack = $('chk-track-overlay')?.checked !== false;
 
   canvas.classList.toggle('is-vertical', vertical);
-  $('stage-res-badge').textContent = vertical ? '1080 × 1920 · 9:16 Vertical' : '3840 × 2160 · 16:9 4K';
+  if ($('stage-res-badge')) {
+    $('stage-res-badge').textContent = vertical ? '1080 × 1920 · 9:16 Vertical' : '3840 × 2160 · 16:9 4K';
+  }
+  $('btn-stage-aspect-16x9')?.classList.toggle('is-active', !vertical);
+  $('btn-stage-aspect-9x16')?.classList.toggle('is-active', vertical);
 
   const stageImg = $('stage-live-img') as HTMLImageElement | null;
+  const mapPipImg = $('pv-map-pip-img') as HTMLImageElement | null;
+  const pv = vertical ? latestStatus?.preview?.vertical : latestStatus?.preview?.horizontal;
+  const nextFrameSrc =
+    pv?.available && pv?.captured_at
+      ? `${vertical ? '/api/preview-vertical.jpg' : '/api/preview.jpg'}?t=${pv.captured_at}`
+      : '';
   if (stageImg) {
-    const pv = vertical ? latestStatus?.preview?.vertical : latestStatus?.preview?.horizontal;
-    if (pv?.available && pv?.captured_at) {
-      const nextSrc = `${vertical ? '/api/preview-vertical.jpg' : '/api/preview.jpg'}?t=${pv.captured_at}`;
-      if (stageImg.dataset.lastSrc !== nextSrc) {
-        stageImg.dataset.lastSrc = nextSrc;
-        stageImg.src = nextSrc;
+    if (nextFrameSrc) {
+      if (stageImg.dataset.lastSrc !== nextFrameSrc) {
+        stageImg.dataset.lastSrc = nextFrameSrc;
+        stageImg.src = nextFrameSrc;
       }
       stageImg.hidden = false;
     } else {
       stageImg.hidden = true;
     }
   }
+  if (mapPipImg) {
+    if (nextFrameSrc) {
+      if (mapPipImg.dataset.lastSrc !== nextFrameSrc) {
+        mapPipImg.dataset.lastSrc = nextFrameSrc;
+        mapPipImg.src = nextFrameSrc;
+      }
+      mapPipImg.hidden = false;
+    } else {
+      mapPipImg.hidden = true;
+    }
+  }
 
-  $('pv-brand-badge').hidden = clean;
-  $('pv-deck').hidden = clean;
-  $('pv-track-pill').hidden = clean || !showTrack;
+  // On-Air Studio live preview on stage viewport
+  const gst = typeof guestStudio !== 'undefined' ? guestStudio.getState() : {
+    previewing: false,
+    onAir: false,
+    screenSharing: false,
+    muted: false,
+    peerCount: 0,
+    videoActive: false,
+    audioActive: false,
+    statusText: 'Preview off',
+  };
+  const gLayout = activeGuestLayout || 'camera_pip';
+  const gCorner = $('onair-corner')?.value || 'bottom_right';
+  const gScale = Math.max(16, Math.min(48, Number($('onair-scale')?.value ?? 28)));
+  const gLabel = ($('onair-label')?.value || '').trim();
+  const gMirror = !!$('onair-mirror')?.checked;
+  const gHudFull = $('onair-hud-full')?.checked !== false;
+  const onAirOpen = isCtrlSectionOpen('onair');
+  const showGuestOnStage = gLayout !== 'map_only' && (gst.onAir || gst.previewing || onAirOpen);
+  const isFullCam = showGuestOnStage && gLayout === 'camera_full';
+  const isMapPip = showGuestOnStage && gLayout === 'map_pip';
+  const isCamPip = showGuestOnStage && gLayout === 'camera_pip';
+
+  const guestFullEl = $('pv-guest-full');
+  const guestFullVid = $('pv-guest-full-video') as HTMLVideoElement | null;
+  const guestFullPh = $('pv-guest-full-placeholder');
+  if (guestFullEl) {
+    guestFullEl.hidden = !(isFullCam || isMapPip);
+    if (guestFullVid) guestFullVid.style.transform = gMirror ? 'scaleX(-1)' : '';
+    if (guestFullPh) guestFullPh.hidden = gst.videoActive;
+  }
+
+  const mapPipBox = $('pv-map-pip-box');
+  if (mapPipBox) {
+    mapPipBox.hidden = !isMapPip;
+    if (isMapPip) {
+      mapPipBox.className = `pv-map-pip-box corner-${gCorner}`;
+      mapPipBox.style.width = `${gScale}%`;
+    }
+  }
+
+  const guestPipBox = $('pv-guest-pip-box');
+  const guestPipVid = $('pv-guest-pip-video') as HTMLVideoElement | null;
+  const guestPipPh = $('pv-guest-pip-placeholder');
+  const guestPipTag = $('pv-guest-pip-tag');
+  const guestPipLabel = $('pv-guest-pip-label');
+  if (guestPipBox) {
+    guestPipBox.hidden = !isCamPip;
+    if (isCamPip) {
+      guestPipBox.className = `pv-guest-pip-box corner-${gCorner}${gst.onAir ? ' is-live' : ''}`;
+      guestPipBox.style.width = `${gScale}%`;
+      if (guestPipVid) guestPipVid.style.transform = gMirror ? 'scaleX(-1)' : '';
+      if (guestPipPh) guestPipPh.hidden = gst.videoActive;
+      if (guestPipTag) {
+        guestPipTag.textContent = gst.onAir ? 'ON AIR' : gst.previewing ? 'PREVIEW' : 'CAMERA PIP';
+        guestPipTag.className = `pv-guest-pip-tag${gst.onAir ? ' is-live' : ''}`;
+      }
+      if (guestPipLabel) {
+        guestPipLabel.textContent = gLabel || 'Host';
+        guestPipLabel.hidden = !gLabel;
+      }
+    }
+  }
+
+  const hideStandardHud = clean || isFullCam;
+  $('pv-brand-badge').hidden = clean || (isFullCam && !gHudFull);
+  $('pv-deck').hidden = hideStandardHud || isMapPip;
+  $('pv-track-pill').hidden = hideStandardHud || !showTrack;
 
   const activeSlideId = latestStatus?.view?.active_slide || '';
   const slideMeta = SLIDES.find((s) => s.id === activeSlideId) || SLIDES[0];
@@ -535,15 +681,17 @@ function syncVisualStage() {
   const ovBox = $('pv-overlay-box');
   const activeServerOv = activeOverlayLayout === 'vertical' ? latestStatus?.vertical_overlay : latestStatus?.overlay;
   const hasDraft = title.length > 0 || body.length > 0;
-  const showPreview = !clean && (activeServerOv?.visible || hasDraft);
+  const showPreview = !hideStandardHud && (activeServerOv?.visible || hasDraft);
+  const overlaySectionOpen = isCtrlSectionOpen('overlay');
 
   if ($('ov-coords-row')) {
     $('ov-coords-row').hidden = pos !== 'custom';
   }
 
+  // Only show placement hotspots when actively positioning an Overlay Message
   document.querySelectorAll<HTMLElement>('.pv-hotspot').forEach((h) => {
     h.classList.toggle('is-selected', h.dataset.ovPos === pos);
-    h.hidden = clean;
+    h.hidden = hideStandardHud || !overlaySectionOpen;
   });
 
   if (showPreview && hasDraft) {
@@ -577,10 +725,77 @@ function syncVisualStage() {
     s.classList.toggle('is-active', (s.dataset.color || '').toLowerCase() === accent.toLowerCase());
   });
 
+  // Periodic Stream Poll preview on stage viewport (matches real viewer bottom-left / vertical top)
+  const pollBox = $('pv-poll-box');
+  if (pollBox) {
+    const pollEnabled = !!$('poll-enabled')?.checked;
+    const ap = latestStatus?.active_poll || {};
+    const isPollOpen = ap.phase === 'open';
+    const isPollReveal = ap.phase === 'reveal';
+    const showPoll = !hideStandardHud && !isMapPip && (isPollOpen || isPollReveal || pollEnabled);
+    pollBox.hidden = !showPoll;
+    if (showPoll) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      pollBox.className = `pv-poll-box${isPollReveal ? ' is-reveal' : isPollOpen ? ' is-live' : ' is-sample'}`;
+      const kickerEl = $('pv-poll-kicker');
+      const timerEl = $('pv-poll-timer');
+      const qEl = $('pv-poll-question');
+      const ansWrap = $('pv-poll-answer');
+      const optsWrap = $('pv-poll-options');
+
+      if (isPollOpen) {
+        const rem = Math.max(0, (ap.closes_at || 0) - nowSec);
+        if (kickerEl) kickerEl.textContent = 'LIVE POLL';
+        if (timerEl) timerEl.textContent = fmtTime(rem);
+        if (qEl) qEl.textContent = ap.question || 'Active poll';
+        if (ansWrap) ansWrap.hidden = true;
+        if (optsWrap) {
+          const opts = Array.isArray(ap.options) ? ap.options : [];
+          const totalVotes = Number(ap.total_votes || 0);
+          optsWrap.hidden = false;
+          optsWrap.innerHTML = opts
+            .map((opt: any, idx: number) => {
+              const votes = Number(opt.votes || 0);
+              const pct = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0;
+              return `<div class="pv-poll-opt"><span class="pv-poll-opt-fill" style="width:${pct}%"></span><span class="pv-poll-opt-lbl"><em class="mono">${idx + 1}</em>${escapeHtml(opt.label || '')}</span>${totalVotes > 0 ? `<span class="pv-poll-opt-pct mono">${pct}%</span>` : ''}</div>`;
+            })
+            .join('');
+        }
+      } else if (isPollReveal) {
+        const rem = Math.max(0, (ap.reveal_until || 0) - nowSec);
+        if (kickerEl) kickerEl.textContent = 'POLL ANSWER';
+        if (timerEl) timerEl.textContent = fmtTime(rem);
+        if (qEl) qEl.textContent = ap.question || '';
+        if (ansWrap) {
+          ansWrap.hidden = false;
+          if ($('pv-poll-answer-headline')) $('pv-poll-answer-headline').textContent = ap.answer_headline || '';
+          if ($('pv-poll-answer-detail')) $('pv-poll-answer-detail').textContent = ap.answer_detail || '';
+        }
+        if (optsWrap) optsWrap.hidden = true;
+      } else {
+        const rem = Math.max(0, (ap.next_poll_at || 0) - nowSec);
+        const mins = rem > 0 ? Math.ceil(rem / 60) : Number($('poll-interval')?.value || 30);
+        if (kickerEl) kickerEl.textContent = 'POLL PREVIEW';
+        if (timerEl) timerEl.textContent = `next ~${mins}m`;
+        if (qEl) qEl.textContent = 'What is the live round-trip ping between New York and Frankfurt?';
+        if (ansWrap) ansWrap.hidden = true;
+        if (optsWrap) {
+          optsWrap.hidden = false;
+          optsWrap.innerHTML = ['45 - 65 ms', '65 - 85 ms', '85 - 105 ms', '105 - 125 ms']
+            .map(
+              (lbl, idx) =>
+                `<div class="pv-poll-opt"><span class="pv-poll-opt-lbl"><em class="mono">${idx + 1}</em>${lbl}</span></div>`,
+            )
+            .join('');
+        }
+      }
+    }
+  }
+
   // PiP preview box (mapped from 3840x2160 or 1080x1920 coordinates)
-  const pipEnabled = $('pip-enabled').checked;
+  const pipEnabled = !!$('pip-enabled')?.checked;
   const pipBox = $('pv-pip-box');
-  if (pipEnabled) {
+  if (pipEnabled && !isFullCam) {
     const canvasW = vertical ? 1080 : 3840;
     const canvasH = vertical ? 1920 : 2160;
     const w = Math.max(320, Number($('pip-w').value) || 960);
@@ -597,19 +812,70 @@ function syncVisualStage() {
     pipBox.style.opacity = String(op / 100);
     $('pv-pip-dims').textContent = `${w}×${h}`;
     $('pv-pip-url').textContent = $('pip-url').value.trim() || 'Enter website URL...';
-  } else {
+  } else if (pipBox) {
     pipBox.hidden = true;
+  }
+
+  // Keep collapsed accordion summary lines fresh
+  if ($('ctrl-sum-onair')) {
+    const micTxt = gst.muted ? 'Mic muted' : `${$('onair-gain')?.value || 100}% mic`;
+    $('ctrl-sum-onair').textContent = gst.onAir
+      ? `${guestLayoutLabel(gLayout)} · ${gst.peerCount} viewer${gst.peerCount === 1 ? '' : 's'} · ${micTxt}`
+      : gst.previewing
+        ? `Previewing ${guestLayoutLabel(gLayout)} · ${micTxt}`
+        : `${guestLayoutLabel(gLayout)} · Camera, OBS virtual cam, or screen + mic`;
+  }
+  if ($('ctrl-sum-overlay')) {
+    $('ctrl-sum-overlay').textContent = activeServerOv?.visible
+      ? `Live on ${activeOverlayLayout === 'vertical' ? '9:16' : '16:9'}: ${activeServerOv.title || activeServerOv.body || 'Banner active'}`
+      : hasDraft
+        ? `Draft ready: ${title || body}`
+        : 'Draggable banner callouts for 16:9 and 9:16 layouts';
+  }
+  if ($('ctrl-sum-program')) {
+    const disabledSet = new Set<string>(latestStatus?.view?.disabled_slides || []);
+    const totalLenses = SLIDES.filter((s) => s.id !== '').length;
+    const enabledCount = SLIDES.filter((s) => s.id !== '' && !disabledSet.has(s.id)).length;
+    $('ctrl-sum-program').textContent = clean
+      ? 'Clean Map (No HUD)'
+      : activeSlideId
+        ? `Pinned: ${slideMeta.label} · ${enabledCount}/${totalLenses} in auto-rotate`
+        : `Auto-rotating ${enabledCount} of ${totalLenses} lenses`;
+  }
+  if ($('ctrl-sum-polls')) {
+    const pollEnabled = !!$('poll-enabled')?.checked;
+    const ap = latestStatus?.active_poll || {};
+    $('ctrl-sum-polls').textContent =
+      ap.phase === 'open'
+        ? `Open now: ${ap.question || 'Active poll'}`
+        : ap.phase === 'reveal'
+          ? `Revealing answer: ${ap.answer_headline || ''}`
+          : pollEnabled
+            ? `Every ${$('poll-interval')?.value || 30} min · ${$('poll-duration')?.value || 5} min open`
+            : 'Automatic polls paused';
+  }
+  if ($('ctrl-sum-pip')) {
+    const urlVal = ($('pip-url')?.value || '').trim();
+    $('ctrl-sum-pip').textContent = pipEnabled
+      ? `${urlVal || 'Website PiP'} · ${$('pip-w')?.value || 960}×${$('pip-h-in')?.value || 540}`
+      : 'GPU-composited web window overlaid on the broadcast';
   }
 }
 
-// Drag Custom Overlay box directly on the visual stage
+// Drag Custom Overlay box directly on the visual stage (click opens Overlay controls)
 (() => {
   let dragging = false;
+  let moved = false;
   let offsetX = 0;
   let offsetY = 0;
+  let downX = 0;
+  let downY = 0;
 
   $('pv-overlay-box').addEventListener('pointerdown', (ev) => {
     dragging = true;
+    moved = false;
+    downX = ev.clientX;
+    downY = ev.clientY;
     const boxRect = $('pv-overlay-box').getBoundingClientRect();
     offsetX = ev.clientX - boxRect.left;
     offsetY = ev.clientY - boxRect.top;
@@ -619,6 +885,7 @@ function syncVisualStage() {
 
   window.addEventListener('pointermove', (ev) => {
     if (!dragging) return;
+    if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 4) moved = true;
     const canvasRect = $('stage-canvas').getBoundingClientRect();
     const boxRect = $('pv-overlay-box').getBoundingClientRect();
     const maxLeft = Math.max(0, canvasRect.width - boxRect.width);
@@ -634,13 +901,17 @@ function syncVisualStage() {
   });
 
   window.addEventListener('pointerup', () => {
+    if (dragging && !moved) {
+      openLiveControlSection('overlay');
+    }
     dragging = false;
   });
 })();
 
-// Drag PiP box directly on the visual stage
+// Drag PiP box directly on the visual stage (click opens PiP controls)
 (() => {
   let dragging = false;
+  let moved = false;
   let startClientX = 0;
   let startClientY = 0;
   let startX = 0;
@@ -648,6 +919,7 @@ function syncVisualStage() {
 
   $('pv-pip-box').addEventListener('pointerdown', (ev) => {
     dragging = true;
+    moved = false;
     startClientX = ev.clientX;
     startClientY = ev.clientY;
     startX = Number($('pip-x').value) || 0;
@@ -657,6 +929,7 @@ function syncVisualStage() {
 
   window.addEventListener('pointermove', (ev) => {
     if (!dragging) return;
+    if (Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) > 4) moved = true;
     const rect = $('stage-canvas').getBoundingClientRect();
     const vertical = isStageVertical();
     const canvasW = vertical ? 1080 : 3840;
@@ -672,6 +945,9 @@ function syncVisualStage() {
   });
 
   window.addEventListener('pointerup', () => {
+    if (dragging && !moved) {
+      openLiveControlSection('pip');
+    }
     dragging = false;
   });
 })();
@@ -955,6 +1231,7 @@ function renderPipelineAndDetails(st) {
     colSub = 'Collector unreachable';
   }
 
+  const colIcon = `<span class="pnode-plat" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></span>`;
   const colWrap = $('graph-col-collector');
   if (colWrap) {
     colWrap.replaceChildren(
@@ -962,12 +1239,71 @@ function renderPipelineAndDetails(st) {
         type: 'collector',
         id: 'collector',
         title: 'BGP Collector',
+        prefixHtml: colIcon,
         pill: colPill,
         tone: colTone,
         sub: colSub,
         portIn: false,
         portOut: true,
         selected: isSelected('collector', 'collector'),
+      }),
+    );
+  }
+
+  // --- Column 1 (lower section): Live Control (feeds Viewers + Audio Mixer) ---
+  const gst = typeof guestStudio !== 'undefined' ? guestStudio.getState() : {
+    previewing: false,
+    onAir: false,
+    screenSharing: false,
+    muted: false,
+    peerCount: 0,
+    videoActive: false,
+    audioActive: false,
+    statusText: 'Preview off',
+  };
+  const pollActive = st.active_poll?.phase === 'open' || st.active_poll?.phase === 'reveal';
+  const ovActive = !!st.overlay?.visible || !!st.vertical_overlay?.visible;
+  const pipActive = !!st.pip?.enabled;
+  let ctrlTone = 'info';
+  let ctrlPill = 'READY';
+  if (gst.onAir) {
+    ctrlTone = 'err';
+    ctrlPill = 'ON AIR';
+  } else if (gst.previewing) {
+    ctrlTone = 'info';
+    ctrlPill = 'PREVIEW';
+  } else if (pollActive) {
+    ctrlTone = 'ok';
+    ctrlPill = st.active_poll?.phase === 'open' ? 'POLL OPEN' : 'REVEAL';
+  } else if (ovActive || pipActive) {
+    ctrlTone = 'ok';
+    ctrlPill = 'ACTIVE';
+  }
+  const ctrlParts: string[] = [];
+  if (gst.onAir) ctrlParts.push(guestLayoutLabel(activeGuestLayout));
+  else if (gst.previewing) ctrlParts.push(`Preview: ${guestLayoutLabel(activeGuestLayout)}`);
+  if (ovActive) ctrlParts.push('Overlay');
+  if (pipActive) ctrlParts.push('PiP');
+  if (st.poll_config?.enabled) ctrlParts.push('Polls On');
+  if (!ctrlParts.length) {
+    ctrlParts.push(st.view?.auto_cycle ? 'Auto-Cycle' : 'Pinned Slide');
+  }
+  const ctrlSub = ctrlParts.join(' · ');
+  const ctrlIcon = `<span class="pnode-plat" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></span>`;
+  const ctrlWrap = $('graph-col-control');
+  if (ctrlWrap) {
+    ctrlWrap.replaceChildren(
+      makePipelineNodeButton({
+        type: 'control',
+        id: 'control',
+        title: 'Live Control',
+        prefixHtml: ctrlIcon,
+        pill: ctrlPill,
+        tone: ctrlTone,
+        sub: ctrlSub,
+        portIn: false,
+        portOut: true,
+        selected: isSelected('control', 'control'),
       }),
     );
   }
@@ -1035,11 +1371,16 @@ function renderPipelineAndDetails(st) {
         pill,
       });
 
+      const viewerIcon = vKey === 'vertical'
+        ? `<span class="pnode-plat" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/></svg></span>`
+        : `<span class="pnode-plat" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg></span>`;
+
       viewerWrap.appendChild(
         makePipelineNodeButton({
           type: 'viewer',
           id: vKey,
           title: meta.title,
+          prefixHtml: viewerIcon,
           pill,
           tone,
           sub,
@@ -1076,7 +1417,7 @@ function renderPipelineAndDetails(st) {
         pill: audPill,
         tone: audTone,
         sub: audSub,
-        portIn: false,
+        portIn: true,
         portOut: true,
         selected: isSelected('audio', 'audio'),
       }),
@@ -1088,7 +1429,7 @@ function renderPipelineAndDetails(st) {
   if ($('graph-broadcasts-count')) $('graph-broadcasts-count').textContent = String(outputs.length);
   const edgeSpecs = [];
 
-  // Collector -> Viewers edges
+  // Collector -> Viewers edges & Live Control -> Viewers edges
   variantKeys.forEach((vKey) => {
     const vs = viewerStates.get(vKey);
     let edgeTone = 'muted';
@@ -1111,6 +1452,41 @@ function renderPipelineAndDetails(st) {
       tone: edgeTone,
       highlighted: isSelected('collector', 'collector') || isSelected('viewer', vKey),
     });
+
+    // Live Control -> Viewer (overlays, program, polls, camera/screen WebRTC video, PiP)
+    const ctrlToViewerTone = gst.onAir
+      ? 'err'
+      : ovActive || pipActive || pollActive || gst.previewing
+        ? 'live'
+        : vs && (vs.vStream.length > 0 || vs.vTabs.length > 0)
+          ? 'info'
+          : 'muted';
+    edgeSpecs.push({
+      fromType: 'control',
+      fromId: 'control',
+      toType: 'viewer',
+      toId: vKey,
+      tone: ctrlToViewerTone,
+      highlighted: isSelected('control', 'control') || isSelected('viewer', vKey),
+    });
+  });
+
+  // Live Control -> Soundtrack Mixer (On-Air mic PCM feeds the audio mixer with music ducking)
+  const ctrlToAudioTone =
+    gst.onAir && gst.audioActive && !gst.muted
+      ? 'err'
+      : gst.onAir && gst.muted
+        ? 'warn'
+        : gst.previewing && gst.audioActive
+          ? 'info'
+          : 'muted';
+  edgeSpecs.push({
+    fromType: 'control',
+    fromId: 'control',
+    toType: 'audio',
+    toId: 'audio',
+    tone: ctrlToAudioTone,
+    highlighted: isSelected('control', 'control') || isSelected('audio', 'audio'),
   });
 
   if (bcastWrap) {
@@ -1266,7 +1642,7 @@ function renderPipelineAndDetails(st) {
   }
 
   // --- Selected Node Details Panel ---
-  renderSelectedNodeDetails(st, { colTone, colPill, rateText, viewerStates });
+  renderSelectedNodeDetails(st, { colTone, colPill, rateText, viewerStates, ctrlTone, ctrlPill, ctrlSub });
 }
 
 function renderSelectedNodeDetails(st, ctx) {
@@ -1433,7 +1809,7 @@ function renderSelectedNodeDetails(st, ctx) {
           <a href="${liveHref}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Open Live &nearr;</a>
           <a href="${demoHref}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open Demo &nearr;</a>
           <button type="button" class="btn btn-secondary btn-sm" data-reload-browser title="Gracefully reload the off-screen capture browser without dropping RTMP">Reload Browser</button>
-          <a href="/layout" data-route="/layout" class="btn btn-secondary btn-sm">Layout Controls</a>
+          <button type="button" class="btn btn-secondary btn-sm" data-open-control-node>Live Control</button>
         </div>
       </div>
     `;
@@ -1468,6 +1844,23 @@ function renderSelectedNodeDetails(st, ctx) {
       ${vs.vLagReason ? `<div class="output-warn mono">Rendering not keeping up: ${escapeHtml(vs.vLagReason)}.</div>` : ''}
       ${chipsHtml}
       ${vs.vErr ? `<div class="service-error mono">${escapeHtml(vs.vErr)}</div>` : ''}
+    `;
+  } else if (selectedPipelineNode.type === 'control') {
+    headHtml = `
+      <div class="detail-head">
+        <div class="detail-head-main">
+          <span class="detail-type-tag">Live Inputs</span>
+          <h3 class="detail-title">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span>Live Control</span>
+          </h3>
+          <span class="pnode-pill is-${ctx.ctrlTone || 'info'}">
+            <span class="pnode-pill-dot" aria-hidden="true"></span>
+            <span>${escapeHtml(ctx.ctrlPill || 'READY')}</span>
+          </span>
+          <span class="detail-sub mono">${escapeHtml(ctx.ctrlSub || 'Stage overlays, camera/mic, polls & PiP')} · Video &rarr; Viewers · Mic &rarr; Audio Mixer</span>
+        </div>
+      </div>
     `;
   } else if (selectedPipelineNode.type === 'audio') {
     const aud = st.audio || {};
@@ -1733,9 +2126,18 @@ function renderSelectedNodeDetails(st, ctx) {
 
   const hasMedia = !!previewOrientation || !!embedSpec;
   const isAudioNode = selectedPipelineNode.type === 'audio';
+  const isControlNode = selectedPipelineNode.type === 'control';
   const audioPanelEl = $('node-detail-audio');
   if (audioPanelEl) {
     audioPanelEl.hidden = !isAudioNode;
+  }
+  const controlPanelEl = $('node-detail-control');
+  if (controlPanelEl) {
+    const wasHidden = controlPanelEl.hidden;
+    controlPanelEl.hidden = !isControlNode;
+    if (isControlNode && wasHidden) {
+      requestAnimationFrame(syncVisualStage);
+    }
   }
   const audioQueuesEl: any = $('audio-detail-queues');
   if (audioQueuesEl) {
@@ -1754,11 +2156,11 @@ function renderSelectedNodeDetails(st, ctx) {
     }
   }
   if (splitEl) {
-    splitEl.hidden = isAudioNode;
+    splitEl.hidden = isAudioNode || isControlNode;
     splitEl.classList.toggle('has-media', hasMedia);
   }
   if (stageEl) {
-    stageEl.hidden = !hasMedia || isAudioNode;
+    stageEl.hidden = !hasMedia || isAudioNode || isControlNode;
   }
 
   // Live Stream Preview drawer: shown only when a Viewer node is selected in the pipeline graph
@@ -2185,34 +2587,108 @@ function renderStatus(st) {
     $('btn-restart-active-outputs').textContent = `Restart Active Outputs (${runningOutputs.length})`;
   }
 
-  // Layout Panel Buttons (non-destructive: only rebuild when active slide changes)
+  // Unified Lens Rotation & Pinning Controls (only rebuild when active slide or disabled list changes)
   const slideKey = String(view.active_slide || '');
+  const disabledSlides: string[] = Array.isArray(view.disabled_slides) ? view.disabled_slides : [];
+  const disabledSet = new Set(disabledSlides);
+  const selectableSlides = SLIDES.filter((s) => s.id !== '');
+  const enabledCount = selectableSlides.filter((s) => !disabledSet.has(s.id)).length;
+  const renderKey = `${slideKey}|${disabledSlides.slice().sort().join(',')}`;
+
+  if ($('btn-lens-autorotate')) {
+    $('btn-lens-autorotate').classList.toggle('is-active', slideKey === '' && !!view.auto_cycle);
+  }
+  if ($('lens-rotation-count')) {
+    $('lens-rotation-count').textContent = `${enabledCount} of ${selectableSlides.length} lenses in rotation`;
+  }
+  if ($('btn-lens-enable-all')) {
+    $('btn-lens-enable-all').hidden = disabledSet.size === 0;
+  }
+
   const slideWrap = $('slide-buttons');
-  if (slideWrap && (slideKey !== lastSlideKey || !slideWrap.children.length)) {
-    lastSlideKey = slideKey;
+  if (slideWrap && (renderKey !== lastSlideKey || !slideWrap.children.length)) {
+    lastSlideKey = renderKey;
     slideWrap.replaceChildren();
-    SLIDES.forEach((s) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `chip-btn${slideKey === s.id ? ' is-active' : ''}`;
-      b.textContent = s.label;
-      b.addEventListener('click', () =>
+    selectableSlides.forEach((s) => {
+      const isEnabled = !disabledSet.has(s.id);
+      const isPinned = slideKey === s.id;
+      const item = document.createElement('div');
+      item.className = `lens-chip${isPinned ? ' is-pinned' : ''}${!isEnabled ? ' is-disabled' : ''}`;
+
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'lens-chip-check';
+      chk.checked = isEnabled;
+      chk.setAttribute('aria-label', `Include ${s.label} in auto-rotate`);
+      chk.title = isEnabled ? `Remove ${s.label} from auto-rotate` : `Include ${s.label} in auto-rotate`;
+      chk.addEventListener('change', () => {
+        if (!latestStatus) return;
+        const curDisabled = new Set<string>(latestStatus.view?.disabled_slides || []);
+        if (chk.checked) {
+          curDisabled.delete(s.id);
+        } else {
+          const remaining = selectableSlides.filter((x) => x.id !== s.id && !curDisabled.has(x.id)).length;
+          if (remaining === 0) {
+            chk.checked = true;
+            showToast('At least one lens must remain enabled for auto-rotate.', 'warn');
+            return;
+          }
+          curDisabled.add(s.id);
+        }
         pushView({
           ...latestStatus.view,
-          active_slide: s.id,
-          auto_cycle: s.id === '' ? true : false,
-        }),
-      );
-      slideWrap.appendChild(b);
+          map_lens: 'auto',
+          disabled_slides: Array.from(curDisabled),
+          set_disabled_slides: true,
+        });
+      });
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'lens-chip-pin';
+      pinBtn.title = isPinned ? `Unpin ${s.label} and resume auto-rotate` : `Pin ${s.label} on air`;
+      pinBtn.innerHTML = `
+        <span class="lens-chip-dot" style="background:${s.dot}" aria-hidden="true"></span>
+        <span class="lens-chip-name">${escapeHtml(s.label)}</span>
+        ${isPinned ? '<svg class="lens-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>' : ''}
+      `;
+      pinBtn.addEventListener('click', () => {
+        if (!latestStatus) return;
+        if (isPinned) {
+          pushView({
+            ...latestStatus.view,
+            active_slide: '',
+            auto_cycle: true,
+            map_lens: 'auto',
+          });
+        } else {
+          pushView({
+            ...latestStatus.view,
+            active_slide: s.id,
+            auto_cycle: false,
+            map_lens: 'auto',
+          });
+        }
+      });
+
+      item.append(chk, pinBtn);
+      slideWrap.appendChild(item);
     });
   }
-  $('btn-cycle-toggle').textContent = view.auto_cycle ? 'Pause Auto-Cycle' : 'Resume Auto-Cycle';
-  $('layout-cycle-pill').textContent = view.auto_cycle ? 'Auto-Cycle On' : 'Paused';
-  $('layout-cycle-pill').className = `badge ${view.auto_cycle ? 'is-live' : 'is-warn'}`;
+  if ($('btn-cycle-toggle-lbl')) {
+    $('btn-cycle-toggle-lbl').textContent = view.auto_cycle ? 'Pause Auto-Cycle' : 'Resume Auto-Cycle';
+  } else if ($('btn-cycle-toggle')) {
+    $('btn-cycle-toggle').textContent = view.auto_cycle ? 'Pause Auto-Cycle' : 'Resume Auto-Cycle';
+  }
+  $('layout-cycle-pill').textContent = slideKey
+    ? `Pinned: ${(SLIDES.find((s) => s.id === slideKey)?.label || slideKey)}`
+    : view.auto_cycle
+      ? `Auto (${enabledCount}/${selectableSlides.length})`
+      : 'Paused';
+  $('layout-cycle-pill').className = `badge ${view.auto_cycle && !slideKey ? 'is-live' : 'is-warn'}`;
   $('chk-track-overlay').checked = view.show_track_overlay !== false;
   $('chk-clean-mode').checked = !!view.clean_mode;
   $('chk-vertical-mode').checked = !!view.vertical_mode;
-  $('sel-lens').value = view.map_lens || 'auto';
 
   updateOverlayTabChrome();
   $('pip-badge').textContent = st.pip?.enabled ? 'Active' : 'Off';
@@ -3650,11 +4126,26 @@ $('add-output-form').addEventListener('submit', async (ev) => {
 $('btn-cycle-toggle').addEventListener('click', () => {
   if (!latestStatus) return;
   const v = latestStatus.view;
-  pushView({ ...v, auto_cycle: !v.auto_cycle, active_slide: !v.auto_cycle ? '' : v.active_slide });
+  pushView({ ...v, auto_cycle: !v.auto_cycle, active_slide: !v.auto_cycle ? '' : v.active_slide, map_lens: 'auto' });
 });
 
-['chk-track-overlay', 'chk-clean-mode', 'chk-vertical-mode', 'sel-lens'].forEach((id) => {
-  $(id).addEventListener('change', () => {
+$('btn-lens-autorotate')?.addEventListener('click', () => {
+  if (!latestStatus) return;
+  pushView({ ...latestStatus.view, active_slide: '', auto_cycle: true, map_lens: 'auto' });
+});
+
+$('btn-lens-enable-all')?.addEventListener('click', () => {
+  if (!latestStatus) return;
+  pushView({
+    ...latestStatus.view,
+    map_lens: 'auto',
+    disabled_slides: [],
+    set_disabled_slides: true,
+  });
+});
+
+['chk-track-overlay', 'chk-clean-mode', 'chk-vertical-mode'].forEach((id) => {
+  $(id)?.addEventListener('change', () => {
     syncVisualStage();
     if (!latestStatus) return;
     pushView({
@@ -3662,14 +4153,41 @@ $('btn-cycle-toggle').addEventListener('click', () => {
       show_track_overlay: $('chk-track-overlay').checked,
       clean_mode: $('chk-clean-mode').checked,
       vertical_mode: $('chk-vertical-mode').checked,
-      map_lens: $('sel-lens').value,
+      map_lens: 'auto',
     });
   });
 });
 
 // Live stage preview updates while typing/dragging
-['ov-title', 'ov-body', 'ov-position', 'ov-color', 'ov-x-pct', 'ov-y-pct', 'pip-enabled', 'pip-url', 'pip-w', 'pip-h-in', 'pip-x', 'pip-y'].forEach((id) => {
+['ov-title', 'ov-body', 'ov-position', 'ov-color', 'ov-x-pct', 'ov-y-pct', 'pip-enabled', 'pip-url', 'pip-w', 'pip-h-in', 'pip-x', 'pip-y', 'poll-enabled', 'poll-interval', 'poll-duration'].forEach((id) => {
   $(id)?.addEventListener('input', syncVisualStage);
+  $(id)?.addEventListener('change', syncVisualStage);
+});
+
+// Stage toolbar 16:9 / 9:16 preview aspect switcher
+document.querySelectorAll<HTMLElement>('[data-stage-aspect]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const nextLayout = btn.dataset.stageAspect === 'vertical' ? 'vertical' : 'normal';
+    if ($('chk-vertical-mode')) $('chk-vertical-mode').checked = nextLayout === 'vertical';
+    setActiveOverlayLayout(nextLayout);
+    syncVisualStage();
+  });
+});
+
+// Clicking any element on the Stage Viewport opens its control section
+document.querySelectorAll<HTMLElement>('#stage-canvas [data-open-ctrl]').forEach((node) => {
+  node.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const key = node.dataset.openCtrl as 'onair' | 'overlay' | 'program' | 'polls' | 'pip' | undefined;
+    if (key) openLiveControlSection(key);
+  });
+});
+
+// Sync viewport hotspots / camera preview whenever collapsible sections toggle
+document.querySelectorAll<HTMLDetailsElement>('#ctrl-accordion-stack details.ctrl-section').forEach((det) => {
+  det.addEventListener('toggle', () => {
+    syncVisualStage();
+  });
 });
 
 document.querySelectorAll<HTMLElement>('#ov-layout-tabs .ov-layout-tab').forEach((tab) => {
@@ -4425,6 +4943,9 @@ function scheduleGuestConfigPush(immediate = false) {
   }
 }
 
+const MIC_ON_ICON = '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>';
+const MIC_OFF_ICON = '<line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/>';
+
 function renderGuestStudioState(st: GuestStudioRuntimeState) {
   const badge = $('onair-badge');
   if (badge) {
@@ -4444,20 +4965,66 @@ function renderGuestStudioState(st: GuestStudioRuntimeState) {
   if ($('onair-status-text')) $('onair-status-text').textContent = st.statusText;
   if ($('btn-onair-go')) $('btn-onair-go').hidden = st.onAir;
   if ($('btn-onair-stop')) $('btn-onair-stop').hidden = !st.onAir;
-  if ($('btn-onair-preview')) {
-    $('btn-onair-preview').textContent = st.previewing ? 'Stop Preview' : 'Start Preview';
+  if ($('btn-onair-preview-lbl')) {
+    $('btn-onair-preview-lbl').textContent = st.previewing ? 'Stop Preview' : 'Start Preview';
   }
-  if ($('btn-onair-screen')) {
-    $('btn-onair-screen').textContent = st.screenSharing ? 'Switch to Camera' : 'Share Screen';
+  if ($('btn-onair-screen-lbl')) {
+    $('btn-onair-screen-lbl').textContent = st.screenSharing ? 'Switch to Camera' : 'Share Screen';
   }
   const muteBtn = $('btn-onair-mute') as HTMLButtonElement | null;
   if (muteBtn) {
     muteBtn.disabled = !st.previewing && !st.onAir;
-    muteBtn.textContent = st.muted ? 'Unmute Mic' : 'Mute Mic';
   }
-  const topPill = $('topbar-onair-pill');
-  if (topPill) topPill.hidden = !st.onAir;
-  if ($('btn-topbar-mute')) $('btn-topbar-mute').textContent = st.muted ? 'Unmute' : 'Mute';
+  if ($('btn-onair-mute-lbl')) {
+    $('btn-onair-mute-lbl').textContent = st.muted ? 'Unmute Mic' : 'Mute Mic';
+  }
+
+  // Viewport-fixed floating On-Air dock (always visible whenever sending/previewing audio or video)
+  const dock = $('floating-onair-dock');
+  const activeFeed = st.onAir || st.previewing;
+  if (dock) {
+    dock.hidden = !activeFeed;
+    dock.classList.toggle('is-onair', st.onAir);
+    dock.classList.toggle('is-preview', !st.onAir && st.previewing);
+    document.body.classList.toggle('has-floating-onair', activeFeed);
+  }
+  if ($('floating-onair-av-fallback')) {
+    $('floating-onair-av-fallback').hidden = st.videoActive;
+  }
+  const flVid = $('floating-onair-video') as HTMLVideoElement | null;
+  if (flVid) {
+    flVid.hidden = !st.videoActive;
+    flVid.style.transform = $('onair-mirror')?.checked ? 'scaleX(-1)' : '';
+  }
+  if ($('floating-onair-pill')) {
+    $('floating-onair-pill').textContent = st.onAir ? 'ON AIR' : 'PREVIEW';
+  }
+  if ($('floating-onair-meta')) {
+    const lay = guestLayoutLabel(activeGuestLayout);
+    $('floating-onair-meta').textContent = st.onAir
+      ? `${lay} · ${st.peerCount}v`
+      : lay;
+  }
+  const flMute = $('btn-floating-mute') as HTMLButtonElement | null;
+  if (flMute) {
+    flMute.classList.toggle('is-muted', st.muted);
+    flMute.setAttribute('aria-label', st.muted ? 'Unmute microphone' : 'Mute microphone');
+    flMute.title = st.muted ? 'Unmute microphone' : 'Mute microphone';
+  }
+  if ($('floating-mute-icon')) {
+    $('floating-mute-icon').innerHTML = st.muted ? MIC_OFF_ICON : MIC_ON_ICON;
+  }
+  const flStop = $('btn-floating-stop') as HTMLButtonElement | null;
+  if (flStop) {
+    flStop.setAttribute('aria-label', st.onAir ? 'End On Air' : 'Stop Preview');
+    flStop.title = st.onAir ? 'End On Air' : 'Stop Preview';
+  }
+
+  // Keep stage viewport preview and pipeline node badge synchronized
+  syncVisualStage();
+  if (latestStatus) {
+    renderPipelineAndDetails(latestStatus);
+  }
 }
 
 const guestStudio = new GuestStudioPublisher({
@@ -4465,11 +5032,16 @@ const guestStudio = new GuestStudioPublisher({
   onLevelChange: (pct) => {
     const fill = $('onair-vu-fill');
     if (fill) fill.style.width = `${pct}%`;
+    const flFill = $('floating-onair-vu');
+    if (flFill) flFill.style.width = `${pct}%`;
   },
   onError: (msg) => showToast(msg, 'error'),
 });
 
 guestStudio.attachPreviewElement($('onair-preview-video') as HTMLVideoElement | null);
+guestStudio.attachPreviewElement($('pv-guest-pip-video') as HTMLVideoElement | null);
+guestStudio.attachPreviewElement($('pv-guest-full-video') as HTMLVideoElement | null);
+guestStudio.attachPreviewElement($('floating-onair-video') as HTMLVideoElement | null);
 
 async function populateGuestDevices() {
   try {
@@ -4596,11 +5168,19 @@ $('btn-onair-go')?.addEventListener('click', async () => {
 });
 
 const handleEndOnAir = () => {
-  guestStudio.stopOnAir();
-  showToast('On-Air broadcast ended', 'info');
+  if (guestStudio.getState().onAir) {
+    guestStudio.stopOnAir();
+    showToast('On-Air broadcast ended', 'info');
+  } else {
+    guestStudio.stopPreview();
+    showToast('Preview stopped', 'info');
+  }
 };
 $('btn-onair-stop')?.addEventListener('click', handleEndOnAir);
-$('btn-topbar-stop')?.addEventListener('click', handleEndOnAir);
+$('btn-floating-stop')?.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  handleEndOnAir();
+});
 
 const handleToggleMute = () => {
   const next = !guestStudio.getState().muted;
@@ -4608,7 +5188,20 @@ const handleToggleMute = () => {
   scheduleGuestConfigPush(true);
 };
 $('btn-onair-mute')?.addEventListener('click', handleToggleMute);
-$('btn-topbar-mute')?.addEventListener('click', handleToggleMute);
+$('btn-floating-mute')?.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  handleToggleMute();
+});
+
+$('floating-onair-open')?.addEventListener('click', () => {
+  openLiveControlSection('onair');
+});
+$('floating-onair-open')?.addEventListener('keydown', (ev: KeyboardEvent) => {
+  if (ev.key === 'Enter' || ev.key === ' ') {
+    ev.preventDefault();
+    openLiveControlSection('onair');
+  }
+});
 
 document.querySelectorAll('#onair-layout-group [data-guest-layout]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -4616,20 +5209,35 @@ document.querySelectorAll('#onair-layout-group [data-guest-layout]').forEach((bt
     document.querySelectorAll('#onair-layout-group [data-guest-layout]').forEach((b) => {
       b.classList.toggle('is-active', b.getAttribute('data-guest-layout') === activeGuestLayout);
     });
+    syncVisualStage();
     scheduleGuestConfigPush(true);
   });
 });
 
-$('onair-corner')?.addEventListener('change', () => scheduleGuestConfigPush(true));
-$('onair-label')?.addEventListener('input', () => scheduleGuestConfigPush(false));
-$('onair-mirror')?.addEventListener('change', () => {
-  const pv = $('onair-preview-video') as HTMLVideoElement | null;
-  if (pv) pv.style.transform = $('onair-mirror')?.checked ? 'scaleX(-1)' : '';
+$('onair-corner')?.addEventListener('change', () => {
+  syncVisualStage();
   scheduleGuestConfigPush(true);
 });
-$('onair-hud-full')?.addEventListener('change', () => scheduleGuestConfigPush(true));
+$('onair-label')?.addEventListener('input', () => {
+  syncVisualStage();
+  scheduleGuestConfigPush(false);
+});
+$('onair-mirror')?.addEventListener('change', () => {
+  const mirror = $('onair-mirror')?.checked ? 'scaleX(-1)' : '';
+  ['onair-preview-video', 'pv-guest-pip-video', 'pv-guest-full-video', 'floating-onair-video'].forEach((id) => {
+    const pv = $(id) as HTMLVideoElement | null;
+    if (pv) pv.style.transform = mirror;
+  });
+  syncVisualStage();
+  scheduleGuestConfigPush(true);
+});
+$('onair-hud-full')?.addEventListener('change', () => {
+  syncVisualStage();
+  scheduleGuestConfigPush(true);
+});
 $('onair-scale')?.addEventListener('input', () => {
   if ($('onair-scale-lbl')) $('onair-scale-lbl').textContent = `${$('onair-scale').value}%`;
+  syncVisualStage();
   scheduleGuestConfigPush(false);
 });
 $('onair-duck')?.addEventListener('input', () => {
@@ -4638,6 +5246,7 @@ $('onair-duck')?.addEventListener('input', () => {
 });
 $('onair-gain')?.addEventListener('input', () => {
   if ($('onair-gain-lbl')) $('onair-gain-lbl').textContent = `${$('onair-gain').value}%`;
+  syncVisualStage();
   scheduleGuestConfigPush(false);
 });
 $('onair-delay')?.addEventListener('input', () => {
@@ -4733,6 +5342,12 @@ $('btn-reload-viewer-outdated')?.addEventListener('click', (ev) => {
 const detailPanel = $('node-detail-panel');
 if (detailPanel) {
   detailPanel.addEventListener('click', async (ev) => {
+    const openCtrlBtn = ev.target.closest('button[data-open-control-node]');
+    if (openCtrlBtn) {
+      openLiveControlSection();
+      return;
+    }
+
     const reloadBrowserBtn = ev.target.closest('button[data-reload-browser]') as HTMLButtonElement | null;
     if (reloadBrowserBtn) {
       await handleReloadBrowser(reloadBrowserBtn);
@@ -4841,9 +5456,9 @@ document.addEventListener('keydown', (ev) => {
   }
   if (inInput || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === '1') navigateTo('/', true);
-  else if (ev.key === '2') navigateTo('/stage', true);
-  else if (ev.key === '3') navigateTo('/destinations', true);
-  else if (ev.key === '4') navigateTo('/activity', true);
+  else if (ev.key === '2') navigateTo('/destinations', true);
+  else if (ev.key === '3') navigateTo('/activity', true);
+  else if (ev.key === 'c' && currentRoute === '/') openLiveControlSection();
   else if (ev.key === '/' && currentRoute === '/activity') {
     ev.preventDefault();
     const input = activeActivityTab === 'logs' ? $('log-search') : $('chat-search');

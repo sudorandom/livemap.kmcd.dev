@@ -29,6 +29,7 @@ interface BroadcastDeckProps {
   onActiveSlideChange?: (slide: SlideId) => void;
   controlledSlide?: SlideId | null;
   autoCyclePaused?: boolean;
+  disabledSlides?: SlideId[];
 }
 
 export type { SlideId } from '../engine/slideRotation';
@@ -716,6 +717,7 @@ export function BroadcastDeck({
   onActiveSlideChange,
   controlledSlide = null,
   autoCyclePaused = false,
+  disabledSlides = [],
 }: BroadcastDeckProps) {
   const {
     connectionState,
@@ -851,26 +853,40 @@ export function BroadcastDeck({
     (flappingNetworkCount ?? 0) > 0 ||
     (pinnedSlide === 'flappiest' && flappingNetworkCount === 0);
 
+  const effectivePinnedSlide = controlledSlide ?? pinnedSlide;
+
   const availableSet = useMemo(() => {
+    const disabled = new Set<SlideId>(disabledSlides);
     const s = new Set<SlideId>();
     if (hasStatesReady) s.add('states');
     // Alerts now live permanently as outskirt cards on the map; only include alert slides if explicitly URL-pinned
     if (pinnedSlide === 'disruptions' && hasDisruptions) s.add('disruptions');
     if (pinnedSlide === 'warnings' && hasWarnings) s.add('warnings');
     if (hasFlappiest) s.add('flappiest');
-    if (hasMitigations || pinnedSlide === 'ddos') s.add('ddos');
-    if (hasSeizures || pinnedSlide === 'seizures') s.add('seizures');
-    if (hasLatency || pinnedSlide === 'latency') s.add('latency');
-    if (hasVulnerabilities || pinnedSlide === 'vulnerabilities') s.add('vulnerabilities');
+    if (hasMitigations || effectivePinnedSlide === 'ddos') s.add('ddos');
+    if (hasSeizures || effectivePinnedSlide === 'seizures') s.add('seizures');
+    if (hasLatency || effectivePinnedSlide === 'latency') s.add('latency');
+    if (hasVulnerabilities || effectivePinnedSlide === 'vulnerabilities') s.add('vulnerabilities');
     if (hasCountries) s.add('countries');
     if (hasRpki) s.add('rpki');
     if (hasIpv6) s.add('ipv6');
     if (hasBackbone) s.add('backbone');
     // Keep states as a single fallback placeholder only when no other slide has data yet
     if (s.size === 0) s.add('states');
-    return s;
+
+    // Apply coordinator auto-rotate lens filter (never hides an explicitly pinned slide)
+    const filtered = new Set<SlideId>();
+    for (const id of s) {
+      if (!disabled.has(id) || id === effectivePinnedSlide) {
+        filtered.add(id);
+      }
+    }
+    if (effectivePinnedSlide) filtered.add(effectivePinnedSlide);
+    return filtered.size > 0 ? filtered : s;
   }, [
     pinnedSlide,
+    effectivePinnedSlide,
+    disabledSlides,
     hasStatesReady,
     hasDisruptions,
     hasWarnings,
@@ -891,7 +907,6 @@ export function BroadcastDeck({
   const [slideEpoch, setSlideEpoch] = useState(0);
   const lastAdvance = useRef(advanceSignal);
   const lastResume = useRef(resumeSignal);
-  const effectivePinnedSlide = controlledSlide ?? pinnedSlide;
   const current = effectivePinnedSlide && availableSet.has(effectivePinnedSlide)
     ? { slide: effectivePinnedSlide }
     : availableSet.has(rotation.slide) ? rotation : nextSlide(rotation, availableSet, manualMode);

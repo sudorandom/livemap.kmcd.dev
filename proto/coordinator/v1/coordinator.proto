@@ -188,6 +188,8 @@ message ViewState {
     bool clean_mode = 4;
     bool vertical_mode = 5;
     bool show_track_overlay = 6;
+    // Slide/lens IDs excluded from automatic rotation (empty = all enabled).
+    repeated string disabled_slides = 7;
 }
 
 message OverlayMessageConfig {
@@ -584,6 +586,9 @@ message ViewCommand {
     optional bool clean_mode = 4;
     optional bool vertical_mode = 5;
     optional bool show_track_overlay = 6;
+    repeated string disabled_slides = 7;
+    // When true, replaces the persisted disabled_slides list (allowing clearing back to empty).
+    optional bool set_disabled_slides = 8;
 }
 
 message ViewerHello {

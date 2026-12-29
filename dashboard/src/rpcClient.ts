@@ -294,6 +294,7 @@ function mapView(v?: ViewState) {
     clean_mode: !!v?.cleanMode,
     vertical_mode: !!v?.verticalMode,
     show_track_overlay: v ? v.showTrackOverlay : true,
+    disabled_slides: Array.isArray(v?.disabledSlides) ? [...v.disabledSlides] : [],
   };
 }
 
@@ -968,6 +969,8 @@ export const rpc = {
     clean_mode?: boolean;
     vertical_mode?: boolean;
     show_track_overlay?: boolean;
+    disabled_slides?: string[];
+    set_disabled_slides?: boolean;
   }) {
     const res = await coordinatorClient.controlView({
       setSlide: next.active_slide,
@@ -976,6 +979,8 @@ export const rpc = {
       cleanMode: next.clean_mode,
       verticalMode: next.vertical_mode,
       showTrackOverlay: next.show_track_overlay,
+      disabledSlides: next.disabled_slides,
+      setDisabledSlides: next.set_disabled_slides,
     });
     return mapView(res);
   },

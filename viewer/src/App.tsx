@@ -281,6 +281,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
     controlledSlide: null,
     autoCyclePaused: false,
     mapLens: null,
+    disabledSlides: [],
     cleanMode: initialConfig.cleanMode,
     verticalMode: initialConfig.verticalMode,
     showTrackOverlay: !initialConfig.cleanMode,
@@ -837,6 +838,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
           onActiveSlideChange={setActiveSlide}
           controlledSlide={remoteState.controlledSlide}
           autoCyclePaused={remoteState.autoCyclePaused}
+          disabledSlides={remoteState.disabledSlides}
           track={remoteState.track}
           showTrackOverlay={remoteState.showTrackOverlay}
           mapSlot={mapStage}
@@ -987,6 +989,7 @@ function BroadcastApp({ initialConfig }: { initialConfig: ViewerConfig }) {
               onActiveSlideChange={setActiveSlide}
               controlledSlide={remoteState.controlledSlide}
               autoCyclePaused={remoteState.autoCyclePaused}
+              disabledSlides={remoteState.disabledSlides}
             />
           )}
         </div>

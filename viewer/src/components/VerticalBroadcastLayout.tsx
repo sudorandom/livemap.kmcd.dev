@@ -16,6 +16,7 @@ interface VerticalBroadcastLayoutProps {
   onActiveSlideChange: (slide: SlideId) => void;
   controlledSlide?: SlideId | null;
   autoCyclePaused?: boolean;
+  disabledSlides?: SlideId[];
   track?: CoordinatorTrackState | null;
   showTrackOverlay?: boolean;
   mapSlot: ReactNode;
@@ -175,6 +176,7 @@ export function VerticalBroadcastLayout({
   onActiveSlideChange,
   controlledSlide,
   autoCyclePaused,
+  disabledSlides = [],
   track,
   showTrackOverlay,
   mapSlot,
@@ -208,8 +210,11 @@ export function VerticalBroadcastLayout({
     ) {
       list.push('vulnerabilities');
     }
-    return ROTATION_ORDER.filter((s) => list.includes(s));
-  }, [telemetry]);
+    const ordered = ROTATION_ORDER.filter((s) => list.includes(s));
+    const disabled = new Set<SlideId>(disabledSlides);
+    const filtered = ordered.filter((s) => !disabled.has(s));
+    return filtered.length > 0 ? filtered : ordered;
+  }, [telemetry, disabledSlides]);
 
   useEffect(() => {
     if (controlledSlide || autoCyclePaused || availableSlides.length <= 1) return;

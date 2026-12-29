@@ -169,6 +169,8 @@ struct ViewSettings {
     clean_mode: bool,
     vertical_mode: bool,
     show_track_overlay: bool,
+    #[serde(default)]
+    disabled_slides: Vec<String>,
 }
 
 impl Default for ViewSettings {
@@ -180,6 +182,7 @@ impl Default for ViewSettings {
             clean_mode: false,
             vertical_mode: false,
             show_track_overlay: true,
+            disabled_slides: Vec::new(),
         }
     }
 }
@@ -1637,6 +1640,15 @@ impl CoordinatorTrait for CoordinatorRpcImpl {
             if let Some(st) = cmd.show_track_overlay {
                 v.show_track_overlay = st;
             }
+            if cmd.set_disabled_slides.unwrap_or(false) {
+                let mut seen = std::collections::HashSet::new();
+                v.disabled_slides = cmd
+                    .disabled_slides
+                    .into_iter()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                    .collect();
+            }
             v.clone()
         };
         let _ = self.state.db.set_setting_json("view_state", &next);
@@ -3065,6 +3077,7 @@ fn view_to_proto(v: &ViewSettings) -> ViewState {
         clean_mode: v.clean_mode,
         vertical_mode: v.vertical_mode,
         show_track_overlay: v.show_track_overlay,
+        disabled_slides: v.disabled_slides.clone(),
         ..Default::default()
     }
 }

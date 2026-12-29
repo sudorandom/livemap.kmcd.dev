@@ -138,7 +138,7 @@ function createPublishQueue(): RequestQueue {
 
 export class GuestStudioPublisher {
   private readonly cb: GuestStudioCallbacks;
-  private previewVideoEl: HTMLVideoElement | null = null;
+  private previewVideoEls = new Set<HTMLVideoElement>();
   private videoStream: MediaStream | null = null;
   private audioStream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
@@ -163,8 +163,13 @@ export class GuestStudioPublisher {
   }
 
   attachPreviewElement(el: HTMLVideoElement | null): void {
-    this.previewVideoEl = el;
-    this.syncPreviewElement();
+    if (!el) return;
+    this.previewVideoEls.add(el);
+    this.syncSinglePreviewElement(el);
+  }
+
+  getVideoStream(): MediaStream | null {
+    return this.videoStream;
   }
 
   getState(): GuestStudioRuntimeState {
@@ -539,15 +544,21 @@ export class GuestStudioPublisher {
     }
   }
 
-  private syncPreviewElement(): void {
-    const el = this.previewVideoEl;
-    if (!el) return;
+  private syncSinglePreviewElement(el: HTMLVideoElement): void {
     if (this.videoStream) {
-      el.srcObject = this.videoStream;
+      if (el.srcObject !== this.videoStream) {
+        el.srcObject = this.videoStream;
+      }
       el.muted = true;
       void el.play().catch(() => {});
     } else {
       el.srcObject = null;
+    }
+  }
+
+  private syncPreviewElement(): void {
+    for (const el of this.previewVideoEls) {
+      this.syncSinglePreviewElement(el);
     }
   }
 

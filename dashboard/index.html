@@ -42,21 +42,31 @@
         </div>
 
         <nav class="main-nav" aria-label="Coordinator sections">
-          <a href="/" data-route="/" class="nav-tab is-active" aria-current="page">Live Control</a>
-          <a href="/stage" data-route="/stage" class="nav-tab">Stage</a>
-          <a href="/destinations" data-route="/destinations" class="nav-tab">Destinations</a>
+          <a href="/" data-route="/" class="nav-tab is-active" aria-current="page">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="2" />
+              <path d="M16.24 7.76a6 6 0 0 1 0 8.49" />
+              <path d="M7.76 16.24a6 6 0 0 1 0-8.49" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              <path d="M4.93 19.07a10 10 0 0 1 0-14.14" />
+            </svg>
+            <span>Live Control</span>
+          </a>
+          <a href="/destinations" data-route="/destinations" class="nav-tab">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" />
+              <line x1="2" y1="20" x2="2.01" y2="20" />
+            </svg>
+            <span>Destinations</span>
+          </a>
           <a href="/activity" data-route="/activity" class="nav-tab">
-            Activity
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span>Activity</span>
             <span id="nav-chat-badge" class="nav-badge" hidden aria-label="Unread chat messages"></span>
           </a>
         </nav>
-
-        <div id="topbar-onair-pill" class="topbar-onair" hidden>
-          <span class="onair-dot" aria-hidden="true"></span>
-          <span class="onair-lbl">ON AIR</span>
-          <button id="btn-topbar-mute" type="button" class="btn btn-ghost btn-xs">Mute</button>
-          <button id="btn-topbar-stop" type="button" class="btn btn-danger btn-xs">End</button>
-        </div>
       </div>
     </header>
 
@@ -91,34 +101,60 @@
               <span id="pipeline-lag-banner" class="pipeline-lag-banner mono" hidden></span>
             </div>
             <div class="inline-actions">
-              <button id="btn-bulk-restart" type="button" class="btn btn-secondary btn-sm" hidden>Restart All</button>
-              <a href="/destinations/outputs" data-route="/destinations/outputs" class="btn btn-secondary btn-sm">Configure Outputs</a>
+              <button id="btn-bulk-restart" type="button" class="btn btn-secondary btn-sm" hidden>
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                <span>Restart All</span>
+              </button>
+              <a href="/destinations/outputs" data-route="/destinations/outputs" class="btn btn-secondary btn-sm">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span>Configure Outputs</span>
+              </a>
             </div>
           </div>
           <div id="pipeline-graph" class="pipeline-graph">
             <svg id="pipeline-edges" class="pipeline-edges" aria-hidden="true"></svg>
             <div class="pipeline-col">
               <div class="pipeline-col-head">
-                <span class="pipeline-col-title">Collector</span>
+                <span class="pipeline-col-title">
+                  <svg class="col-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                  <span>Collector</span>
+                </span>
                 <span class="pipeline-col-count mono">1</span>
               </div>
               <div id="graph-col-collector" class="pipeline-col-nodes"></div>
+              <div class="pipeline-col-head pipeline-col-subhead">
+                <span class="pipeline-col-title">
+                  <svg class="col-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                  <span>Live Inputs</span>
+                </span>
+                <span class="pipeline-col-count mono">1</span>
+              </div>
+              <div id="graph-col-control" class="pipeline-col-nodes"></div>
             </div>
             <div class="pipeline-col">
               <div class="pipeline-col-head">
-                <span class="pipeline-col-title">Viewers</span>
+                <span class="pipeline-col-title">
+                  <svg class="col-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                  <span>Viewers</span>
+                </span>
                 <span id="graph-viewers-count" class="pipeline-col-count mono">2</span>
               </div>
               <div id="graph-col-viewers" class="pipeline-col-nodes"></div>
               <div class="pipeline-col-head pipeline-col-subhead">
-                <span class="pipeline-col-title">Audio</span>
+                <span class="pipeline-col-title">
+                  <svg class="col-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                  <span>Audio</span>
+                </span>
                 <span id="graph-audio-count" class="pipeline-col-count mono">1</span>
               </div>
               <div id="graph-col-audio" class="pipeline-col-nodes"></div>
             </div>
             <div class="pipeline-col">
               <div class="pipeline-col-head">
-                <span class="pipeline-col-title">Broadcasts</span>
+                <span class="pipeline-col-title">
+                  <svg class="col-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+                  <span>Broadcasts</span>
+                </span>
                 <span id="graph-broadcasts-count" class="pipeline-col-count mono">0</span>
               </div>
               <div id="graph-col-broadcasts" class="pipeline-col-nodes"></div>
@@ -247,6 +283,558 @@
               <ol id="aud-playlist" class="tracklist" aria-label="Coordinator playlist"></ol>
             </div>
           </div>
+
+          <!-- LIVE CONTROL PANEL (expanded when clicking the Live Control node under BGP Collector) -->
+          <div id="node-detail-control" class="node-detail-control" hidden>
+            <!-- Always-expanded Stage Viewport Preview -->
+            <div class="stage-card">
+              <div class="stage-toolbar">
+                <div class="stage-toolbar-left">
+                  <span class="stage-res-badge mono" id="stage-res-badge">3840 × 2160 · 16:9</span>
+                  <div class="stage-aspect-switch" role="group" aria-label="Preview aspect ratio">
+                    <button type="button" id="btn-stage-aspect-16x9" class="stage-aspect-btn is-active" data-stage-aspect="normal" title="Preview 16:9 horizontal layout">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/></svg>
+                      <span>16:9</span>
+                    </button>
+                    <button type="button" id="btn-stage-aspect-9x16" class="stage-aspect-btn" data-stage-aspect="vertical" title="Preview 9:16 vertical layout">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/></svg>
+                      <span>9:16</span>
+                    </button>
+                  </div>
+                </div>
+                <span class="stage-hint">Click any element on the preview to open its controls</span>
+                <button id="btn-cycle-toggle" type="button" class="btn btn-secondary btn-sm">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                  <span id="btn-cycle-toggle-lbl">Pause Auto-Cycle</span>
+                </button>
+              </div>
+              <div class="stage-viewport-wrap">
+                <div id="stage-canvas" class="stage-canvas">
+                  <!-- Real live capture frame behind stage overlays -->
+                  <img id="stage-live-img" class="stage-live-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" aria-hidden="true" hidden />
+                  <div class="stage-grid-fallback" aria-hidden="true"></div>
+
+                  <!-- Full-bleed live guest video (for camera_full & map_pip layouts) -->
+                  <div id="pv-guest-full" class="pv-guest-full" hidden data-open-ctrl="onair" title="Click to open On-Air Studio controls">
+                    <video id="pv-guest-full-video" autoplay playsinline muted></video>
+                    <div id="pv-guest-full-placeholder" class="pv-guest-placeholder">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+                      <span>Full Camera / Screen Feed</span>
+                    </div>
+                  </div>
+
+                  <!-- Map-in-PiP box (shown when layout is map_pip) -->
+                  <div id="pv-map-pip-box" class="pv-map-pip-box corner-bottom_right" hidden data-open-ctrl="onair" title="Live Map PiP · Click to adjust in On-Air Studio">
+                    <img id="pv-map-pip-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" hidden />
+                    <div class="pv-map-pip-tag mono">LIVE MAP</div>
+                  </div>
+
+                  <!-- Top-left title badge -->
+                  <div id="pv-brand-badge" class="pv-brand-badge" data-open-ctrl="program" title="Click to open Live Program Controls">
+                    <span class="pv-live-dot"></span>
+                    <span>livemap.kmcd.dev</span>
+                    <span class="pv-live-tag mono">LIVE</span>
+                  </div>
+
+                  <!-- Top-right soundtrack pill -->
+                  <div id="pv-track-pill" class="pv-track-pill" data-open-ctrl="program" title="Click to toggle track overlay in Live Program Controls">
+                    <svg class="pv-mini-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    <span id="pv-track-name" class="pv-track-name">Soundtrack</span>
+                  </div>
+
+                  <!-- Clickable placement hotspots for Custom Overlay (shown when Overlay section is open) -->
+                  <button type="button" class="pv-hotspot pos-top_left" data-ov-pos="top_left" title="Place message top-left">Top Left</button>
+                  <button type="button" class="pv-hotspot pos-top_center" data-ov-pos="top_center" title="Place message top-center">Top Center</button>
+                  <button type="button" class="pv-hotspot pos-top_right" data-ov-pos="top_right" title="Place message top-right">Top Right</button>
+                  <button type="button" class="pv-hotspot pos-above_deck" data-ov-pos="above_deck" title="Place message above lower-third">Above Deck</button>
+                  <button type="button" class="pv-hotspot pos-bottom_right" data-ov-pos="bottom_right" title="Place message bottom-right">Bottom Right</button>
+
+                  <!-- Live Custom Overlay preview (draggable) -->
+                  <div id="pv-overlay-box" class="pv-overlay-box pos-above_deck" hidden title="Drag to reposition · Click to edit Overlay Message">
+                    <div class="pv-overlay-head">
+                      <span id="pv-overlay-dot" class="pv-overlay-dot"></span>
+                      <span id="pv-overlay-title"></span>
+                    </div>
+                    <div id="pv-overlay-body" class="pv-overlay-body"></div>
+                  </div>
+
+                  <!-- Live Poll / Poll Preview overlay (bottom-left above deck in 16:9, top in 9:16) -->
+                  <div id="pv-poll-box" class="pv-poll-box" hidden data-open-ctrl="polls" title="Click to open Periodic Stream Polls controls">
+                    <div class="pv-poll-head">
+                      <span class="pv-poll-head-left">
+                        <span id="pv-poll-dot" class="pv-poll-dot"></span>
+                        <span id="pv-poll-kicker" class="pv-poll-kicker">LIVE POLL</span>
+                      </span>
+                      <span id="pv-poll-timer" class="pv-poll-timer mono">5:00</span>
+                    </div>
+                    <div id="pv-poll-question" class="pv-poll-question">What is the live round-trip ping between New York and Frankfurt?</div>
+                    <div id="pv-poll-answer" class="pv-poll-answer" hidden>
+                      <div id="pv-poll-answer-headline" class="pv-poll-answer-headline mono"></div>
+                      <div id="pv-poll-answer-detail" class="pv-poll-answer-detail mono"></div>
+                    </div>
+                    <div id="pv-poll-options" class="pv-poll-options"></div>
+                  </div>
+
+                  <!-- Live On-Air Studio Camera PiP preview -->
+                  <div id="pv-guest-pip-box" class="pv-guest-pip-box corner-bottom_right" hidden data-open-ctrl="onair" title="On-Air Camera PiP · Click to open On-Air Studio">
+                    <video id="pv-guest-pip-video" autoplay playsinline muted></video>
+                    <div id="pv-guest-pip-placeholder" class="pv-guest-placeholder">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+                      <span>Camera PiP</span>
+                    </div>
+                    <div class="pv-guest-pip-chrome">
+                      <span id="pv-guest-pip-tag" class="pv-guest-pip-tag">PREVIEW</span>
+                      <span id="pv-guest-pip-label" class="pv-guest-pip-label">Kevin</span>
+                    </div>
+                  </div>
+
+                  <!-- Draggable PiP Website preview -->
+                  <div id="pv-pip-box" class="pv-pip-box" hidden title="Drag to reposition · Click to edit Website PiP">
+                    <div class="pv-pip-bar">
+                      <span class="mono">PiP</span>
+                      <span id="pv-pip-dims" class="mono">960×540</span>
+                    </div>
+                    <div id="pv-pip-url" class="pv-pip-url mono">https://radar.cloudflare.com/</div>
+                  </div>
+
+                  <!-- Lower-third deck preview -->
+                  <div id="pv-deck" class="pv-deck" data-open-ctrl="program" title="Click to open Live Program Controls">
+                    <div class="pv-deck-left">
+                      <span id="pv-deck-dot" class="pv-deck-dot"></span>
+                      <span id="pv-deck-title">BGP EVENTS</span>
+                    </div>
+                    <div class="pv-deck-bars" aria-hidden="true">
+                      <span></span><span></span><span></span>
+                    </div>
+                    <div id="pv-deck-mode" class="pv-deck-mode mono">AUTO</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 5 Collapsible Control Sections (all collapsed by default) -->
+            <div class="ctrl-accordion-stack" id="ctrl-accordion-stack">
+              <!-- 1. On-Air Studio -->
+              <details class="ctrl-section" data-ctrl-section="onair">
+                <summary class="ctrl-section-summary">
+                  <div class="ctrl-summary-left">
+                    <span class="ctrl-icon is-red" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+                    </span>
+                    <div class="ctrl-summary-text">
+                      <span class="ctrl-summary-title">On-Air Studio</span>
+                      <span id="ctrl-sum-onair" class="ctrl-summary-sub">Camera, OBS virtual cam, or screen + mic directly on stream</span>
+                    </div>
+                  </div>
+                  <div class="ctrl-summary-right">
+                    <span id="onair-badge" class="badge is-neutral">Off Air</span>
+                    <svg class="ctrl-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  </div>
+                </summary>
+                <div class="ctrl-section-body">
+                  <div class="onair-grid">
+                    <div class="onair-preview-col">
+                      <div class="onair-video-frame">
+                        <video id="onair-preview-video" autoplay playsinline muted></video>
+                        <div id="onair-preview-placeholder" class="onair-placeholder">
+                          <svg class="placeholder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+                          <span>Camera / OBS Preview</span>
+                          <small>Click Start Preview or Go On Air</small>
+                        </div>
+                        <span id="onair-live-tag" class="onair-live-tag" hidden>ON AIR</span>
+                      </div>
+                      <div class="onair-vu-row">
+                        <span class="field-note mono">MIC</span>
+                        <div class="onair-vu-track">
+                          <div id="onair-vu-fill" class="onair-vu-fill" style="width: 0%;"></div>
+                        </div>
+                        <span id="onair-status-text" class="field-note mono">Preview off</span>
+                      </div>
+                      <div class="form-btns" style="margin-top: 0.45rem;">
+                        <button id="btn-onair-go" type="button" class="btn btn-primary btn-sm">
+                          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
+                          <span>Go On Air</span>
+                        </button>
+                        <button id="btn-onair-stop" type="button" class="btn btn-danger btn-sm" hidden>
+                          <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                          <span>End On Air</span>
+                        </button>
+                        <button id="btn-onair-preview" type="button" class="btn btn-secondary btn-sm">
+                          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                          <span id="btn-onair-preview-lbl">Start Preview</span>
+                        </button>
+                        <button id="btn-onair-screen" type="button" class="btn btn-secondary btn-sm">
+                          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                          <span id="btn-onair-screen-lbl">Share Screen</span>
+                        </button>
+                        <button id="btn-onair-mute" type="button" class="btn btn-ghost btn-sm" disabled>
+                          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                          <span id="btn-onair-mute-lbl">Mute Mic</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="onair-controls-col settings-form">
+                      <div>
+                        <span class="field-label">Broadcast Layout</span>
+                        <div class="onair-layout-grid" id="onair-layout-group" role="group" aria-label="Broadcast layout mode">
+                          <button type="button" class="chip-btn" data-guest-layout="map_only">
+                            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/></svg>
+                            <span>Map Only</span>
+                          </button>
+                          <button type="button" class="chip-btn is-active" data-guest-layout="camera_pip">
+                            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="12" y="12" width="7" height="6" rx="1"/></svg>
+                            <span>Camera PiP</span>
+                          </button>
+                          <button type="button" class="chip-btn" data-guest-layout="map_pip">
+                            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="5" y="12" width="7" height="6" rx="1"/></svg>
+                            <span>Map in PiP</span>
+                          </button>
+                          <button type="button" class="chip-btn" data-guest-layout="camera_full">
+                            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+                            <span>Full Camera</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="form-grid cols-2">
+                        <label class="field">
+                          <span class="field-label">Camera / OBS Virtual Cam</span>
+                          <select id="onair-cam-select">
+                            <option value="">Default camera</option>
+                          </select>
+                        </label>
+                        <label class="field">
+                          <span class="field-label">Microphone</span>
+                          <select id="onair-mic-select">
+                            <option value="">Default microphone</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div class="form-grid cols-2">
+                        <label class="field">
+                          <span class="field-label">PiP Corner</span>
+                          <select id="onair-corner">
+                            <option value="bottom_right">Bottom Right</option>
+                            <option value="bottom_left">Bottom Left</option>
+                            <option value="top_right">Top Right</option>
+                            <option value="top_left">Top Left</option>
+                          </select>
+                        </label>
+                        <label class="field">
+                          <span class="field-label">On-Air Label</span>
+                          <input id="onair-label" type="text" placeholder="Kevin" value="Kevin" />
+                        </label>
+                      </div>
+
+                      <div class="form-grid cols-2">
+                        <label class="slider-field">
+                          <span class="field-label">PiP Size <strong id="onair-scale-lbl" class="mono">28%</strong></span>
+                          <input id="onair-scale" type="range" min="16" max="48" value="28" />
+                        </label>
+                        <label class="slider-field">
+                          <span class="field-label">Music Ducking <strong id="onair-duck-lbl" class="mono">-14 dB</strong></span>
+                          <input id="onair-duck" type="range" min="-36" max="0" step="1" value="-14" />
+                        </label>
+                      </div>
+
+                      <div class="form-grid cols-2">
+                        <label class="slider-field">
+                          <span class="field-label">Mic Gain <strong id="onair-gain-lbl" class="mono">100%</strong></span>
+                          <input id="onair-gain" type="range" min="0" max="200" step="5" value="100" />
+                        </label>
+                        <label class="slider-field">
+                          <span class="field-label">Lip-Sync Delay <strong id="onair-delay-lbl" class="mono">150 ms</strong></span>
+                          <input id="onair-delay" type="range" min="0" max="600" step="10" value="150" />
+                        </label>
+                      </div>
+
+                      <div class="inline-actions" style="flex-wrap: wrap; gap: 0.9rem;">
+                        <label class="check-label">
+                          <input id="onair-mirror" type="checkbox" />
+                          <span>Mirror camera</span>
+                        </label>
+                        <label class="check-label">
+                          <input id="onair-hud-full" type="checkbox" checked />
+                          <span>Keep title bug on Full Camera</span>
+                        </label>
+                        <button id="btn-onair-refresh-devs" type="button" class="btn btn-ghost btn-sm">
+                          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                          <span>Refresh Devices</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <!-- 2. Overlay Message -->
+              <details class="ctrl-section" data-ctrl-section="overlay">
+                <summary class="ctrl-section-summary">
+                  <div class="ctrl-summary-left">
+                    <span class="ctrl-icon is-blue" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
+                    </span>
+                    <div class="ctrl-summary-text">
+                      <span class="ctrl-summary-title">Overlay Message</span>
+                      <span id="ctrl-sum-overlay" class="ctrl-summary-sub">Draggable banner callouts for 16:9 and 9:16 layouts</span>
+                    </div>
+                  </div>
+                  <div class="ctrl-summary-right">
+                    <span id="overlay-badge" class="badge is-neutral">Hidden</span>
+                    <svg class="ctrl-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  </div>
+                </summary>
+                <div class="ctrl-section-body">
+                  <div class="ov-layout-tabs" id="ov-layout-tabs" role="tablist" aria-label="Overlay layout target">
+                    <button type="button" class="ov-layout-tab is-active" data-ov-layout="normal" role="tab" aria-selected="true">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/></svg>
+                      <span>Normal (16:9)</span>
+                      <span id="ov-tab-dot-normal" class="ov-tab-dot" hidden></span>
+                    </button>
+                    <button type="button" class="ov-layout-tab" data-ov-layout="vertical" role="tab" aria-selected="false">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/></svg>
+                      <span>Vertical (9:16)</span>
+                      <span id="ov-tab-dot-vertical" class="ov-tab-dot" hidden></span>
+                    </button>
+                  </div>
+                  <form id="overlay-form" class="settings-form">
+                    <div class="form-grid cols-2">
+                      <label class="field">
+                        <span class="field-label">Heading</span>
+                        <input id="ov-title" type="text" placeholder="Breaking Routing Event" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Position</span>
+                        <select id="ov-position">
+                          <option value="above_deck">Above Lower-Third</option>
+                          <option value="top_center">Top Center</option>
+                          <option value="top_left">Top Left</option>
+                          <option value="top_right">Top Right</option>
+                          <option value="bottom_right">Bottom Right</option>
+                          <option value="custom">Custom (Dragged)</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label class="field">
+                      <span class="field-label">Message</span>
+                      <textarea id="ov-body" rows="2" placeholder="Message displayed on stream..."></textarea>
+                    </label>
+                    <div class="form-grid cols-2">
+                      <label class="field">
+                        <span class="field-label">TTL (min) <em class="field-note">0 = stay</em></span>
+                        <input id="ov-minutes" type="number" min="0" max="1440" value="0" />
+                      </label>
+                      <div class="swatch-row">
+                        <span class="field-label">Accent</span>
+                        <div class="swatches" id="ov-swatches">
+                          <button type="button" class="swatch" data-color="#3b82f6" style="background:#3b82f6" aria-label="Blue"></button>
+                          <button type="button" class="swatch" data-color="#ef4444" style="background:#ef4444" aria-label="Red"></button>
+                          <button type="button" class="swatch" data-color="#eab308" style="background:#eab308" aria-label="Amber"></button>
+                          <button type="button" class="swatch" data-color="#a855f7" style="background:#a855f7" aria-label="Purple"></button>
+                          <button type="button" class="swatch" data-color="#22c55e" style="background:#22c55e" aria-label="Green"></button>
+                        </div>
+                        <input id="ov-color" type="color" value="#3b82f6" class="color-mini" aria-label="Custom accent color" />
+                      </div>
+                    </div>
+                    <div class="form-grid cols-2" id="ov-coords-row">
+                      <label class="field">
+                        <span class="field-label">Left (%)</span>
+                        <input id="ov-x-pct" type="number" min="0" max="95" step="0.5" value="50" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Top (%)</span>
+                        <input id="ov-y-pct" type="number" min="0" max="95" step="0.5" value="75" />
+                      </label>
+                    </div>
+                    <div class="form-btns">
+                      <button type="submit" class="btn btn-primary btn-sm" id="btn-ov-submit">Show on 16:9</button>
+                      <button id="btn-ov-clear" type="button" class="btn btn-secondary btn-sm">Hide</button>
+                      <button id="btn-ov-reset" type="button" class="btn btn-ghost btn-sm">Clear Draft</button>
+                      <button id="btn-ov-copy" type="button" class="btn btn-secondary btn-sm" title="Copy heading, message, and accent color to the other layout">Copy to 9:16</button>
+                    </div>
+                  </form>
+                </div>
+              </details>
+
+              <!-- 3. Live Program Controls -->
+              <details class="ctrl-section" data-ctrl-section="program">
+                <summary class="ctrl-section-summary">
+                  <div class="ctrl-summary-left">
+                    <span class="ctrl-icon is-cyan" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                    </span>
+                    <div class="ctrl-summary-text">
+                      <span class="ctrl-summary-title">Live Program Controls</span>
+                      <span id="ctrl-sum-program" class="ctrl-summary-sub">Pin lower-third slides, map lenses, and HUD toggles</span>
+                    </div>
+                  </div>
+                  <div class="ctrl-summary-right">
+                    <span id="layout-cycle-pill" class="badge is-live">Auto-Cycle On</span>
+                    <svg class="ctrl-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  </div>
+                </summary>
+                <div class="ctrl-section-body">
+                  <div class="lens-control-head">
+                    <div class="lens-control-head-left">
+                      <button id="btn-lens-autorotate" type="button" class="chip-btn is-active" title="Resume automatic rotation across enabled lenses">
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                        <span>Auto-Rotate</span>
+                      </button>
+                      <span id="lens-rotation-count" class="panel-hint mono">10 of 10 lenses enabled</span>
+                    </div>
+                    <div class="lens-control-head-right">
+                      <span class="panel-hint">Check to include in rotation · Click name to pin</span>
+                      <button id="btn-lens-enable-all" type="button" class="btn btn-ghost btn-xs" hidden>Enable All</button>
+                    </div>
+                  </div>
+                  <div id="slide-buttons" class="lens-grid" role="group" aria-label="Map lenses and auto-rotation"></div>
+                  <div class="toggle-row">
+                    <label class="check-label">
+                      <input id="chk-track-overlay" type="checkbox" checked />
+                      <span>Show Track Title</span>
+                    </label>
+                    <label class="check-label">
+                      <input id="chk-clean-mode" type="checkbox" />
+                      <span>Clean Map (No HUD)</span>
+                    </label>
+                    <label class="check-label">
+                      <input id="chk-vertical-mode" type="checkbox" />
+                      <span>Vertical Layout (9:16)</span>
+                    </label>
+                  </div>
+                </div>
+              </details>
+
+              <!-- 4. Periodic Stream Polls -->
+              <details class="ctrl-section" data-ctrl-section="polls">
+                <summary class="ctrl-section-summary">
+                  <div class="ctrl-summary-left">
+                    <span class="ctrl-icon is-green" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                    </span>
+                    <div class="ctrl-summary-text">
+                      <span class="ctrl-summary-title">Periodic Stream Polls</span>
+                      <span id="ctrl-sum-polls" class="ctrl-summary-sub">Scheduled interactive polls synced across YouTube and Twitch</span>
+                    </div>
+                  </div>
+                  <div class="ctrl-summary-right">
+                    <span id="poll-badge" class="badge is-neutral">Off</span>
+                    <svg class="ctrl-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  </div>
+                </summary>
+                <div class="ctrl-section-body">
+                  <form id="poll-form" class="settings-form">
+                    <label class="check-label">
+                      <input id="poll-enabled" type="checkbox" checked />
+                      <span>Run periodic polls automatically</span>
+                    </label>
+                    <div class="form-grid cols-2">
+                      <label class="field">
+                        <span class="field-label">Interval (min)</span>
+                        <input id="poll-interval" type="number" min="5" max="240" value="30" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Open Duration (min)</span>
+                        <input id="poll-duration" type="number" min="1" max="15" value="5" />
+                      </label>
+                    </div>
+                    <div class="form-grid cols-2">
+                      <label class="check-label">
+                        <input id="poll-yt" type="checkbox" checked />
+                        <span>YouTube Poll</span>
+                      </label>
+                      <label class="check-label">
+                        <input id="poll-tw" type="checkbox" checked />
+                        <span>Twitch Chat</span>
+                      </label>
+                    </div>
+                    <div id="poll-status-text" class="field-note">Polls idle.</div>
+                    <div class="form-btns">
+                      <button type="submit" class="btn btn-primary btn-sm">
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                        <span>Save</span>
+                      </button>
+                      <button id="btn-poll-start" type="button" class="btn btn-secondary btn-sm">
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                        <span>Start Poll Now</span>
+                      </button>
+                      <button id="btn-poll-reveal" type="button" class="btn btn-ghost btn-sm" hidden>Reveal Answer</button>
+                      <button id="btn-poll-cancel" type="button" class="btn btn-ghost btn-sm" hidden>Cancel</button>
+                    </div>
+                  </form>
+                </div>
+              </details>
+
+              <!-- 5. Website Picture-in-Picture -->
+              <details class="ctrl-section" data-ctrl-section="pip">
+                <summary class="ctrl-section-summary">
+                  <div class="ctrl-summary-left">
+                    <span class="ctrl-icon is-purple" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="6" rx="1"/></svg>
+                    </span>
+                    <div class="ctrl-summary-text">
+                      <span class="ctrl-summary-title">Website Picture-in-Picture</span>
+                      <span id="ctrl-sum-pip" class="ctrl-summary-sub">GPU-composited web window overlaid on the broadcast</span>
+                    </div>
+                  </div>
+                  <div class="ctrl-summary-right">
+                    <span id="pip-badge" class="badge is-neutral">Off</span>
+                    <svg class="ctrl-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  </div>
+                </summary>
+                <div class="ctrl-section-body">
+                  <form id="pip-form" class="settings-form">
+                    <label class="check-label">
+                      <input id="pip-enabled" type="checkbox" />
+                      <span>Enable GPU-composited PiP window</span>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Website URL</span>
+                      <input id="pip-url" type="url" placeholder="https://radar.cloudflare.com/" />
+                    </label>
+                    <div class="corner-grid" role="group" aria-label="PiP snap corners">
+                      <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="top_left">Top Left</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="top_right">Top Right</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="bottom_left">Bottom Left</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="bottom_right">Bottom Right</button>
+                    </div>
+                    <input id="pip-position" type="hidden" value="top_right" />
+                    <div class="form-grid cols-4">
+                      <label class="field">
+                        <span class="field-label">Width</span>
+                        <input id="pip-w" type="number" min="320" max="1920" value="960" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Height</span>
+                        <input id="pip-h-in" type="number" min="180" max="1080" value="540" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">X</span>
+                        <input id="pip-x" type="number" min="0" max="3840" value="2760" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">Y</span>
+                        <input id="pip-y" type="number" min="0" max="2160" value="120" />
+                      </label>
+                    </div>
+                    <label class="slider-field">
+                      <span class="field-label">Opacity <strong id="pip-op-lbl" class="mono">100%</strong></span>
+                      <input id="pip-opacity" type="range" min="20" max="100" value="100" />
+                    </label>
+                    <div class="form-btns">
+                      <button type="submit" class="btn btn-primary btn-sm">
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                        <span>Apply PiP</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </details>
+            </div>
+          </div>
+
           <pre id="node-detail-logs" class="output-log-drawer" hidden></pre>
         </section>
 
@@ -346,403 +934,7 @@
         </section>
       </section>
 
-      <!-- PAGE 2: STAGE (/stage, alias /layout) -->
-      <section id="page-stage" class="page" data-page="/stage">
-        <div class="page-head">
-          <div>
-            <h1>Stage</h1>
-            <p class="page-sub">Lower-third overlays, live program controls, and Picture-in-Picture composition.</p>
-          </div>
-        </div>
-
-        <div class="layout-workspace">
-            <div class="stage-column">
-              <div class="panel stage-card">
-                <div class="stage-toolbar">
-                  <span class="mono stage-res-badge" id="stage-res-badge">3840 × 2160 · 16:9</span>
-                  <span class="stage-hint">Drag the message or PiP box, or pick an anchor</span>
-                  <button id="btn-cycle-toggle" type="button" class="btn btn-secondary btn-sm">Pause Auto-Cycle</button>
-                </div>
-                <div class="stage-viewport-wrap">
-                  <div id="stage-canvas" class="stage-canvas">
-                    <!-- Real live capture frame behind stage overlays -->
-                    <img id="stage-live-img" class="stage-live-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" aria-hidden="true" hidden />
-                    <div class="stage-grid-fallback" aria-hidden="true"></div>
-
-                    <!-- Top-left title badge -->
-                    <div id="pv-brand-badge" class="pv-brand-badge">
-                      <span class="pv-live-dot"></span>
-                      <span>livemap.kmcd.dev</span>
-                      <span class="pv-live-tag mono">LIVE</span>
-                    </div>
-
-                    <!-- Top-right soundtrack pill -->
-                    <div id="pv-track-pill" class="pv-track-pill">
-                      <span class="pv-eq" aria-hidden="true"><span></span><span></span><span></span></span>
-                      <span id="pv-track-name" class="pv-track-name">Soundtrack</span>
-                    </div>
-
-                    <!-- Clickable placement hotspots for Custom Overlay -->
-                    <button type="button" class="pv-hotspot pos-top_left" data-ov-pos="top_left" title="Place message top-left">Top Left</button>
-                    <button type="button" class="pv-hotspot pos-top_center" data-ov-pos="top_center" title="Place message top-center">Top Center</button>
-                    <button type="button" class="pv-hotspot pos-top_right" data-ov-pos="top_right" title="Place message top-right">Top Right</button>
-                    <button type="button" class="pv-hotspot pos-above_deck" data-ov-pos="above_deck" title="Place message above lower-third">Above Deck</button>
-                    <button type="button" class="pv-hotspot pos-bottom_right" data-ov-pos="bottom_right" title="Place message bottom-right">Bottom Right</button>
-
-                    <!-- Live Custom Overlay preview (draggable) -->
-                    <div id="pv-overlay-box" class="pv-overlay-box pos-above_deck" hidden title="Drag to reposition message overlay">
-                      <div class="pv-overlay-head">
-                        <span id="pv-overlay-dot" class="pv-overlay-dot"></span>
-                        <span id="pv-overlay-title"></span>
-                      </div>
-                      <div id="pv-overlay-body" class="pv-overlay-body"></div>
-                    </div>
-
-                    <!-- Draggable PiP Website preview -->
-                    <div id="pv-pip-box" class="pv-pip-box" hidden title="Drag to reposition PiP window">
-                      <div class="pv-pip-bar">
-                        <span class="mono">PiP</span>
-                        <span id="pv-pip-dims" class="mono">960×540</span>
-                      </div>
-                      <div id="pv-pip-url" class="pv-pip-url mono">https://radar.cloudflare.com/</div>
-                    </div>
-
-                    <!-- Lower-third deck preview -->
-                    <div id="pv-deck" class="pv-deck">
-                      <div class="pv-deck-left">
-                        <span id="pv-deck-dot" class="pv-deck-dot"></span>
-                        <span id="pv-deck-title">BGP EVENTS</span>
-                      </div>
-                      <div class="pv-deck-bars" aria-hidden="true">
-                        <span></span><span></span><span></span>
-                      </div>
-                      <div id="pv-deck-mode" class="pv-deck-mode mono">AUTO</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Instant Live Program Controls -->
-              <section class="panel" aria-labelledby="lower-third-h">
-                <div class="panel-head">
-                  <div>
-                    <h2 id="lower-third-h">Live Program Controls</h2>
-                    <span class="panel-hint">Changes apply immediately on air</span>
-                  </div>
-                  <span id="layout-cycle-pill" class="badge is-live">Auto-Cycle On</span>
-                </div>
-                <div id="slide-buttons" class="chip-grid" role="group" aria-label="Lower-third panels"></div>
-                <div class="toggle-row">
-                  <label class="check-label">
-                    <input id="chk-track-overlay" type="checkbox" checked />
-                    <span>Show Track Title</span>
-                  </label>
-                  <label class="check-label">
-                    <input id="chk-clean-mode" type="checkbox" />
-                    <span>Clean Map (No HUD)</span>
-                  </label>
-                  <label class="check-label">
-                    <input id="chk-vertical-mode" type="checkbox" />
-                    <span>Vertical Layout (9:16)</span>
-                  </label>
-                  <label class="inline-select">
-                    <span>Map Lens</span>
-                    <select id="sel-lens">
-                      <option value="auto">Auto (Follow Panel)</option>
-                      <option value="live">Live Pulses</option>
-                      <option value="rpki">RPKI Security</option>
-                      <option value="ipv6">IPv6 Adoption</option>
-                      <option value="volatility">Regional Volatility</option>
-                      <option value="seizures">Law Enforcement Seizures</option>
-                      <option value="latency">Ping Looking Glass</option>
-                      <option value="backbone">Internet Backbone</option>
-                    </select>
-                  </label>
-                </div>
-              </section>
-
-              <!-- On-Air Studio: Live Camera / OBS Virtual Cam / Screen + Mic -->
-              <section class="panel" aria-labelledby="onair-h">
-                <div class="panel-head">
-                  <div>
-                    <h2 id="onair-h">On-Air Studio</h2>
-                    <span class="panel-hint">Broadcast your webcam, OBS Virtual Camera, or screen + mic directly onto the live stream</span>
-                  </div>
-                  <span id="onair-badge" class="badge is-neutral">Off Air</span>
-                </div>
-
-                <div class="onair-grid">
-                  <div class="onair-preview-col">
-                    <div class="onair-video-frame">
-                      <video id="onair-preview-video" autoplay playsinline muted></video>
-                      <div id="onair-preview-placeholder" class="onair-placeholder">
-                        <span>Camera / OBS Preview</span>
-                        <small>Click Start Preview or Go On Air</small>
-                      </div>
-                      <span id="onair-live-tag" class="onair-live-tag" hidden>ON AIR</span>
-                    </div>
-                    <div class="onair-vu-row">
-                      <span class="field-note mono">MIC</span>
-                      <div class="onair-vu-track">
-                        <div id="onair-vu-fill" class="onair-vu-fill" style="width: 0%;"></div>
-                      </div>
-                      <span id="onair-status-text" class="field-note mono">Preview off</span>
-                    </div>
-                    <div class="form-btns" style="margin-top: 0.45rem;">
-                      <button id="btn-onair-go" type="button" class="btn btn-primary btn-sm">Go On Air</button>
-                      <button id="btn-onair-stop" type="button" class="btn btn-danger btn-sm" hidden>End On Air</button>
-                      <button id="btn-onair-preview" type="button" class="btn btn-secondary btn-sm">Start Preview</button>
-                      <button id="btn-onair-screen" type="button" class="btn btn-secondary btn-sm">Share Screen</button>
-                      <button id="btn-onair-mute" type="button" class="btn btn-ghost btn-sm" disabled>Mute Mic</button>
-                    </div>
-                  </div>
-
-                  <div class="onair-controls-col settings-form">
-                    <div>
-                      <span class="field-label">Broadcast Layout</span>
-                      <div class="onair-layout-grid" id="onair-layout-group" role="group" aria-label="Broadcast layout mode">
-                        <button type="button" class="chip-btn" data-guest-layout="map_only">Map Only</button>
-                        <button type="button" class="chip-btn is-active" data-guest-layout="camera_pip">Camera PiP</button>
-                        <button type="button" class="chip-btn" data-guest-layout="map_pip">Map in PiP</button>
-                        <button type="button" class="chip-btn" data-guest-layout="camera_full">Full Camera</button>
-                      </div>
-                    </div>
-
-                    <div class="form-grid cols-2">
-                      <label class="field">
-                        <span class="field-label">Camera / OBS Virtual Cam</span>
-                        <select id="onair-cam-select">
-                          <option value="">Default camera</option>
-                        </select>
-                      </label>
-                      <label class="field">
-                        <span class="field-label">Microphone</span>
-                        <select id="onair-mic-select">
-                          <option value="">Default microphone</option>
-                        </select>
-                      </label>
-                    </div>
-
-                    <div class="form-grid cols-2">
-                      <label class="field">
-                        <span class="field-label">PiP Corner</span>
-                        <select id="onair-corner">
-                          <option value="bottom_right">Bottom Right</option>
-                          <option value="bottom_left">Bottom Left</option>
-                          <option value="top_right">Top Right</option>
-                          <option value="top_left">Top Left</option>
-                        </select>
-                      </label>
-                      <label class="field">
-                        <span class="field-label">On-Air Label</span>
-                        <input id="onair-label" type="text" placeholder="Kevin" value="Kevin" />
-                      </label>
-                    </div>
-
-                    <div class="form-grid cols-2">
-                      <label class="slider-field">
-                        <span class="field-label">PiP Size <strong id="onair-scale-lbl" class="mono">28%</strong></span>
-                        <input id="onair-scale" type="range" min="16" max="48" value="28" />
-                      </label>
-                      <label class="slider-field">
-                        <span class="field-label">Music Ducking <strong id="onair-duck-lbl" class="mono">-14 dB</strong></span>
-                        <input id="onair-duck" type="range" min="-36" max="0" step="1" value="-14" />
-                      </label>
-                    </div>
-
-                    <div class="form-grid cols-2">
-                      <label class="slider-field">
-                        <span class="field-label">Mic Gain <strong id="onair-gain-lbl" class="mono">100%</strong></span>
-                        <input id="onair-gain" type="range" min="0" max="200" step="5" value="100" />
-                      </label>
-                      <label class="slider-field">
-                        <span class="field-label">Lip-Sync Delay <strong id="onair-delay-lbl" class="mono">150 ms</strong></span>
-                        <input id="onair-delay" type="range" min="0" max="600" step="10" value="150" />
-                      </label>
-                    </div>
-
-                    <div class="inline-actions" style="flex-wrap: wrap; gap: 0.9rem;">
-                      <label class="check-label">
-                        <input id="onair-mirror" type="checkbox" />
-                        <span>Mirror camera</span>
-                      </label>
-                      <label class="check-label">
-                        <input id="onair-hud-full" type="checkbox" checked />
-                        <span>Keep title bug on Full Camera</span>
-                      </label>
-                      <button id="btn-onair-refresh-devs" type="button" class="btn btn-ghost btn-sm">Refresh Devices</button>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            </div>
-
-            <!-- Right Inspector Column: Custom Message + Website PiP -->
-            <div class="inspector-column">
-              <section class="panel" aria-labelledby="overlay-h">
-                <div class="panel-head">
-                  <h2 id="overlay-h">Custom Message Overlay</h2>
-                  <span id="overlay-badge" class="badge is-neutral">Hidden</span>
-                </div>
-                <div class="ov-layout-tabs" id="ov-layout-tabs" role="tablist" aria-label="Overlay layout target">
-                  <button type="button" class="ov-layout-tab is-active" data-ov-layout="normal" role="tab" aria-selected="true">
-                    <span>Normal (16:9)</span>
-                    <span id="ov-tab-dot-normal" class="ov-tab-dot" hidden></span>
-                  </button>
-                  <button type="button" class="ov-layout-tab" data-ov-layout="vertical" role="tab" aria-selected="false">
-                    <span>Vertical (9:16)</span>
-                    <span id="ov-tab-dot-vertical" class="ov-tab-dot" hidden></span>
-                  </button>
-                </div>
-                <form id="overlay-form" class="settings-form">
-                  <label class="field">
-                    <span class="field-label">Heading</span>
-                    <input id="ov-title" type="text" placeholder="Breaking Routing Event" />
-                  </label>
-                  <label class="field">
-                    <span class="field-label">Message</span>
-                    <textarea id="ov-body" rows="3" placeholder="Message displayed on stream..."></textarea>
-                  </label>
-                  <div class="form-grid cols-2">
-                    <label class="field">
-                      <span class="field-label">Position</span>
-                      <select id="ov-position">
-                        <option value="above_deck">Above Lower-Third</option>
-                        <option value="top_center">Top Center</option>
-                        <option value="top_left">Top Left</option>
-                        <option value="top_right">Top Right</option>
-                        <option value="bottom_right">Bottom Right</option>
-                        <option value="custom">Custom (Dragged)</option>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span class="field-label">TTL (min) <em class="field-note">0 = stay</em></span>
-                      <input id="ov-minutes" type="number" min="0" max="1440" value="0" />
-                    </label>
-                  </div>
-                  <div class="form-grid cols-2" id="ov-coords-row">
-                    <label class="field">
-                      <span class="field-label">Left (%)</span>
-                      <input id="ov-x-pct" type="number" min="0" max="95" step="0.5" value="50" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">Top (%)</span>
-                      <input id="ov-y-pct" type="number" min="0" max="95" step="0.5" value="75" />
-                    </label>
-                  </div>
-                  <div class="swatch-row">
-                    <span class="field-label">Accent</span>
-                    <div class="swatches" id="ov-swatches">
-                      <button type="button" class="swatch" data-color="#3b82f6" style="background:#3b82f6" aria-label="Blue"></button>
-                      <button type="button" class="swatch" data-color="#ef4444" style="background:#ef4444" aria-label="Red"></button>
-                      <button type="button" class="swatch" data-color="#eab308" style="background:#eab308" aria-label="Amber"></button>
-                      <button type="button" class="swatch" data-color="#a855f7" style="background:#a855f7" aria-label="Purple"></button>
-                      <button type="button" class="swatch" data-color="#22c55e" style="background:#22c55e" aria-label="Green"></button>
-                    </div>
-                    <input id="ov-color" type="color" value="#3b82f6" class="color-mini" aria-label="Custom accent color" />
-                  </div>
-                  <div class="form-btns">
-                    <button type="submit" class="btn btn-primary" id="btn-ov-submit">Show on 16:9</button>
-                    <button id="btn-ov-clear" type="button" class="btn btn-secondary">Hide</button>
-                    <button id="btn-ov-reset" type="button" class="btn btn-ghost btn-sm">Clear Draft</button>
-                    <button id="btn-ov-copy" type="button" class="btn btn-secondary btn-sm" title="Copy heading, message, and accent color to the other layout">Copy to 9:16</button>
-                  </div>
-                </form>
-              </section>
-
-              <section class="panel" aria-labelledby="polls-h">
-                <div class="panel-head">
-                  <h2 id="polls-h">Periodic Stream Polls</h2>
-                  <span id="poll-badge" class="badge is-neutral">Off</span>
-                </div>
-                <form id="poll-form" class="settings-form">
-                  <label class="check-label">
-                    <input id="poll-enabled" type="checkbox" checked />
-                    <span>Run periodic polls automatically</span>
-                  </label>
-                  <div class="form-grid cols-2">
-                    <label class="field">
-                      <span class="field-label">Interval (min)</span>
-                      <input id="poll-interval" type="number" min="5" max="240" value="30" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">Open Duration (min)</span>
-                      <input id="poll-duration" type="number" min="1" max="15" value="5" />
-                    </label>
-                  </div>
-                  <div class="form-grid cols-2">
-                    <label class="check-label">
-                      <input id="poll-yt" type="checkbox" checked />
-                      <span>YouTube Poll</span>
-                    </label>
-                    <label class="check-label">
-                      <input id="poll-tw" type="checkbox" checked />
-                      <span>Twitch Chat</span>
-                    </label>
-                  </div>
-                  <div id="poll-status-text" class="field-note">Polls idle.</div>
-                  <div class="form-btns">
-                    <button type="submit" class="btn btn-primary btn-sm">Save</button>
-                    <button id="btn-poll-start" type="button" class="btn btn-secondary btn-sm">Start Poll Now</button>
-                    <button id="btn-poll-reveal" type="button" class="btn btn-ghost btn-sm" hidden>Reveal Answer</button>
-                    <button id="btn-poll-cancel" type="button" class="btn btn-ghost btn-sm" hidden>Cancel</button>
-                  </div>
-                </form>
-              </section>
-
-              <section class="panel" aria-labelledby="pip-h">
-                <div class="panel-head">
-                  <h2 id="pip-h">Website Picture-in-Picture</h2>
-                  <span id="pip-badge" class="badge is-neutral">Off</span>
-                </div>
-                <form id="pip-form" class="settings-form">
-                  <label class="check-label">
-                    <input id="pip-enabled" type="checkbox" />
-                    <span>Enable GPU-composited PiP window</span>
-                  </label>
-                  <label class="field">
-                    <span class="field-label">Website URL</span>
-                    <input id="pip-url" type="url" placeholder="https://radar.cloudflare.com/" />
-                  </label>
-                  <div class="corner-grid" role="group" aria-label="PiP snap corners">
-                    <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="top_left">Top Left</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="top_right">Top Right</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="bottom_left">Bottom Left</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-pip-snap="bottom_right">Bottom Right</button>
-                  </div>
-                  <input id="pip-position" type="hidden" value="top_right" />
-                  <div class="form-grid cols-4">
-                    <label class="field">
-                      <span class="field-label">Width</span>
-                      <input id="pip-w" type="number" min="320" max="1920" value="960" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">Height</span>
-                      <input id="pip-h-in" type="number" min="180" max="1080" value="540" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">X</span>
-                      <input id="pip-x" type="number" min="0" max="3840" value="2760" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">Y</span>
-                      <input id="pip-y" type="number" min="0" max="2160" value="120" />
-                    </label>
-                  </div>
-                  <label class="slider-field">
-                    <span class="field-label">Opacity <strong id="pip-op-lbl" class="mono">100%</strong></span>
-                    <input id="pip-opacity" type="range" min="20" max="100" value="100" />
-                  </label>
-                  <div class="form-btns">
-                    <button type="submit" class="btn btn-primary">Apply PiP</button>
-                  </div>
-                </form>
-              </section>
-            </div>
-          </div>
-      </section>
-
-      <!-- PAGE 3: DESTINATIONS & PUBLISHING (/destinations, alias /streams) -->
+      <!-- PAGE 2: DESTINATIONS & PUBLISHING (/destinations, alias /streams) -->
       <section id="page-streams" class="page" data-page="/destinations">
         <div class="page-head">
           <div>
@@ -1533,6 +1725,40 @@
         </div>
       </div>
     </dialog>
+
+    <!-- Viewport-Fixed Floating On-Air Audio/Video Panel (always visible while sending audio/video) -->
+    <div id="floating-onair-dock" class="floating-onair-dock" role="region" aria-label="Active On-Air Audio and Video Feed" hidden>
+      <div id="floating-onair-open" class="floating-onair-main" role="button" tabindex="0" title="Click to open On-Air Studio controls">
+        <div class="floating-onair-thumb">
+          <video id="floating-onair-video" autoplay playsinline muted></video>
+          <div id="floating-onair-av-fallback" class="floating-onair-av-fallback">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          </div>
+        </div>
+        <div class="floating-onair-info">
+          <div class="floating-onair-status-row">
+            <span class="onair-dot" aria-hidden="true"></span>
+            <span id="floating-onair-pill" class="floating-onair-pill">ON AIR</span>
+            <span id="floating-onair-meta" class="floating-onair-meta mono">Camera PiP</span>
+          </div>
+          <div class="floating-onair-vu-wrap">
+            <svg class="floating-vu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <div class="onair-vu-track">
+              <div id="floating-onair-vu" class="onair-vu-fill" style="width: 0%;"></div>
+            </div>
+          </div>
+          <span class="floating-onair-hint">Click to open controls</span>
+        </div>
+      </div>
+      <div class="floating-onair-actions">
+        <button id="btn-floating-mute" type="button" class="btn btn-secondary btn-icon-only" aria-label="Mute microphone" title="Mute microphone">
+          <svg id="floating-mute-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+        </button>
+        <button id="btn-floating-stop" type="button" class="btn btn-danger btn-icon-only" aria-label="End On Air" title="End On Air">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+      </div>
+    </div>
 
     <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
