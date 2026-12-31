@@ -128,6 +128,7 @@ pub fn spawn_frame_pacer(
 
 /// Kills any orphaned headless Chromium processes from previous `livemap-shot-*` preview runs
 /// and removes leftover `/tmp/livemap-shot-*` profile directories.
+#[allow(dead_code)]
 pub fn cleanup_orphaned_screenshot_browsers() {
     #[cfg(unix)]
     {
