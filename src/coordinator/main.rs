@@ -4181,6 +4181,7 @@ struct StreamAlertSpec {
     recovery_title: String,
     recovery_body: String,
     path_suffix: &'static str,
+    stream_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4190,6 +4191,7 @@ struct StreamAlertEmission {
     tags: &'static str,
     priority: &'static str,
     path_suffix: &'static str,
+    stream_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -4199,6 +4201,7 @@ struct TrackedAlertState {
     recovery_title: String,
     recovery_body: String,
     path_suffix: &'static str,
+    stream_url: Option<String>,
 }
 
 struct StreamAlertTracker {
@@ -4234,10 +4237,12 @@ impl StreamAlertTracker {
                     recovery_title: spec.recovery_title.clone(),
                     recovery_body: spec.recovery_body.clone(),
                     path_suffix: spec.path_suffix,
+                    stream_url: spec.stream_url.clone(),
                 });
             entry.recovery_title = spec.recovery_title;
             entry.recovery_body = spec.recovery_body;
             entry.path_suffix = spec.path_suffix;
+            entry.stream_url = spec.stream_url.clone();
 
             let dwelled = now - entry.first_seen_at >= spec.dwell_secs;
             let due = match entry.last_sent_at {
@@ -4252,6 +4257,7 @@ impl StreamAlertTracker {
                     tags: spec.tags,
                     priority: "high",
                     path_suffix: spec.path_suffix,
+                    stream_url: spec.stream_url,
                 });
             }
         }
@@ -4275,11 +4281,45 @@ impl StreamAlertTracker {
                     tags: "white_check_mark",
                     priority: "default",
                     path_suffix: prev.path_suffix,
+                    stream_url: prev.stream_url,
                 });
             }
         }
 
         emissions
+    }
+}
+
+fn resolve_output_stream_url(
+    o: &pipeline::OutputRuntimeStatus,
+    keys: &db::SecretKeysSummary,
+) -> Option<String> {
+    match o.kind {
+        pipeline::OutputKind::Youtube => {
+            if !o.live_url.trim().is_empty() {
+                Some(o.live_url.trim().to_string())
+            } else {
+                let ch = keys.youtube_channel_id.trim();
+                if !ch.is_empty() {
+                    Some(format!("https://www.youtube.com/channel/{ch}/live"))
+                } else {
+                    None
+                }
+            }
+        }
+        pipeline::OutputKind::Twitch => {
+            let ch = keys
+                .twitch_channel
+                .trim()
+                .trim_start_matches('#')
+                .to_ascii_lowercase();
+            if !ch.is_empty() {
+                Some(format!("https://www.twitch.tv/{ch}"))
+            } else {
+                None
+            }
+        }
+        pipeline::OutputKind::File | pipeline::OutputKind::Fake => None,
     }
 }
 
@@ -4301,6 +4341,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
         let browser = state.streams.browser_status();
         let collector = state.collector_health.read().clone();
         let platform_health = state.platform_sync.get_platform_health();
+        let keys = state.db.get_keys_summary();
 
         let mut specs: Vec<StreamAlertSpec> = Vec::new();
         let mut silent_clear_prefixes: Vec<String> = Vec::new();
@@ -4314,6 +4355,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                 silent_clear_prefixes.push(format!("output:{}:", o.id));
                 continue;
             }
+            let stream_url = resolve_output_stream_url(o, &keys);
             match o.state {
                 pipeline::RunState::Error => {
                     let detail = if o.last_error.trim().is_empty() {
@@ -4330,6 +4372,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                         recovery_title: format!("Stream Recovered · {}", o.name),
                         recovery_body: format!("{} is running again.", o.name),
                         path_suffix: "/streams",
+                        stream_url: stream_url.clone(),
                     });
                 }
                 pipeline::RunState::Reconnecting => {
@@ -4347,6 +4390,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                         recovery_title: format!("Stream Reconnected · {}", o.name),
                         recovery_body: format!("{} finished reconnecting.", o.name),
                         path_suffix: "/streams",
+                        stream_url: stream_url.clone(),
                     });
                 }
                 pipeline::RunState::Running => {
@@ -4361,6 +4405,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                             recovery_title: format!("Live Video Restored · {}", o.name),
                             recovery_body: format!("{} exited standby slate.", o.name),
                             path_suffix: "/streams",
+                            stream_url: stream_url.clone(),
                         });
                     }
                     let uptime_sec = now.saturating_sub(o.started_at);
@@ -4382,6 +4427,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                             recovery_title: format!("Ingest Health OK · {}", o.name),
                             recovery_body: format!("{} ingest health returned to normal.", o.name),
                             path_suffix: "/streams",
+                            stream_url: stream_url.clone(),
                         });
                     }
                 }
@@ -4399,6 +4445,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                 recovery_title: "Streamer Reconnected".to_string(),
                 recovery_body: "livemap-streamer daemon is reachable again.".to_string(),
                 path_suffix: "/streams",
+                stream_url: None,
             });
         }
 
@@ -4417,6 +4464,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                 recovery_title: "Collector Reconnected".to_string(),
                 recovery_body: "bgp-collector health check is passing again.".to_string(),
                 path_suffix: "/health",
+                stream_url: None,
             });
         }
 
@@ -4430,6 +4478,7 @@ async fn run_stream_error_notifier_loop(state: Arc<CoordinatorState>) {
                     alert.tags,
                     alert.priority,
                     alert.path_suffix,
+                    alert.stream_url.as_deref(),
                 )
                 .await;
         }
@@ -4540,6 +4589,7 @@ mod tests {
             recovery_title: "Live Video Restored · YouTube".to_string(),
             recovery_body: "YouTube exited standby slate.".to_string(),
             path_suffix: "/streams",
+            stream_url: Some("https://www.youtube.com/watch?v=4t4AQ15yj1M".to_string()),
         };
 
         // First seen at t=100: below 30s dwell, no alert yet.
@@ -4551,6 +4601,10 @@ mod tests {
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].title, "Standby Slate · YouTube");
         assert_eq!(fired[0].priority, "high");
+        assert_eq!(
+            fired[0].stream_url.as_deref(),
+            Some("https://www.youtube.com/watch?v=4t4AQ15yj1M")
+        );
 
         // Still active before 900s repeat cooldown: no duplicate alert.
         assert!(tracker.evaluate(500, vec![slate_spec()], &[]).is_empty());
@@ -4560,6 +4614,10 @@ mod tests {
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].title, "Live Video Restored · YouTube");
         assert_eq!(recovered[0].priority, "default");
+        assert_eq!(
+            recovered[0].stream_url.as_deref(),
+            Some("https://www.youtube.com/watch?v=4t4AQ15yj1M")
+        );
 
         // Immediate error (dwell=0), then manually stopped -> clears silently without recovery.
         let err_spec = StreamAlertSpec {
@@ -4571,6 +4629,7 @@ mod tests {
             recovery_title: "Stream Recovered · Twitch".to_string(),
             recovery_body: "Twitch is running again.".to_string(),
             path_suffix: "/streams",
+            stream_url: Some("https://www.twitch.tv/sudorandom".to_string()),
         };
         assert_eq!(tracker.evaluate(600, vec![err_spec], &[]).len(), 1);
         assert!(

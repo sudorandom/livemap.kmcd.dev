@@ -64,12 +64,25 @@ impl ChatNotifySettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NtfyAction {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NtfyLinks {
+    pub click_url: Option<String>,
+    pub actions: Vec<NtfyAction>,
+}
+
 pub struct ChatHub {
     db: CoordinatorDb,
     audio: Arc<AudioEngine>,
     tx: broadcast::Sender<StoredChatMessage>,
     twitch_out_tx: broadcast::Sender<String>,
     notify_settings: RwLock<ChatNotifySettings>,
+    active_youtube_video_id: RwLock<Option<String>>,
     collector_url: String,
     http: reqwest::Client,
 }
@@ -88,6 +101,7 @@ impl ChatHub {
             tx,
             twitch_out_tx,
             notify_settings: RwLock::new(initial_notify),
+            active_youtube_video_id: RwLock::new(None),
             collector_url,
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(12))
@@ -177,6 +191,37 @@ impl ChatHub {
             })
     }
 
+    fn current_youtube_video_id(&self) -> Option<String> {
+        if let Some(vid) = self
+            .active_youtube_video_id
+            .read()
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(vid.to_string());
+        }
+        if let Some(outputs) = self.db.get_setting_json::<Vec<Value>>("configured_outputs") {
+            for o in outputs {
+                if o.get("kind").and_then(|v| v.as_str()) != Some("youtube") {
+                    continue;
+                }
+                if let Some(oid) = o.get("id").and_then(|v| v.as_str())
+                    && let Some(bid) = self
+                        .db
+                        .get_setting_json::<String>(&format!("output_broadcast_id:{oid}"))
+                    && !bid.trim().is_empty()
+                {
+                    return Some(bid.trim().to_string());
+                }
+            }
+        }
+        self.db
+            .get_setting_json::<String>("active_youtube_video_id")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     pub async fn send_ntfy_push(
         &self,
         url: &str,
@@ -184,7 +229,7 @@ impl ChatHub {
         body: &str,
         tags: &str,
         priority: &str,
-        click_url: Option<&str>,
+        links: &NtfyLinks,
     ) -> Result<(), String> {
         let target = url.trim();
         if target.is_empty() {
@@ -197,8 +242,16 @@ impl ChatHub {
             .header("Tags", tags)
             .header("Priority", priority)
             .body(body.to_string());
-        if let Some(click) = click_url.filter(|s| !s.trim().is_empty()) {
+        if let Some(click) = links
+            .click_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             req = req.header("Click", click);
+        }
+        if let Some(actions_header) = format_ntfy_actions_header(&links.actions) {
+            req = req.header("Actions", actions_header);
         }
         if let Some(tok) = self
             .db
@@ -225,41 +278,47 @@ impl ChatHub {
         tags: &str,
         priority: &str,
         path_suffix: &str,
+        stream_url: Option<&str>,
     ) {
         let cfg = self.notify_settings.read().clone();
         if !cfg.enabled || !cfg.notify_stream_errors || cfg.ntfy_url.trim().is_empty() {
             return;
         }
-        let click_url = self.build_dashboard_click_url(path_suffix);
+        let dashboard_url = self.build_dashboard_click_url(path_suffix);
+        let links = build_stream_alert_links(stream_url, dashboard_url.as_deref());
         if let Err(err) = self
-            .send_ntfy_push(
-                &cfg.ntfy_url,
-                title,
-                body,
-                tags,
-                priority,
-                click_url.as_deref(),
-            )
+            .send_ntfy_push(&cfg.ntfy_url, title, body, tags, priority, &links)
             .await
         {
             log::warn!("[Alerts] ntfy stream alert push failed: {err}");
         }
     }
 
-    pub async fn send_test_notification(&self, click_url: Option<&str>) -> Result<String, String> {
+    pub async fn send_test_notification(
+        &self,
+        dashboard_url: Option<&str>,
+    ) -> Result<String, String> {
         let cfg = self.notify_settings.read().clone();
         if cfg.ntfy_url.trim().is_empty() {
             return Err(
                 "Set an ntfy topic URL first (e.g. https://ntfy.sh/your-secret-topic)".to_string(),
             );
         }
+        let keys = self.db.get_keys_summary();
+        let yt_vid = self.current_youtube_video_id();
+        let links = build_test_notification_links(
+            yt_vid.as_deref(),
+            &keys.youtube_channel_id,
+            &keys.twitch_channel,
+            dashboard_url,
+        );
         self.send_ntfy_push(
             &cfg.ntfy_url,
             "Livemap Alerts",
             "Test notification from livemap-coordinator. Viewer chat messages and stream error alerts will appear here.",
             "satellite,speech_balloon",
             "default",
-            click_url,
+            &links,
         )
         .await?;
         Ok(format!("Sent test notification to {}", cfg.ntfy_url))
@@ -326,16 +385,21 @@ impl ChatHub {
                 ("Twitch", "purple_heart,speech_balloon")
             };
             let title = format!("{plat_label} · {}", msg.author);
-            let click_url = self.build_dashboard_click_url("/activity");
+            let yt_vid = if plat == "youtube" {
+                self.current_youtube_video_id()
+            } else {
+                None
+            };
+            let dashboard_url = self.build_dashboard_click_url("/activity");
+            let links = build_chat_notification_links(
+                &plat,
+                yt_vid.as_deref(),
+                &keys.youtube_channel_id,
+                &keys.twitch_channel,
+                dashboard_url.as_deref(),
+            );
             if let Err(err) = self
-                .send_ntfy_push(
-                    &cfg.ntfy_url,
-                    &title,
-                    &msg.text,
-                    tags,
-                    "default",
-                    click_url.as_deref(),
-                )
+                .send_ntfy_push(&cfg.ntfy_url, &title, &msg.text, tags, "default", &links)
                 .await
             {
                 log::warn!("[Chat] ntfy push failed: {err}");
@@ -1112,6 +1176,7 @@ impl ChatHub {
                                 log::info!(
                                     "[Chat] Connected zero-quota YouTube InnerTube live chat for video={vid}"
                                 );
+                                *self.active_youtube_video_id.write() = Some(vid.clone());
                                 let _ = self.db.set_setting_json("active_youtube_video_id", &vid);
                                 innertube_session = Some(sess);
                             }
@@ -1119,11 +1184,13 @@ impl ChatHub {
                                 log::warn!(
                                     "[Chat] YouTube InnerTube attach failed for video={vid}: {err}"
                                 );
+                                *self.active_youtube_video_id.write() = None;
                                 innertube_session = None;
                             }
                         }
                     }
                 } else {
+                    *self.active_youtube_video_id.write() = None;
                     innertube_session = None;
                 }
             }
@@ -1143,6 +1210,7 @@ impl ChatHub {
                             "[Chat] YouTube InnerTube session ended for video={}: {err}",
                             sess.video_id
                         );
+                        *self.active_youtube_video_id.write() = None;
                         innertube_session = None;
                         // Force re-discovery on next tick after a brief pause
                         last_video_check = std::time::Instant::now()
@@ -1173,10 +1241,18 @@ impl ChatHub {
             } else {
                 match self.fetch_active_youtube_broadcast(&token).await {
                     Ok(Some((vid, id))) if !id.is_empty() => {
+                        if !vid.trim().is_empty() {
+                            let clean_vid = vid.trim().to_string();
+                            *self.active_youtube_video_id.write() = Some(clean_vid.clone());
+                            let _ = self
+                                .db
+                                .set_setting_json("active_youtube_video_id", &clean_vid);
+                        }
                         cached_chat_id = Some((vid, id.clone(), std::time::Instant::now()));
                         id
                     }
                     Ok(_) => {
+                        *self.active_youtube_video_id.write() = None;
                         cached_chat_id = None;
                         page_token.clear();
                         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -1283,6 +1359,7 @@ impl ChatHub {
                     }
                 }
                 Ok(resp) if resp.status().as_u16() == 404 => {
+                    *self.active_youtube_video_id.write() = None;
                     cached_chat_id = None;
                     page_token.clear();
                 }
@@ -1618,6 +1695,188 @@ impl ChatHub {
             }
         }
     }
+}
+
+fn format_ntfy_actions_header(actions: &[NtfyAction]) -> Option<String> {
+    let mut parts = Vec::new();
+    for action in actions {
+        if parts.len() >= 3 {
+            break;
+        }
+        let label: String = action
+            .label
+            .chars()
+            .filter(|&c| !c.is_control() && c != ',' && c != ';')
+            .collect();
+        let label = label.trim();
+        let url: String = action
+            .url
+            .chars()
+            .filter(|&c| !c.is_control() && c != ',' && c != ';' && !c.is_whitespace())
+            .collect();
+        if label.is_empty() || url.is_empty() {
+            continue;
+        }
+        parts.push(format!("view, {label}, {url}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("; "))
+    }
+}
+
+fn youtube_chat_and_stream_urls(
+    video_id: Option<&str>,
+    channel_id: &str,
+) -> (Option<String>, Option<String>) {
+    if let Some(vid) = video_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return (
+            Some(format!(
+                "https://www.youtube.com/live_chat?is_popout=1&v={vid}"
+            )),
+            Some(format!("https://www.youtube.com/watch?v={vid}")),
+        );
+    }
+    let ch = channel_id.trim();
+    if !ch.is_empty() {
+        return (
+            None,
+            Some(format!("https://www.youtube.com/channel/{ch}/live")),
+        );
+    }
+    (None, None)
+}
+
+fn twitch_chat_and_stream_urls(twitch_channel: &str) -> (Option<String>, Option<String>) {
+    let ch = twitch_channel
+        .trim()
+        .trim_start_matches('#')
+        .to_ascii_lowercase();
+    if ch.is_empty() {
+        return (None, None);
+    }
+    (
+        Some(format!("https://www.twitch.tv/popout/{ch}/chat")),
+        Some(format!("https://www.twitch.tv/{ch}")),
+    )
+}
+
+fn build_chat_notification_links(
+    platform: &str,
+    youtube_video_id: Option<&str>,
+    youtube_channel_id: &str,
+    twitch_channel: &str,
+    dashboard_url: Option<&str>,
+) -> NtfyLinks {
+    let dash = dashboard_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let (chat_url, stream_url) = match platform {
+        "youtube" => youtube_chat_and_stream_urls(youtube_video_id, youtube_channel_id),
+        "twitch" => twitch_chat_and_stream_urls(twitch_channel),
+        _ => (None, None),
+    };
+
+    let click_url = chat_url
+        .clone()
+        .or_else(|| stream_url.clone())
+        .or_else(|| dash.clone());
+
+    let mut actions = Vec::new();
+    if let Some(u) = chat_url {
+        actions.push(NtfyAction {
+            label: "Open Chat".to_string(),
+            url: u,
+        });
+    }
+    if let Some(u) = stream_url {
+        actions.push(NtfyAction {
+            label: "Open Stream".to_string(),
+            url: u,
+        });
+    }
+    if let Some(u) = dash {
+        actions.push(NtfyAction {
+            label: "Dashboard".to_string(),
+            url: u,
+        });
+    }
+
+    NtfyLinks { click_url, actions }
+}
+
+fn build_stream_alert_links(stream_url: Option<&str>, dashboard_url: Option<&str>) -> NtfyLinks {
+    let stream = stream_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let dash = dashboard_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let click_url = stream.clone().or_else(|| dash.clone());
+    let mut actions = Vec::new();
+    if let Some(u) = stream {
+        actions.push(NtfyAction {
+            label: "Open Stream".to_string(),
+            url: u,
+        });
+    }
+    if let Some(u) = dash {
+        actions.push(NtfyAction {
+            label: "Dashboard".to_string(),
+            url: u,
+        });
+    }
+
+    NtfyLinks { click_url, actions }
+}
+
+fn build_test_notification_links(
+    youtube_video_id: Option<&str>,
+    youtube_channel_id: &str,
+    twitch_channel: &str,
+    dashboard_url: Option<&str>,
+) -> NtfyLinks {
+    let mut actions = Vec::new();
+    let (yt_chat, yt_stream) = youtube_chat_and_stream_urls(youtube_video_id, youtube_channel_id);
+    if let Some(u) = yt_chat {
+        actions.push(NtfyAction {
+            label: "YouTube Chat".to_string(),
+            url: u,
+        });
+    } else if let Some(u) = yt_stream {
+        actions.push(NtfyAction {
+            label: "YouTube Stream".to_string(),
+            url: u,
+        });
+    }
+
+    let (tw_chat, tw_stream) = twitch_chat_and_stream_urls(twitch_channel);
+    if let Some(u) = tw_chat {
+        actions.push(NtfyAction {
+            label: "Twitch Chat".to_string(),
+            url: u,
+        });
+    } else if let Some(u) = tw_stream {
+        actions.push(NtfyAction {
+            label: "Twitch Stream".to_string(),
+            url: u,
+        });
+    }
+
+    if let Some(u) = dashboard_url.map(str::trim).filter(|s| !s.is_empty()) {
+        actions.push(NtfyAction {
+            label: "Dashboard".to_string(),
+            url: u.to_string(),
+        });
+    }
+
+    let click_url = actions.first().map(|a| a.url.clone());
+    NtfyLinks { click_url, actions }
 }
 
 fn should_notify_chat_message(
@@ -2216,5 +2475,79 @@ mod tests {
             "sudorandom",
             "sudorandom (@sudorandom)"
         ));
+    }
+
+    #[test]
+    fn builds_direct_chat_and_stream_links_for_ntfy_notifications() {
+        let yt_live = build_chat_notification_links(
+            "youtube",
+            Some("4t4AQ15yj1M"),
+            "UC123",
+            "sudorandom",
+            Some("https://studio.kmcd.dev/activity"),
+        );
+        assert_eq!(
+            yt_live.click_url.as_deref(),
+            Some("https://www.youtube.com/live_chat?is_popout=1&v=4t4AQ15yj1M")
+        );
+        assert_eq!(
+            format_ntfy_actions_header(&yt_live.actions).as_deref(),
+            Some(
+                "view, Open Chat, https://www.youtube.com/live_chat?is_popout=1&v=4t4AQ15yj1M; view, Open Stream, https://www.youtube.com/watch?v=4t4AQ15yj1M; view, Dashboard, https://studio.kmcd.dev/activity"
+            )
+        );
+
+        // Fallback to YouTube live stream URL when no video ID is resolved yet
+        let yt_fallback = build_chat_notification_links("youtube", None, "UC123", "", None);
+        assert_eq!(
+            yt_fallback.click_url.as_deref(),
+            Some("https://www.youtube.com/channel/UC123/live")
+        );
+        assert_eq!(
+            format_ntfy_actions_header(&yt_fallback.actions).as_deref(),
+            Some("view, Open Stream, https://www.youtube.com/channel/UC123/live")
+        );
+
+        // Twitch direct popout chat + stream URL
+        let tw_live = build_chat_notification_links("twitch", None, "", "#SudoRandom", None);
+        assert_eq!(
+            tw_live.click_url.as_deref(),
+            Some("https://www.twitch.tv/popout/sudorandom/chat")
+        );
+        assert_eq!(
+            format_ntfy_actions_header(&tw_live.actions).as_deref(),
+            Some(
+                "view, Open Chat, https://www.twitch.tv/popout/sudorandom/chat; view, Open Stream, https://www.twitch.tv/sudorandom"
+            )
+        );
+
+        // Stream alerts prefer direct stream URL with Dashboard action button
+        let stream_alert = build_stream_alert_links(
+            Some("https://www.youtube.com/watch?v=4t4AQ15yj1M"),
+            Some("https://studio.kmcd.dev/streams"),
+        );
+        assert_eq!(
+            stream_alert.click_url.as_deref(),
+            Some("https://www.youtube.com/watch?v=4t4AQ15yj1M")
+        );
+        assert_eq!(
+            format_ntfy_actions_header(&stream_alert.actions).as_deref(),
+            Some(
+                "view, Open Stream, https://www.youtube.com/watch?v=4t4AQ15yj1M; view, Dashboard, https://studio.kmcd.dev/streams"
+            )
+        );
+
+        // Test notification surfaces configured platform chat/stream links and caps at 3 actions
+        let test_links = build_test_notification_links(
+            Some("4t4AQ15yj1M"),
+            "UC123",
+            "sudorandom",
+            Some("https://studio.kmcd.dev/activity"),
+        );
+        assert_eq!(
+            test_links.click_url.as_deref(),
+            Some("https://www.youtube.com/live_chat?is_popout=1&v=4t4AQ15yj1M")
+        );
+        assert_eq!(test_links.actions.len(), 3);
     }
 }
