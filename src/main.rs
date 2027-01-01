@@ -306,11 +306,13 @@ impl LiveMapTrait for LiveMapServiceImpl {
         let live_only = req.live_only;
         let alerts = if let Some(db) = self.classifier.state_db.clone() {
             tokio::task::spawn_blocking(move || {
-                if live_only {
+                let mut rows = if live_only {
                     db.get_live_alerts(Utc::now().timestamp())
                 } else {
                     db.get_recent_alerts()
-                }
+                };
+                rows.retain(stored_alert_meets_volume_threshold);
+                rows
             })
             .await
             .unwrap_or_default()
@@ -535,7 +537,11 @@ impl LiveMapTrait for LiveMapServiceImpl {
                 .classifier
                 .state_db
                 .as_ref()
-                .map(|db| db.get_live_alerts(now))
+                .map(|db| {
+                    let mut rows = db.get_live_alerts(now);
+                    rows.retain(stored_alert_meets_volume_threshold);
+                    rows
+                })
                 .unwrap_or_default();
             if !events.is_empty() || !ongoing_cf.is_empty() || !recent_alerts.is_empty() {
                 frames.push(ActivityFrame {
@@ -1549,9 +1555,13 @@ fn meets_alert_volume_threshold(
     ipv6_prefixes: u32,
 ) -> bool {
     match alert_type {
-        AlertType::ByAsn if is_rare_critical_alert_class(class) => {
-            ipv4_count > 0 || ipv6_prefixes > 0
-        }
+        AlertType::ByAsn if is_rare_critical_alert_class(class) => match class {
+            ClassificationType::Hijack => ipv4_count >= 2_048 || ipv6_prefixes >= 16,
+            ClassificationType::RouteLeak | ClassificationType::Outage => {
+                ipv4_count >= 4_096 || ipv6_prefixes >= 16
+            }
+            _ => ipv4_count >= 8_192 || ipv6_prefixes >= 64,
+        },
         AlertType::ByLocation | AlertType::ByAsn => {
             if class == ClassificationType::Hijack {
                 ipv4_count >= 2_048 || ipv6_prefixes >= 16
@@ -1563,6 +1573,49 @@ fn meets_alert_volume_threshold(
         AlertType::ByCountry => ipv4_count >= 100_000 || ipv6_prefixes >= 250,
         AlertType::Unspecified => false,
     }
+}
+
+fn proto_classification_to_internal(c: ProtoClassification) -> ClassificationType {
+    match c {
+        ProtoClassification::Hijack => ClassificationType::Hijack,
+        ProtoClassification::RouteLeak => ClassificationType::RouteLeak,
+        ProtoClassification::MinorRouteLeak => ClassificationType::MinorRouteLeak,
+        ProtoClassification::Outage => ClassificationType::Outage,
+        ProtoClassification::Flap => ClassificationType::Flap,
+        ProtoClassification::PathHunting => ClassificationType::PathHunting,
+        ProtoClassification::Bogon => ClassificationType::Bogon,
+        ProtoClassification::DdosMitigation => ClassificationType::DDoSMitigation,
+        ProtoClassification::Discovery => ClassificationType::Discovery,
+        _ => ClassificationType::None,
+    }
+}
+
+fn stored_alert_meets_volume_threshold(alert: &Alert) -> bool {
+    let alert_type = alert
+        .alert_type
+        .as_known()
+        .unwrap_or(AlertType::Unspecified);
+    let class = proto_classification_to_internal(
+        alert
+            .classification
+            .as_known()
+            .unwrap_or(livemap_proto::Classification::Unspecified),
+    );
+    if alert_type == AlertType::ByCountry {
+        return meets_alert_volume_threshold(
+            AlertType::ByCountry,
+            class,
+            alert.impacted_ipv4_ips,
+            alert.impacted_ipv6_prefixes,
+        ) || alert.impacted_ipv4_ips >= 4_096
+            || alert.impacted_ipv6_prefixes >= 32;
+    }
+    meets_alert_volume_threshold(
+        alert_type,
+        class,
+        alert.impacted_ipv4_ips,
+        alert.impacted_ipv6_prefixes,
+    )
 }
 
 fn meets_country_alert_threshold(
@@ -2575,7 +2628,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect();
                 let db_for_io = hist_db.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    let recent_alerts = db_for_io.get_live_alerts(now);
+                    let mut recent_alerts = db_for_io.get_live_alerts(now);
+                    recent_alerts.retain(stored_alert_meets_volume_threshold);
                     let frame = ActivityFrame {
                         timestamp: now,
                         window_seconds: 60,
@@ -4452,31 +4506,92 @@ mod connect_rpc_tests {
 
     #[test]
     fn test_meets_alert_volume_threshold() {
-        // Every confirmed Outage, Route Leak, and Hijack at ASN scope surfaces on the map
+        // ASN-scoped Hijacks require >= /21 (2048 IPs) or >= 16 IPv6 prefixes;
+        // Outages & Route Leaks require >= /20 (4096 IPs) or >= 16 IPv6 prefixes.
         assert!(!meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Hijack,
-            0,
+            512,
+            1
+        ));
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Hijack,
+            1_024,
+            15
+        ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Hijack,
+            2_048,
             0
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Hijack,
-            256,
+            0,
+            16
+        ));
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Outage,
+            512,
             0
+        ));
+        assert!(!meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::Outage,
+            2_048,
+            15
         ));
         assert!(meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::Outage,
-            256,
+            4_096,
             0
         ));
-        assert!(meets_alert_volume_threshold(
+        assert!(!meets_alert_volume_threshold(
             AlertType::ByAsn,
             ClassificationType::RouteLeak,
             0,
             1
         ));
+        assert!(meets_alert_volume_threshold(
+            AlertType::ByAsn,
+            ClassificationType::RouteLeak,
+            0,
+            16
+        ));
+
+        // Stored alert read-side filter rejects pre-existing tiny alerts (512 v4 / 1 v6)
+        assert!(!stored_alert_meets_volume_threshold(&Alert {
+            alert_type: AlertType::ByAsn.into(),
+            classification: livemap_proto::Classification::Outage.into(),
+            impacted_ipv4_ips: 512,
+            impacted_ipv6_prefixes: 0,
+            ..Default::default()
+        }));
+        assert!(!stored_alert_meets_volume_threshold(&Alert {
+            alert_type: AlertType::ByAsn.into(),
+            classification: livemap_proto::Classification::RouteLeak.into(),
+            impacted_ipv4_ips: 0,
+            impacted_ipv6_prefixes: 1,
+            ..Default::default()
+        }));
+        assert!(stored_alert_meets_volume_threshold(&Alert {
+            alert_type: AlertType::ByAsn.into(),
+            classification: livemap_proto::Classification::Outage.into(),
+            impacted_ipv4_ips: 4_096,
+            impacted_ipv6_prefixes: 0,
+            ..Default::default()
+        }));
+        assert!(stored_alert_meets_volume_threshold(&Alert {
+            alert_type: AlertType::ByCountry.into(),
+            classification: livemap_proto::Classification::Outage.into(),
+            impacted_ipv4_ips: 6_144,
+            impacted_ipv6_prefixes: 0,
+            ..Default::default()
+        }));
 
         // Location-scoped alerts keep the higher volume thresholds so single-ASN noise stays ASN-scoped
         assert!(!meets_alert_volume_threshold(
