@@ -641,23 +641,44 @@ export function VerticalBroadcastLayout({
           {/* OUTAGES: Top 3, big scope + crisp cause pill, zero prose */}
           {activeSlide === 'disruptions' && (
             <div className="flex-1 flex flex-col justify-around" style={{ gap: u(1.8) }}>
-              {telemetry.cloudflareOutages.slice(0, 3).map((o) => (
-                <div
-                  key={o.id}
-                  className="flex-1 bg-[rgba(14,20,36,0.85)] border border-[#ff5268]/35 flex items-center justify-between"
-                  style={{ borderRadius: u(1.4), padding: `${u(1.8)} ${u(2.4)}`, gap: u(1.8) }}
-                >
-                  <span className="font-bold text-[#f4f8fd] truncate leading-tight" style={{ fontSize: u(3.6) }}>
-                    {o.scope}
-                  </span>
-                  <span
-                    className="font-mono-num font-bold uppercase rounded bg-[#ff5268]/20 text-[#ff99a6] shrink-0 leading-none"
-                    style={{ fontSize: u(2.3), padding: `${u(0.9)} ${u(1.5)}` }}
+              {telemetry.cloudflareOutages.slice(0, 3).map((o) => {
+                const label =
+                  o.scope?.trim() ||
+                  (o.country ? countryNameFromCode(o.country) : '') ||
+                  (o.locations[0] ? countryNameFromCode(o.locations[0]) : '') ||
+                  o.asName ||
+                  (o.asns.length ? `AS${o.asns[0]}` : 'Outage');
+                const networkSub =
+                  o.asns.length > 1
+                    ? `${o.asns.length} networks`
+                    : o.asName && o.asName.toLowerCase() !== label.toLowerCase()
+                      ? `${o.asName}${o.asns.length ? ` · AS${o.asns[0]}` : ''}`
+                      : '';
+                return (
+                  <div
+                    key={o.id}
+                    className="flex-1 bg-[rgba(14,20,36,0.85)] border border-[#ff5268]/35 flex items-center justify-between"
+                    style={{ borderRadius: u(1.4), padding: `${u(1.8)} ${u(2.4)}`, gap: u(1.8) }}
                   >
-                    {formatOutageCause(o.outageCause)}
-                  </span>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#f4f8fd] truncate leading-tight" style={{ fontSize: u(3.6) }}>
+                        {label}
+                      </div>
+                      {networkSub && (
+                        <div className="font-mono-num text-[#9eb6cf] truncate" style={{ fontSize: u(2.2), marginTop: u(0.4) }}>
+                          {networkSub}
+                        </div>
+                      )}
+                    </div>
+                    <span
+                      className="font-mono-num font-bold uppercase rounded bg-[#ff5268]/20 text-[#ff99a6] shrink-0 leading-none"
+                      style={{ fontSize: u(2.3), padding: `${u(0.9)} ${u(1.5)}` }}
+                    >
+                      {formatOutageCause(o.outageCause)}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           )}
 

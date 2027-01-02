@@ -12,6 +12,7 @@ import {
 } from '../grpc/liveMapClient';
 import { LENS_LEGEND, volatilityLeaders, volatilityTone, type MapLens } from '../engine/choropleth';
 import { formatOutageCause } from './CloudflareOutageOverlay';
+import { formatOutageNetworksSummary } from '../engine/outageGrouping';
 import { ShapeGlyph } from './ShapeGlyph';
 import { VulnerabilityTrend } from './VulnerabilityTrend';
 import { VulnerabilityPanel } from './VulnerabilityPanel';
@@ -509,12 +510,7 @@ function ActiveDisruptionColumns({
                   ? uniqueLocNames.join(', ')
                   : `${uniqueLocNames.slice(0, 3).join(', ')} +${uniqueLocNames.length - 3}`
                 : resolvedCountryName || item.scope || 'Global';
-          const asnText =
-            item.asns.length > 0
-              ? item.asName
-                ? `AS${item.asns[0]} ${item.asName}`
-                : `AS${item.asns[0]}`
-              : '';
+          const asnText = formatOutageNetworksSummary(item);
           const elapsed = formatElapsed(item.startDate, nowMs);
 
           return (

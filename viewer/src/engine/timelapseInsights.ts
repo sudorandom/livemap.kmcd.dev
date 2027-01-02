@@ -85,17 +85,21 @@ export function getCloudflareOutageScaleInfo(o: CloudflareOutageItem): OutageSca
     tier = 4;
     scaleTag = 'NATIONWIDE';
     severityLabel = 'Nationwide Outage';
-  } else if (typeUpper === 'REGIONAL' || typeUpper === 'COUNTRY') {
+  } else if (typeUpper === 'COUNTRY') {
     tier = 3;
-    scaleTag = 'REGIONAL';
-    severityLabel = 'Regional Outage';
+    scaleTag = o.asns.length > 1 ? `${o.asns.length} NETWORKS` : 'COUNTRY';
+    severityLabel = 'Country Outage';
+  } else if (typeUpper === 'REGIONAL') {
+    tier = 3;
+    scaleTag = o.asns.length > 1 ? `${o.asns.length} NETWORKS` : 'REGIONAL';
+    severityLabel = o.asns.length > 1 ? 'Multi-Network Outage' : 'Regional Outage';
   } else if (typeUpper === 'LOCATION' || typeUpper === 'TRAFFIC_ANOMALY') {
     tier = 2;
-    scaleTag = 'LOCATION';
+    scaleTag = o.asns.length > 1 ? `${o.asns.length} NETWORKS` : 'LOCATION';
     severityLabel = 'Traffic Drop';
   } else if (o.asns.length > 1) {
     tier = 3;
-    scaleTag = `${o.asns.length} ASNS`;
+    scaleTag = `${o.asns.length} NETWORKS`;
     severityLabel = 'Multi-Network Outage';
   } else if (o.asns.length === 1) {
     tier = 2;

@@ -8,6 +8,7 @@ import {
   getCloudflareOutageScaleInfo,
   type OutageScaleTier,
 } from '../engine/timelapseInsights';
+import { formatOutageNetworksSummary } from '../engine/outageGrouping';
 import {
   countryNameFromCode,
   extractCountryCode,
@@ -84,6 +85,7 @@ interface RawMarker {
   detectionText: string;
   detailLine: string;
   metaLine: string;
+  metaBadge?: string;
   hasLocation: boolean;
   xPct: number;
   yPct: number;
@@ -93,31 +95,50 @@ function buildCloudflareDetectionInfo(
   o: CloudflareOutageItem,
   title: string,
   severityLabel: string,
-): { sourceLabel: string; detectionText: string; detailLine: string; metaLine: string } {
+  scaleTag: string,
+): {
+  sourceLabel: string;
+  detectionText: string;
+  detailLine: string;
+  metaLine: string;
+  metaBadge?: string;
+} {
   const isTrafficAnomaly = (o.source || '').toUpperCase() === 'TRAFFIC_ANOMALY';
   const detectionText = isTrafficAnomaly ? 'HTTP & traffic drop' : 'Verified incident';
 
-  const parts: string[] = [];
-  if (o.asName) {
-    parts.push(o.asns.length > 0 ? `${o.asName} (AS${o.asns[0]})` : o.asName);
-  } else if (o.asns.length > 0) {
-    parts.push(`AS${o.asns[0]}`);
-  }
+  const description = o.description.trim();
   const cleanScope = o.scope.trim();
-  if (cleanScope && cleanScope.toLowerCase() !== title.toLowerCase()) {
-    parts.push(cleanScope);
-  } else if (o.description.trim()) {
-    parts.push(o.description.trim());
+  const networksSummary = formatOutageNetworksSummary(o);
+  const parts: string[] = [];
+
+  if (o.asns.length > 1 && description) {
+    // Keep the full incident description unobstructed when multiple networks are affected;
+    // the network count surfaces cleanly in the bottom-right meta badge.
+    parts.push(description);
+  } else {
+    if (networksSummary) {
+      parts.push(networksSummary);
+    }
+    if (cleanScope && cleanScope.toLowerCase() !== title.toLowerCase()) {
+      parts.push(cleanScope);
+    } else if (description) {
+      parts.push(description);
+    }
   }
 
   const fallbackDetail =
     o.locations.length > 0 ? `${severityLabel} (${o.locations.join(', ')})` : severityLabel;
+
+  const networkCountTag = o.asns.length > 1 ? `${o.asns.length} NETWORKS` : undefined;
+  const metaBadge =
+    networkCountTag && networkCountTag !== scaleTag.toUpperCase() ? networkCountTag : undefined;
 
   return {
     sourceLabel: 'Cloudflare Radar',
     detectionText,
     detailLine: parts.join(' · ') || fallbackDetail,
     metaLine: severityLabel,
+    metaBadge,
   };
 }
 
@@ -330,7 +351,7 @@ export function computePlacedAlerts({
       subtitle: formatOutageCause(o.outageCause),
       scaleTier: scaleInfo.tier,
       scaleTag: scaleInfo.scaleTag,
-      ...buildCloudflareDetectionInfo(o, title, scaleInfo.severityLabel),
+      ...buildCloudflareDetectionInfo(o, title, scaleInfo.severityLabel, scaleInfo.scaleTag),
       hasLocation: !!pos,
       xPct: pos?.xPct ?? 0,
       yPct: pos?.yPct ?? 0,
@@ -1271,6 +1292,11 @@ export function CloudflareOutageOverlay({
                   <span className="font-mono-num text-[0.75rem] font-medium uppercase tracking-[0.05em] text-[#96b8da] truncate">
                     {m.sourceLabel} · {m.detectionText}
                   </span>
+                  {m.metaBadge && (
+                    <span className="font-mono-num text-[0.74rem] font-semibold uppercase tracking-[0.04em] text-[#d2e4f6] shrink-0">
+                      {m.metaBadge}
+                    </span>
+                  )}
                 </div>
               </div>
             );

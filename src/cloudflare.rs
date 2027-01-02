@@ -189,7 +189,7 @@ pub fn spawn_cloudflare_poller(
                         for o in &mut outages {
                             enrich_outage(o, &c_enrich);
                         }
-                        outages
+                        consolidate_outages(outages)
                     })
                     .await
                     .unwrap_or_default();
@@ -340,11 +340,25 @@ async fn fetch_all_outages(
                         .and_then(|o| o.outage_type.clone())
                         .unwrap_or_else(|| "REGIONAL".to_string());
                     let mut locations = a.locations;
+                    let mut location_names: Vec<String> = Vec::new();
                     for loc in a.locations_details {
                         if !loc.code.is_empty() && !locations.contains(&loc.code) {
                             locations.push(loc.code);
                         }
+                        let trimmed_name = loc.name.trim();
+                        if !trimmed_name.is_empty()
+                            && !location_names
+                                .iter()
+                                .any(|existing| existing.eq_ignore_ascii_case(trimmed_name))
+                        {
+                            location_names.push(trimmed_name.to_string());
+                        }
                     }
+                    let scope = a
+                        .scope
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| location_names.join(", "));
                     let mut asns: Vec<u32> =
                         a.asns.iter().filter_map(FlexibleAsn::as_u32).collect();
                     let mut as_name = String::new();
@@ -382,7 +396,7 @@ async fn fetch_all_outages(
                             source: "ANNOTATION".to_string(),
                             outage_cause: cause,
                             outage_type: otype,
-                            scope: a.scope.unwrap_or_default(),
+                            scope,
                             description: a.description.unwrap_or_default(),
                             locations,
                             asns,
@@ -488,8 +502,317 @@ async fn fetch_all_outages(
             .then_with(|| b.start_date.cmp(&a.start_date))
     });
 
-    results.truncate(30);
     Ok(results)
+}
+
+fn base_country_code(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_uppercase()
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn outage_countries(o: &CloudflareOutage) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for loc in &o.locations {
+        let code = base_country_code(loc);
+        if !code.is_empty() {
+            out.insert(code);
+        }
+    }
+    if out.is_empty() {
+        let code = base_country_code(&o.country);
+        if !code.is_empty() {
+            out.insert(code);
+        }
+    }
+    out
+}
+
+fn has_subdivision_location(o: &CloudflareOutage) -> bool {
+    o.locations.iter().any(|l| l.contains('-'))
+}
+
+fn is_area_scoped_annotation(o: &CloudflareOutage) -> bool {
+    if has_subdivision_location(o) {
+        return false;
+    }
+    matches!(
+        o.outage_type.trim().to_ascii_uppercase().as_str(),
+        "NATIONWIDE" | "COUNTRY" | "REGIONAL" | "LOCATION"
+    )
+}
+
+fn shares_asn(a: &CloudflareOutage, b: &CloudflareOutage) -> bool {
+    !a.asns.is_empty() && a.asns.iter().any(|asn| b.asns.contains(asn))
+}
+
+fn shares_exact_subdivision(a: &CloudflareOutage, b: &CloudflareOutage) -> bool {
+    a.locations
+        .iter()
+        .any(|la| la.contains('-') && b.locations.iter().any(|lb| lb.eq_ignore_ascii_case(la)))
+}
+
+fn annotation_covers_anomaly(ann: &CloudflareOutage, anom: &CloudflareOutage) -> bool {
+    if ann.ongoing != anom.ongoing {
+        return false;
+    }
+    if shares_asn(ann, anom) {
+        return true;
+    }
+    if shares_exact_subdivision(ann, anom) {
+        return true;
+    }
+    if is_area_scoped_annotation(ann) {
+        let ann_countries = outage_countries(ann);
+        let anom_countries = outage_countries(anom);
+        if !ann_countries.is_empty()
+            && !anom_countries.is_empty()
+            && anom_countries.is_subset(&ann_countries)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn merge_anomaly_into_annotation(ann: &mut CloudflareOutage, anom: &CloudflareOutage) {
+    for &asn in &anom.asns {
+        if !ann.asns.contains(&asn) {
+            ann.asns.push(asn);
+        }
+    }
+    if ann.as_name.trim().is_empty() && !anom.as_name.trim().is_empty() {
+        ann.as_name = anom.as_name.clone();
+    }
+    if ann.scope.trim().is_empty()
+        && !anom.scope.trim().is_empty()
+        && anom.outage_type.eq_ignore_ascii_case("LOCATION")
+    {
+        ann.scope = anom.scope.clone();
+    }
+    if ann.locations.is_empty() && !anom.locations.is_empty() {
+        ann.locations = anom.locations.clone();
+    }
+    if ann.country.trim().is_empty() && !anom.country.trim().is_empty() {
+        ann.country = anom.country.clone();
+    }
+}
+
+fn pick_earliest_start_date(a: &str, b: &str) -> String {
+    match (a.trim().is_empty(), b.trim().is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => b.to_string(),
+        (false, true) => a.to_string(),
+        (false, false) => {
+            if b < a {
+                b.to_string()
+            } else {
+                a.to_string()
+            }
+        }
+    }
+}
+
+fn anomaly_location_group_key(o: &CloudflareOutage) -> Option<String> {
+    let normalized: Vec<String> = o
+        .locations
+        .iter()
+        .map(|l| l.trim().to_ascii_uppercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if normalized.len() == 1 {
+        return Some(normalized[0].clone());
+    }
+    if normalized.is_empty() {
+        let country = base_country_code(&o.country);
+        if !country.is_empty() {
+            return Some(country);
+        }
+        return None;
+    }
+    let bases: HashSet<String> = normalized.iter().map(|l| base_country_code(l)).collect();
+    if bases.len() == 1 && !normalized.iter().any(|l| l.contains('-')) {
+        return bases.into_iter().next();
+    }
+    None
+}
+
+/// Consolidates Cloudflare Radar annotations and traffic anomalies into one incident per
+/// outage, matching Cloudflare Outage Center UX:
+/// 1. Traffic anomalies already covered by an active curated annotation (via overlapping ASNs,
+///    exact subdivision, or country-wide scope) fold into that annotation.
+/// 2. Repeated ongoing traffic anomalies for the same ASN deduplicate to one record.
+/// 3. Multiple remaining traffic anomalies in the same location/country (e.g. a country drop
+///    plus per-ISP drops before an annotation is published) roll up into one grouped outage.
+pub fn consolidate_outages(outages: Vec<CloudflareOutage>) -> Vec<CloudflareOutage> {
+    let mut annotations: Vec<CloudflareOutage> = Vec::new();
+    let mut raw_anomalies: Vec<CloudflareOutage> = Vec::new();
+
+    for o in outages {
+        if o.source.eq_ignore_ascii_case("ANNOTATION") {
+            annotations.push(o);
+        } else {
+            raw_anomalies.push(o);
+        }
+    }
+
+    // Phase 1: Fold overlapping traffic anomalies into curated annotations
+    let mut remaining_anomalies: Vec<CloudflareOutage> = Vec::new();
+    for anom in raw_anomalies {
+        if let Some(ann) = annotations
+            .iter_mut()
+            .find(|ann| annotation_covers_anomaly(ann, &anom))
+        {
+            merge_anomaly_into_annotation(ann, &anom);
+        } else {
+            remaining_anomalies.push(anom);
+        }
+    }
+
+    // Phase 2: Deduplicate repeated ongoing anomalies for the exact same ASN
+    let mut deduped_anomalies: Vec<CloudflareOutage> = Vec::new();
+    let mut asn_index: std::collections::HashMap<(bool, u32), usize> =
+        std::collections::HashMap::new();
+    for anom in remaining_anomalies {
+        if anom.asns.len() == 1 && !anom.outage_type.eq_ignore_ascii_case("LOCATION") {
+            let key = (anom.ongoing, anom.asns[0]);
+            if let Some(&idx) = asn_index.get(&key) {
+                let existing = &mut deduped_anomalies[idx];
+                existing.start_date =
+                    pick_earliest_start_date(&existing.start_date, &anom.start_date);
+                if existing.as_name.trim().is_empty() && !anom.as_name.trim().is_empty() {
+                    existing.as_name = anom.as_name;
+                }
+                if existing.lat == 0.0
+                    && existing.lon == 0.0
+                    && (anom.lat != 0.0 || anom.lon != 0.0)
+                {
+                    existing.lat = anom.lat;
+                    existing.lon = anom.lon;
+                    if existing.city.trim().is_empty() {
+                        existing.city = anom.city;
+                    }
+                }
+                if existing.country.trim().is_empty() && !anom.country.trim().is_empty() {
+                    existing.country = anom.country;
+                }
+                for loc in anom.locations {
+                    if !loc.is_empty() && !existing.locations.contains(&loc) {
+                        existing.locations.push(loc);
+                    }
+                }
+                continue;
+            }
+            asn_index.insert(key, deduped_anomalies.len());
+        }
+        deduped_anomalies.push(anom);
+    }
+
+    // Phase 3: Group multiple remaining traffic anomalies in the same country/location
+    let mut group_order: Vec<(bool, String)> = Vec::new();
+    let mut groups: std::collections::HashMap<(bool, String), Vec<CloudflareOutage>> =
+        std::collections::HashMap::new();
+    let mut ungrouped: Vec<CloudflareOutage> = Vec::new();
+
+    for anom in deduped_anomalies {
+        if let Some(loc_key) = anomaly_location_group_key(&anom) {
+            let gk = (anom.ongoing, loc_key);
+            if !groups.contains_key(&gk) {
+                group_order.push(gk.clone());
+            }
+            groups.entry(gk).or_default().push(anom);
+        } else {
+            ungrouped.push(anom);
+        }
+    }
+
+    let mut consolidated_anomalies: Vec<CloudflareOutage> = Vec::new();
+    for gk in group_order {
+        let Some(mut items) = groups.remove(&gk) else {
+            continue;
+        };
+        if items.len() == 1 {
+            consolidated_anomalies.push(items.remove(0));
+            continue;
+        }
+        let (ongoing, loc_key) = gk;
+        let is_subdivision = loc_key.contains('-');
+        let has_location_drop = items
+            .iter()
+            .any(|i| i.outage_type.eq_ignore_ascii_case("LOCATION"));
+        let mut scope = items
+            .iter()
+            .find(|i| i.outage_type.eq_ignore_ascii_case("LOCATION") && !i.scope.trim().is_empty())
+            .map(|i| i.scope.clone())
+            .or_else(|| {
+                items
+                    .iter()
+                    .find(|i| !i.scope.trim().is_empty())
+                    .map(|i| i.scope.clone())
+            })
+            .unwrap_or_default();
+        let mut asns: Vec<u32> = Vec::new();
+        let mut as_name = String::new();
+        let mut start_date = String::new();
+
+        for item in &items {
+            start_date = pick_earliest_start_date(&start_date, &item.start_date);
+            for &asn in &item.asns {
+                if !asns.contains(&asn) {
+                    asns.push(asn);
+                }
+            }
+            if as_name.trim().is_empty() && !item.as_name.trim().is_empty() {
+                as_name = item.as_name.clone();
+            }
+            if scope.trim().is_empty() && !item.scope.trim().is_empty() {
+                scope = item.scope.clone();
+            }
+        }
+
+        let outage_type = if has_location_drop && !is_subdivision {
+            "COUNTRY".to_string()
+        } else {
+            "REGIONAL".to_string()
+        };
+
+        consolidated_anomalies.push(CloudflareOutage {
+            id: format!("cf-group:{}", loc_key),
+            source: "TRAFFIC_ANOMALY".to_string(),
+            outage_cause: "TRAFFIC_ANOMALY".to_string(),
+            outage_type,
+            scope,
+            description: String::new(),
+            locations: vec![loc_key.clone()],
+            asns,
+            as_name,
+            start_date,
+            end_date: String::new(),
+            ongoing,
+            linked_url: String::new(),
+            lat: 0.0,
+            lon: 0.0,
+            city: String::new(),
+            country: base_country_code(&loc_key),
+            ..Default::default()
+        });
+    }
+    consolidated_anomalies.extend(ungrouped);
+
+    let mut out = annotations;
+    out.extend(consolidated_anomalies);
+    out.sort_by(|a, b| {
+        b.ongoing
+            .cmp(&a.ongoing)
+            .then_with(|| (b.source == "ANNOTATION").cmp(&(a.source == "ANNOTATION")))
+            .then_with(|| b.asns.len().cmp(&a.asns.len()))
+            .then_with(|| b.start_date.cmp(&a.start_date))
+    });
+    out.truncate(30);
+    out
 }
 
 #[cfg(test)]
@@ -556,5 +879,164 @@ mod tests {
         assert_eq!(outage.locations, vec!["CO".to_string()]);
         assert!((outage.lat - 4.6097).abs() < 0.01);
         assert!((outage.lon - (-74.0817)).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_consolidate_outages_groups_iran_annotation_and_anomalies() {
+        let iran_annotation = CloudflareOutage {
+            id: "1763".to_string(),
+            source: "ANNOTATION".to_string(),
+            outage_cause: "GOVERNMENT_DIRECTED".to_string(),
+            outage_type: "NATIONWIDE".to_string(),
+            description: "Reports of government directed shutdown".to_string(),
+            locations: vec!["IR".to_string()],
+            asns: vec![197207, 206065, 44244, 50810, 58224],
+            as_name: "MCCI-AS".to_string(),
+            start_date: "2027-01-01T23:15:15Z".to_string(),
+            ongoing: true,
+            country: "IR".to_string(),
+            ..Default::default()
+        };
+        let iran_loc_anom = CloudflareOutage {
+            id: "loc-ir".to_string(),
+            source: "TRAFFIC_ANOMALY".to_string(),
+            outage_cause: "TRAFFIC_ANOMALY".to_string(),
+            outage_type: "LOCATION".to_string(),
+            scope: "Iran".to_string(),
+            locations: vec!["IR".to_string()],
+            start_date: "2027-01-01T23:45:00Z".to_string(),
+            ongoing: true,
+            ..Default::default()
+        };
+        let iran_tci_1 = CloudflareOutage {
+            id: "tci-1".to_string(),
+            source: "TRAFFIC_ANOMALY".to_string(),
+            outage_cause: "TRAFFIC_ANOMALY".to_string(),
+            outage_type: "AS".to_string(),
+            locations: vec!["IR".to_string()],
+            asns: vec![58224],
+            as_name: "TCI".to_string(),
+            start_date: "2027-01-02T04:15:00Z".to_string(),
+            ongoing: true,
+            city: "Mashhad".to_string(),
+            country: "IR".to_string(),
+            ..Default::default()
+        };
+        let iran_tci_2 = CloudflareOutage {
+            id: "tci-2".to_string(),
+            start_date: "2027-01-01T23:45:00Z".to_string(),
+            ..iran_tci_1.clone()
+        };
+        let iran_extra_asn = CloudflareOutage {
+            id: "extra-ir".to_string(),
+            source: "TRAFFIC_ANOMALY".to_string(),
+            outage_cause: "TRAFFIC_ANOMALY".to_string(),
+            outage_type: "AS".to_string(),
+            locations: vec!["IR".to_string()],
+            asns: vec![12880],
+            as_name: "DCI-AS".to_string(),
+            start_date: "2027-01-02T01:00:00Z".to_string(),
+            ongoing: true,
+            country: "IR".to_string(),
+            ..Default::default()
+        };
+        let unrelated_co = CloudflareOutage {
+            id: "co-1".to_string(),
+            source: "TRAFFIC_ANOMALY".to_string(),
+            outage_cause: "TRAFFIC_ANOMALY".to_string(),
+            outage_type: "AS".to_string(),
+            locations: vec!["CO".to_string()],
+            asns: vec![19429],
+            as_name: "ETB".to_string(),
+            start_date: "2027-01-02T02:00:00Z".to_string(),
+            ongoing: true,
+            city: "Bogotá".to_string(),
+            country: "CO".to_string(),
+            ..Default::default()
+        };
+
+        let merged = consolidate_outages(vec![
+            iran_annotation,
+            iran_loc_anom.clone(),
+            iran_tci_1.clone(),
+            iran_tci_2.clone(),
+            iran_extra_asn.clone(),
+            unrelated_co.clone(),
+        ]);
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "1763");
+        assert_eq!(merged[0].scope, "Iran");
+        assert_eq!(
+            merged[0].asns,
+            vec![197207, 206065, 44244, 50810, 58224, 12880]
+        );
+        assert_eq!(merged[1].id, "co-1");
+
+        // Without an annotation, multiple Iran traffic anomalies still roll up into 1 COUNTRY group
+        let unannotated = consolidate_outages(vec![
+            iran_loc_anom,
+            iran_tci_1,
+            iran_tci_2,
+            iran_extra_asn,
+            unrelated_co,
+        ]);
+        assert_eq!(unannotated.len(), 2);
+        assert_eq!(unannotated[0].id, "cf-group:IR");
+        assert_eq!(unannotated[0].outage_type, "COUNTRY");
+        assert_eq!(unannotated[0].scope, "Iran");
+        assert_eq!(unannotated[0].asns, vec![58224, 12880]);
+        assert_eq!(unannotated[0].start_date, "2027-01-01T23:45:00Z");
+        assert_eq!(unannotated[0].city, "");
+        assert_eq!(unannotated[1].id, "co-1");
+    }
+
+    #[test]
+    fn test_consolidate_outages_keeps_subdivision_and_network_annotations_isolated() {
+        let florida_weather = CloudflareOutage {
+            id: "ann-fl".to_string(),
+            source: "ANNOTATION".to_string(),
+            outage_cause: "WEATHER".to_string(),
+            outage_type: "REGIONAL".to_string(),
+            locations: vec!["US-FL".to_string()],
+            ongoing: true,
+            ..Default::default()
+        };
+        let cali_isp = CloudflareOutage {
+            id: "anom-ca".to_string(),
+            source: "TRAFFIC_ANOMALY".to_string(),
+            outage_type: "AS".to_string(),
+            locations: vec!["US-CA".to_string()],
+            asns: vec![64500],
+            ongoing: true,
+            ..Default::default()
+        };
+        let co_network_ann = CloudflareOutage {
+            id: "ann-co-net".to_string(),
+            source: "ANNOTATION".to_string(),
+            outage_cause: "TECHNICAL_PROBLEM".to_string(),
+            outage_type: "NETWORK".to_string(),
+            locations: vec!["CO".to_string()],
+            asns: vec![19429],
+            ongoing: true,
+            ..Default::default()
+        };
+        let co_other_isp = CloudflareOutage {
+            id: "anom-co-other".to_string(),
+            source: "TRAFFIC_ANOMALY".to_string(),
+            outage_type: "AS".to_string(),
+            locations: vec!["CO".to_string()],
+            asns: vec![13489],
+            ongoing: true,
+            ..Default::default()
+        };
+
+        let result = consolidate_outages(vec![
+            florida_weather,
+            cali_isp,
+            co_network_ann,
+            co_other_isp,
+        ]);
+        assert_eq!(result.len(), 4);
     }
 }

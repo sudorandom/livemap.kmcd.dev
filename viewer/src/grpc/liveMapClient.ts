@@ -1,5 +1,6 @@
 import { createClient } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
+import { consolidateCloudflareOutages } from '../engine/outageGrouping';
 import {
   AlertType,
   Classification,
@@ -1007,9 +1008,9 @@ export class ConnectLiveMapClient {
     const fetchOnce = async (): Promise<boolean> => {
       try {
         const resp = await client.getCloudflareOutages({}, { signal });
-        const activeOutages = resp.outages
-          .map(mapCloudflareOutage)
-          .filter((o) => o.ongoing);
+        const activeOutages = consolidateCloudflareOutages(
+          resp.outages.map(mapCloudflareOutage).filter((o) => o.ongoing),
+        );
         this.callbacks.onTelemetryUpdate((prev) => ({
           ...prev,
           cloudflareConfigured: resp.configured,
@@ -1292,7 +1293,9 @@ export async function fetchSnapshotBundle(
 
   let cloudflareOutages: CloudflareOutageItem[] = [];
   if (cfRes.status === 'fulfilled') {
-    cloudflareOutages = cfRes.value.outages.map(mapCloudflareOutage).filter((o) => o.ongoing);
+    cloudflareOutages = consolidateCloudflareOutages(
+      cfRes.value.outages.map(mapCloudflareOutage).filter((o) => o.ongoing),
+    );
   }
 
   return {
@@ -1355,9 +1358,9 @@ export async function fetchActivityHistory(
       anomalies = merged.list;
     }
 
-    const cloudflareOutages = frame.cloudflareOutages
-      .map(mapCloudflareOutage)
-      .filter((o) => o.ongoing);
+    const cloudflareOutages = consolidateCloudflareOutages(
+      frame.cloudflareOutages.map(mapCloudflareOutage).filter((o) => o.ongoing),
+    );
 
     out.push({
       windowSeconds: frame.windowSeconds || resp.bucketSeconds || bucketSeconds,
