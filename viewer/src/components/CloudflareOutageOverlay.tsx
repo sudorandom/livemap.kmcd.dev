@@ -104,7 +104,7 @@ function buildCloudflareDetectionInfo(
   metaBadge?: string;
 } {
   const isTrafficAnomaly = (o.source || '').toUpperCase() === 'TRAFFIC_ANOMALY';
-  const detectionText = isTrafficAnomaly ? 'HTTP & traffic drop' : 'Verified incident';
+  const detectionText = isTrafficAnomaly ? 'Traffic drop' : 'Verified';
 
   const description = o.description.trim();
   const cleanScope = o.scope.trim();
@@ -609,15 +609,49 @@ function computeOutskirtCards(
 
   const finalTop = [...topRow, ...topUnlocated].slice(0, maxTopCards);
   const finalBottom = [...bottomLocated, ...bottomUnlocated].slice(0, MAX_BOTTOM_ROW_CARDS);
+
+  const topCardW =
+    finalTop.length === 1
+      ? 33.5
+      : fullFrame
+        ? finalTop.length === 2
+          ? 29.0
+          : 23.2
+        : 21.6;
+  const bottomCardW =
+    finalBottom.length === 1
+      ? 33.5
+      : finalBottom.length === 2
+        ? 29.0
+        : finalBottom.length === 3
+          ? 26.0
+          : 23.6;
+
+  const wrapsDetail = (list: PlacedMarker[], cardW: number) =>
+    list.some((m) => m.detailLine.length > Math.floor((cardW - 2.0) / 0.52));
+  const topWraps = wrapsDetail(finalTop, topCardW);
+  const bottomWraps = wrapsDetail(finalBottom, bottomCardW);
+  const effectiveTopY = !fullFrame && topWraps ? topRowY + 0.9 : topRowY;
+  const effectiveBottomY = !fullFrame && bottomWraps ? bottomShelfY - 0.6 : bottomShelfY;
+
   const cards = [
     ...placeCardRow(finalTop, {
       left: fullFrame ? FULLFRAME_TOP_LEFT_BOUND : BROADCAST_TOP_LEFT_BOUND,
       right: fullFrame ? FULLFRAME_TOP_RIGHT_BOUND : BROADCAST_TOP_RIGHT_BOUND,
-      width: fullFrame ? 23.2 : 21.6, gap: 1.1, centerY: topRowY, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'bottom',
+      width: topCardW,
+      gap: 1.1,
+      centerY: effectiveTopY,
+      halfHeight: CARD_HALF_H_PCT + (topWraps ? 0.7 : 0),
+      anchorEdge: 'bottom',
     }),
     ...placeCardRow(finalBottom, {
-      left: OUTSKIRT_MARGIN_X, right: 100 - OUTSKIRT_MARGIN_X,
-      width: 23.6, gap: 1.1, centerY: bottomShelfY, halfHeight: CARD_HALF_H_PCT, anchorEdge: 'top',
+      left: OUTSKIRT_MARGIN_X,
+      right: 100 - OUTSKIRT_MARGIN_X,
+      width: bottomCardW,
+      gap: 1.1,
+      centerY: effectiveBottomY,
+      halfHeight: CARD_HALF_H_PCT + (bottomWraps ? 0.7 : 0),
+      anchorEdge: 'top',
     }),
   ];
 
@@ -1283,7 +1317,7 @@ export function CloudflareOutageOverlay({
                 </div>
 
                 {/* Middle line: target network / scope / IP impact */}
-                <div className="mt-[0.40rem] font-mono-num text-[0.86rem] text-[#dceaf7] leading-[1.32] truncate">
+                <div className="mt-[0.38rem] font-mono-num text-[0.86rem] text-[#dceaf7] leading-[1.28] line-clamp-2">
                   {m.detailLine}
                 </div>
 
